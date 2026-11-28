@@ -1,0 +1,169 @@
+//! テスト用の記法の解析のテスト。
+
+use waritsuke_core::{
+    Block, Direction, Document, InlineKind, Lang, Length, LineSpacing, PageMode, PaperSize, Ruby, RubyPair, Scaled, Sp,
+};
+use waritsuke_texlike::{ParseError, parse};
+
+const FRONT: &str =
+    "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n---\n";
+
+/// フォントの中身はテストに関係しないので、パスをそのまま中身にする。
+fn doc(src: &str) -> Document {
+    parse(src).unwrap().into_document(|p| Ok::<_, ()>(p.as_bytes().to_vec())).unwrap()
+}
+
+fn body(text: &str) -> Vec<Vec<InlineKind>> {
+    doc(&format!("{FRONT}{text}"))
+        .blocks
+        .into_iter()
+        .map(|Block::Paragraph(p)| p.inlines.into_iter().map(|i| i.kind).collect())
+        .collect()
+}
+
+fn body_err(text: &str) -> Vec<ParseError> {
+    parse(&format!("{FRONT}{text}")).unwrap_err()
+}
+
+fn t(s: &str) -> InlineKind {
+    InlineKind::Text(s.into())
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<RubyPair> {
+    v.iter().map(|(b, r)| RubyPair { base: (*b).into(), ruby: (*r).into() }).collect()
+}
+
+#[test]
+fn front_matter_full() {
+    let src = "---\n# 注釈\nlang = en\ndirection = yoko\nfontsize = 13Q\njafontscale = 0.962216\n\
+               paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nchars = 40\nleading = 0.75zw\n\
+               jafont = ja.otf\nfont = latin.otf\n---\n本文";
+    let d = doc(src);
+    let s = &d.settings;
+    assert_eq!(s.lang, Lang::En);
+    assert_eq!(s.direction, Direction::Yoko);
+    assert_eq!(s.font_size, Sp(606020));
+    assert_eq!(s.ja_font_scale, Scaled(63060));
+    assert_eq!(s.ja_font_size(), Sp(606020).scale(Scaled(63060)));
+    assert_eq!(
+        s.page.mode,
+        PageMode::Paged {
+            paper: PaperSize { width: Sp(19579138), height: Sp(32258960) },
+            lines_per_page: 16,
+            head: Sp(2797019),   // TeX: 15mm
+            gutter: Sp(2237615), // TeX: 12mm
+        }
+    );
+    assert_eq!(s.page.chars_per_line, 40);
+    assert_eq!(s.page.line_spacing, LineSpacing::Leading(Length::Zw(Scaled(49152))));
+    assert_eq!(s.fonts.ja.bytes(), b"ja.otf");
+    assert_eq!(s.fonts.latin.bytes(), b"latin.otf");
+}
+
+#[test]
+fn front_matter_defaults() {
+    let s = doc(&format!("{FRONT}本文")).settings;
+    assert_eq!(s.lang, Lang::Ja);
+    assert_eq!(s.direction, Direction::Tate);
+    assert_eq!(s.font_size, Sp(655360));
+    assert_eq!(s.ja_font_scale, Scaled::ONE);
+    assert_eq!(s.page.mode, PageMode::Unpaged);
+}
+
+#[test]
+fn front_matter_errors() {
+    assert!(parse("本文").is_err());
+    assert!(parse("---\nchars = 40\n").is_err());
+    let errs = parse("---\njafontsize = 10pt\nfoo = 1\nchars = 40\nchars = 41\n---\n").unwrap_err();
+    // jafontsize、foo、chars の重複、baselineskip・jafont・font・paper・lines・head・gutter の欠落
+    assert_eq!(errs.len(), 10, "{errs:#?}");
+    let errs = parse(
+        "---\nchars = 1\nbaselineskip = 1zw\nleading = 1zw\nmode = unpaged\npaper = 1mm x 1mm\njafont = a\nfont = b\n---\n",
+    )
+    .unwrap_err();
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+}
+
+#[test]
+fn paragraphs_and_whitespace() {
+    assert_eq!(body("あい\nうえ\n\n  \nお"), vec![vec![t("あいうえ")], vec![t("お")]]);
+    // 欧文の間の空白・改行は空白一つ。和文と欧文の間、和文と和文の間は無視。
+    assert_eq!(body("This is\na pen"), vec![vec![t("This is a pen")]]);
+    assert_eq!(body("日本語 English\n日本語"), vec![vec![t("日本語English日本語")]]);
+    assert_eq!(body("和 文　全角"), vec![vec![t("和文　全角")]]);
+    assert_eq!(body("\n\n\nあ\n\n\n"), vec![vec![t("あ")]]);
+}
+
+#[test]
+fn escapes_and_space() {
+    // `\\` の後ろの空白は、`\` と `a` がともに欧文なので残る。
+    assert_eq!(body(r"\{\}\|\/\\ a|b/c"), vec![vec![t(r"{}|/\ a|b/c")]]);
+    assert_eq!(body(r"日本語\ English"), vec![vec![t("日本語"), InlineKind::Space, t("English")]]);
+    assert_eq!(body(r"a \kern{0.25zw} b"), vec![vec![t("a"), InlineKind::Kern(Length::Zw(Scaled(16384))), t("b")]]);
+    assert_eq!(body(r"\kern{-1pt}"), vec![vec![InlineKind::Kern(Length::Abs(Sp(-65536)))]]);
+}
+
+#[test]
+fn ruby_kinds() {
+    assert_eq!(
+        body(r"\ruby{山茶花}{さざんか}"),
+        vec![vec![InlineKind::Ruby(Ruby::Group { base: "山茶花".into(), ruby: "さざんか".into() })]]
+    );
+    assert_eq!(
+        body(r"\ruby{親子}{おや|こ}"),
+        vec![vec![InlineKind::Ruby(Ruby::Mono(pairs(&[("親", "おや"), ("子", "こ")])))]]
+    );
+    assert_eq!(
+        body(r"\ruby{親子}{おや/こ}"),
+        vec![vec![InlineKind::Ruby(Ruby::Jukugo(pairs(&[("親", "おや"), ("子", "こ")])))]]
+    );
+    // IVS 付きの字は一字。
+    assert_eq!(
+        body("\\ruby{葛\u{E0100}城}{かつら|ぎ}"),
+        vec![vec![InlineKind::Ruby(Ruby::Mono(pairs(&[("葛\u{E0100}", "かつら"), ("城", "ぎ")])))]]
+    );
+    // エスケープした区切りは区切りでない。
+    assert_eq!(
+        body(r"\ruby{A}{x\|y}"),
+        vec![vec![InlineKind::Ruby(Ruby::Group { base: "A".into(), ruby: "x|y".into() })]]
+    );
+    // ルビの前後の空白も、両側の字で決める。
+    assert_eq!(
+        body(r"word \ruby{A}{a} word"),
+        vec![vec![t("word "), InlineKind::Ruby(Ruby::Group { base: "A".into(), ruby: "a".into() }), t(" word")]]
+    );
+}
+
+#[test]
+fn ruby_errors() {
+    for src in [
+        r"\ruby{親子}{お|や|こ}",
+        r"\ruby{親子}{おや|こ/x}",
+        r"\ruby{親子}{おや|}",
+        r"\ruby{}{a}",
+        r"\ruby{親}{}",
+        r"\ruby{\ruby{a}{b}}{c}",
+        r"\ruby{a{b}}{c}",
+        r"\ruby{a}",
+    ] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+}
+
+#[test]
+fn other_errors() {
+    for src in [r"\tatechuyoko{12}", r"\warichu{割注}", r"\foo{x}", r"{", r"}", r"\#", r"\kern{1}", r"\kern{1zz}"] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+    // 誤りの後ろも解析を続ける。
+    let errs = body_err("\\foo あ \\ruby{a}{b|c} い }");
+    assert_eq!(errs.len(), 3, "{errs:#?}");
+    // 範囲は原稿のバイト位置。
+    let errs =
+        parse("---\nchars = 1\nbaselineskip = 1zw\nmode = unpaged\njafont = a\nfont = b\n---\nあ\\foo").unwrap_err();
+    let start = errs[0].span.start as usize;
+    assert_eq!(
+        &"---\nchars = 1\nbaselineskip = 1zw\nmode = unpaged\njafont = a\nfont = b\n---\nあ\\foo"[start..],
+        "\\foo"
+    );
+}

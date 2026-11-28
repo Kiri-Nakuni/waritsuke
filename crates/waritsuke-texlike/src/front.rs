@@ -1,0 +1,203 @@
+//! フロントマター（文書ごとの設定）。
+//!
+//! 原稿の先頭の `---` の行から次の `---` の行までを、`key = value` の行として読む（TOML の部分集合）。
+//! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
+
+use waritsuke_core::{Direction, Lang, Length, LineSpacing, PageMode, PaperSize, Scaled, SourceSpan, Sp};
+
+use crate::ParseError;
+use crate::dimen::{parse_abs, parse_length, parse_scaled};
+
+/// フロントマターの内容。フォントはパスのまま持ち、文書を作るときに読み込む。
+#[derive(Debug)]
+pub(crate) struct FrontMatter {
+    pub lang: Lang,
+    pub direction: Direction,
+    pub font_size: Sp,
+    pub ja_font_scale: Scaled,
+    pub mode: PageMode,
+    pub chars_per_line: u32,
+    pub line_spacing: LineSpacing,
+    pub ja_font: String,
+    pub latin_font: String,
+}
+
+/// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
+pub(crate) fn parse(src: &str) -> Result<(FrontMatter, usize), Vec<ParseError>> {
+    let mut lines = LineIter { src, pos: 0 };
+    if !matches!(lines.next(), Some((_, "---"))) {
+        return Err(vec![ParseError::new(0, 0, "原稿の先頭にフロントマター（`---` の行）がない")]);
+    }
+    let mut raw = Raw::default();
+    let mut errors = Vec::new();
+    let body_start = loop {
+        let Some((start, line)) = lines.next() else {
+            return Err(vec![ParseError::new(0, 3, "フロントマターの終わりの `---` の行がない")]);
+        };
+        if line == "---" {
+            break lines.pos;
+        }
+        if let Err(e) = raw.read_line(start, line) {
+            errors.push(e);
+        }
+    };
+    let span = SourceSpan { start: 0, end: body_start as u32 };
+    let front = raw.finish(span, &mut errors);
+    if errors.is_empty() { Ok((front, body_start)) } else { Err(errors) }
+}
+
+/// 行の始まりの位置と、行の中身（行末の空白と改行を除く）を返す。
+struct LineIter<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> Iterator for LineIter<'a> {
+    type Item = (usize, &'a str);
+    fn next(&mut self) -> Option<(usize, &'a str)> {
+        let rest = self.src.get(self.pos..).filter(|r| !r.is_empty())?;
+        let start = self.pos;
+        let len = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        self.pos += len;
+        Some((start, rest[..len].trim_end()))
+    }
+}
+
+/// 読んだ値。すべて省略可能な状態で持ち、`finish` で既定値を補って必須の値を確かめる。
+#[derive(Default)]
+struct Raw {
+    lang: Option<Lang>,
+    direction: Option<Direction>,
+    font_size: Option<Sp>,
+    ja_font_scale: Option<Scaled>,
+    paged: Option<bool>,
+    paper: Option<PaperSize>,
+    lines: Option<u32>,
+    head: Option<Sp>,
+    gutter: Option<Sp>,
+    chars: Option<u32>,
+    pitch: Option<Length>,
+    leading: Option<Length>,
+    ja_font: Option<String>,
+    latin_font: Option<String>,
+}
+
+impl Raw {
+    fn read_line(&mut self, start: usize, line: &str) -> Result<(), ParseError> {
+        let err = |msg: String| ParseError::new(start, start + line.len(), msg);
+        let content = line.split_once('#').map_or(line, |(c, _)| c).trim();
+        if content.is_empty() {
+            return Ok(());
+        }
+        let Some((key, value)) = content.split_once('=') else {
+            return Err(err(format!("`key = value` の形でない：`{content}`")));
+        };
+        let (key, value) = (key.trim(), unquote(value.trim()));
+        let choice = |pairs: &[(&str, bool)]| {
+            pairs.iter().find(|(name, _)| *name == value).map(|&(_, v)| v).ok_or_else(|| {
+                let names: Vec<_> = pairs.iter().map(|(n, _)| format!("`{n}`")).collect();
+                err(format!("`{key}` は {} のどれか：`{value}`", names.join("・")))
+            })
+        };
+        let uint = || value.parse::<u32>().map_err(|_| err(format!("`{key}` は正の整数：`{value}`")));
+        let abs = |v: &str| parse_abs(v).map_err(&err);
+        let dup = || err(format!("`{key}` が二度指定された"));
+        match key {
+            "lang" => {
+                let v = if choice(&[("ja", true), ("en", false)])? { Lang::Ja } else { Lang::En };
+                put(&mut self.lang, v, dup)
+            }
+            "direction" => {
+                let v = if choice(&[("tate", true), ("yoko", false)])? { Direction::Tate } else { Direction::Yoko };
+                put(&mut self.direction, v, dup)
+            }
+            "mode" => put(&mut self.paged, choice(&[("paged", true), ("unpaged", false)])?, dup),
+            "fontsize" => put(&mut self.font_size, abs(value)?, dup),
+            "jafontscale" => put(&mut self.ja_font_scale, parse_scaled(value).map_err(&err)?, dup),
+            "jafontsize" => Err(err("`jafontsize` は参照のみ（`fontsize` × `jafontscale`）で、指定できない".into())),
+            "paper" => {
+                let mut it = value.split_whitespace();
+                let (Some(w), Some("x"), Some(h), None) = (it.next(), it.next(), it.next(), it.next()) else {
+                    return Err(err(format!("`paper` は `<幅> x <高さ>` の形：`{value}`")));
+                };
+                put(&mut self.paper, PaperSize { width: abs(w)?, height: abs(h)? }, dup)
+            }
+            "lines" => put(&mut self.lines, uint()?, dup),
+            "chars" => put(&mut self.chars, uint()?, dup),
+            "head" => put(&mut self.head, abs(value)?, dup),
+            "gutter" => put(&mut self.gutter, abs(value)?, dup),
+            "baselineskip" => put(&mut self.pitch, parse_length(value).map_err(&err)?, dup),
+            "leading" => put(&mut self.leading, parse_length(value).map_err(&err)?, dup),
+            "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
+            "font" => put(&mut self.latin_font, value.to_owned(), dup),
+            _ => Err(err(format!("知らない設定：`{key}`"))),
+        }
+    }
+
+    /// 既定値を補う。必須の値がなければ `errors` に足し、その値には仮の値を入れる（戻り値は `errors` が空のときだけ使う）。
+    fn finish(self, span: SourceSpan, errors: &mut Vec<ParseError>) -> FrontMatter {
+        let mut report = |message: String| errors.push(ParseError { span, message });
+        let chars_per_line = required(self.chars, "chars", &mut report);
+        let ja_font = required(self.ja_font, "jafont", &mut report);
+        let latin_font = required(self.latin_font, "font", &mut report);
+        let line_spacing = match (self.pitch, self.leading) {
+            (Some(l), None) => LineSpacing::Pitch(l),
+            (None, Some(l)) => LineSpacing::Leading(l),
+            (None, None) => {
+                report("`baselineskip` か `leading` の指定がない".into());
+                LineSpacing::Pitch(Length::Abs(Sp::ZERO))
+            }
+            (Some(l), Some(_)) => {
+                report("`baselineskip` と `leading` は一方だけを指定する".into());
+                LineSpacing::Pitch(l)
+            }
+        };
+        let mode = if self.paged.unwrap_or(true) {
+            PageMode::Paged {
+                paper: required(self.paper, "paper", &mut report),
+                lines_per_page: required(self.lines, "lines", &mut report),
+                head: required(self.head, "head", &mut report),
+                gutter: required(self.gutter, "gutter", &mut report),
+            }
+        } else {
+            let given = [
+                (self.paper.is_some(), "paper"),
+                (self.lines.is_some(), "lines"),
+                (self.head.is_some(), "head"),
+                (self.gutter.is_some(), "gutter"),
+            ];
+            for (_, name) in given.iter().filter(|(set, _)| *set) {
+                report(format!("`mode = unpaged` では `{name}` を指定できない"));
+            }
+            PageMode::Unpaged
+        };
+        FrontMatter {
+            lang: self.lang.unwrap_or(Lang::Ja),
+            direction: self.direction.unwrap_or(Direction::Tate),
+            font_size: self.font_size.unwrap_or(Sp::PT.scale(Scaled(10 * 65536))),
+            ja_font_scale: self.ja_font_scale.unwrap_or(Scaled::ONE),
+            mode,
+            chars_per_line,
+            line_spacing,
+            ja_font,
+            latin_font,
+        }
+    }
+}
+
+/// 一度だけ指定できる値を入れる。
+fn put<T>(slot: &mut Option<T>, v: T, dup: impl FnOnce() -> ParseError) -> Result<(), ParseError> {
+    if slot.replace(v).is_some() { Err(dup()) } else { Ok(()) }
+}
+
+/// 必須の値を取り出す。なければ報告し、仮の値（`Default`）を返す。
+fn required<T: Default>(v: Option<T>, name: &str, report: &mut impl FnMut(String)) -> T {
+    v.unwrap_or_else(|| {
+        report(format!("`{name}` の指定がない"));
+        T::default()
+    })
+}
+
+fn unquote(v: &str) -> &str {
+    v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v)
+}

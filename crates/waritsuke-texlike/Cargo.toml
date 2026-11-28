@@ -1,0 +1,11 @@
+[package]
+name = "waritsuke-texlike"
+description = "Waritsuke のテスト用の記法（フロントマター＋LaTeX 風）の解析器"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+waritsuke-core.workspace = true
+unicode-segmentation.workspace = true

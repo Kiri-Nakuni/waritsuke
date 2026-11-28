@@ -1,0 +1,91 @@
+//! 文書の設定（版面、字の大きさ、フォント）。
+//!
+//! 利用者が自由に組み立てるデータなのでフィールドを公開する。値の検査（版面がページに収まるか など）は
+//! 組版の初めに行い、誤りは診断で返す。
+
+use crate::font::FontData;
+use crate::length::{Length, Scaled, Sp};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// 文書の言語。PDF の文書の言語（`/Lang`）だけに使い、組版の規則は変えない。
+    pub lang: Lang,
+    pub direction: Direction,
+    pub fonts: FontSet,
+    /// 欧文の字の大きさ。
+    pub font_size: Sp,
+    /// 和文の字の大きさの、欧文に対する比。
+    pub ja_font_scale: Scaled,
+    pub page: PageSpec,
+}
+
+impl Settings {
+    /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
+    ///
+    /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
+    pub fn ja_font_size(&self) -> Sp {
+        self.font_size.scale(self.ja_font_scale)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Ja,
+    En,
+}
+
+/// 書字方向。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// 縦組。行は右から左へ、ページは右綴じ。
+    Tate,
+    /// 横組。行は上から下へ、ページは左綴じ。
+    Yoko,
+}
+
+/// 和文と欧文のフォント。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontSet {
+    pub ja: FontData,
+    pub latin: FontData,
+}
+
+/// 版面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageSpec {
+    pub mode: PageMode,
+    /// 字詰め（和文の字の大きさの何字分か）。行長はこれから決まる。
+    pub chars_per_line: u32,
+    pub line_spacing: LineSpacing,
+}
+
+/// ページのモード。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageMode {
+    /// 版面に流し込む。
+    Paged {
+        paper: PaperSize,
+        lines_per_page: u32,
+        /// 天（ページの上端から版面までの距離）。
+        head: Sp,
+        /// ノド（綴じ側の端から版面までの距離）。
+        gutter: Sp,
+    },
+    /// 行を途切れなく並べる（スクロール表示）。
+    Unpaged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct PaperSize {
+    pub width: Sp,
+    pub height: Sp,
+}
+
+/// 行の間隔の指定。行送りと行間のどちらか一方だけを指定する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineSpacing {
+    /// 行送り（隣り合う行の、字の中心線の間の距離）。
+    Pitch(Length),
+    /// 行間（隣り合う行の、字面の外側の間の距離。行送り＝和文の字の大きさ＋行間）。
+    Leading(Length),
+}

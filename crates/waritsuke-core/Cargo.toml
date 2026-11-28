@@ -1,0 +1,10 @@
+[package]
+name = "waritsuke-core"
+description = "Waritsuke の組版の本体（Qt にも記法にも依存しない）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+xxhash-rust.workspace = true

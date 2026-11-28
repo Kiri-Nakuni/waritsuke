@@ -1,0 +1,313 @@
+//! 本文の解析。
+//!
+//! - 空行（空白だけの行を含む）で段落を区切る。
+//! - 空白と改行は、両側の字がともに欧文のときだけ一つの空白にし、それ以外（和文と和文、和文と欧文）では
+//!   無視する。和欧間の空きは組版の側が決める。全角の空白（U+3000）は空白ではなく字として扱う。
+//! - 命令：`\ruby{親}{ルビ}`、`\kern{長さ}`、`\ `（強制空白）。
+//!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
+//! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
+//! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。
+
+use unicode_segmentation::UnicodeSegmentation;
+use waritsuke_core::{Block, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan};
+
+use crate::ParseError;
+use crate::dimen::parse_length;
+
+/// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
+pub(crate) fn parse(src: &str, start: usize, errors: &mut Vec<ParseError>) -> Vec<Block> {
+    let mut sc = Scanner { src, pos: start };
+    let mut b = Builder::default();
+    while let Some(c) = sc.peek() {
+        let at = sc.pos;
+        match c {
+            ' ' | '\t' | '\r' | '\n' => {
+                let mut newlines = 0;
+                while let Some(w @ (' ' | '\t' | '\r' | '\n')) = sc.peek() {
+                    newlines += usize::from(w == '\n');
+                    sc.bump();
+                }
+                if newlines >= 2 {
+                    b.end_paragraph();
+                } else {
+                    b.whitespace(at, sc.pos);
+                }
+            }
+            '\\' => {
+                if let Err(e) = command(&mut sc, &mut b) {
+                    errors.push(e);
+                }
+            }
+            '{' | '}' => {
+                sc.bump();
+                errors.push(ParseError::new(at, sc.pos, format!("`{c}` は `\\{c}` と書く")));
+            }
+            _ => {
+                sc.bump();
+                b.push_char(c, at, sc.pos);
+            }
+        }
+    }
+    b.end_paragraph();
+    b.blocks
+}
+
+/// バイト位置つきの字の読み取り。
+struct Scanner<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl Scanner<'_> {
+    fn peek(&self) -> Option<char> {
+        self.src[self.pos..].chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+}
+
+/// `\` から始まるものを一つ読む。
+fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
+    let at = sc.pos;
+    sc.bump(); // `\`
+    let Some(c) = sc.bump() else {
+        return Err(ParseError::new(at, sc.pos, "原稿の末尾に `\\` だけがある"));
+    };
+    if is_escapable(c) {
+        b.push_char(c, at, sc.pos);
+        return Ok(());
+    }
+    if c == ' ' {
+        b.push_inline(InlineKind::Space, span(at, sc.pos), None, None);
+        return Ok(());
+    }
+    if !c.is_ascii_alphabetic() {
+        return Err(ParseError::new(at, sc.pos, format!("知らないエスケープ：`\\{c}`")));
+    }
+    while sc.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+        sc.bump();
+    }
+    let name = &sc.src[at + 1..sc.pos];
+    match name {
+        "ruby" => {
+            let base = read_arg(sc, false);
+            let ruby = read_arg(sc, true);
+            let (base, ruby) = (base?, ruby?);
+            let base_text = base.pieces.concat();
+            let kind = make_ruby(base_text.clone(), ruby).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.push_inline(InlineKind::Ruby(kind), span(at, sc.pos), base_text.chars().next(), base_text.chars().last());
+            Ok(())
+        }
+        "kern" => {
+            let arg = read_arg(sc, false)?;
+            let amount = parse_length(&arg.pieces.concat()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.push_inline(InlineKind::Kern(amount), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "tatechuyoko" | "warichu" => {
+            let _ = read_arg(sc, false);
+            Err(ParseError::new(at, sc.pos, format!("`\\{name}` は v0.1.0 では使えない")))
+        }
+        _ => {
+            while sc.peek() == Some('{') {
+                let _ = read_arg(sc, false);
+            }
+            Err(ParseError::new(at, sc.pos, format!("知らない命令：`\\{name}`")))
+        }
+    }
+}
+
+fn is_escapable(c: char) -> bool {
+    matches!(c, '{' | '}' | '|' | '/' | '\\')
+}
+
+/// 命令の引数（`{…}`）の中身。
+struct Arg {
+    /// 区切りで分けた部分。区切りを読まないときは一つ。
+    pieces: Vec<String>,
+    /// 現れた区切り。
+    separators: Separators,
+}
+
+#[derive(PartialEq, Eq)]
+enum Separators {
+    None,
+    Mono,
+    Jukugo,
+    Mixed,
+}
+
+/// 引数を一つ読む。`split` なら `|` と `/` を区切りとして読む。
+///
+/// 誤りがあっても対応する `}` まで読み進める（その後ろから解析を続けられるように）。入れ子の `{…}` は
+/// 誤りだが、深さを数えて外側の `}` まで読む。
+fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
+    let at = sc.pos;
+    if sc.peek() != Some('{') {
+        return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
+    }
+    sc.bump();
+    let mut arg = Arg { pieces: vec![String::new()], separators: Separators::None };
+    let mut error = None;
+    // 誤りのある引数の中の `{` の深さ。対応する `}` まで読み飛ばすのに使う。
+    let mut depth = 0usize;
+    loop {
+        let here = sc.pos;
+        let Some(c) = sc.bump() else {
+            return Err(ParseError::new(at, sc.pos, "引数の終わりの `}` がない"));
+        };
+        let fail = |msg: &str| Some(ParseError::new(here, here + c.len_utf8(), msg));
+        match c {
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            '{' => {
+                depth += 1;
+                error = error.or_else(|| fail("引数の中に `{` は書けない（入れ子は禁止）"));
+            }
+            '\n' | '\r' => error = error.or_else(|| fail("引数の中で改行できない")),
+            '\\' => match sc.peek() {
+                Some(e) if is_escapable(e) => {
+                    sc.bump();
+                    arg.pieces.last_mut().expect("空でない").push(e);
+                }
+                _ => {
+                    error = error.or_else(|| fail("引数の中に命令は書けない（入れ子は禁止）"));
+                    // 命令の名前を読み飛ばす。後ろの引数の `{` は深さで数える。
+                    while sc.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        sc.bump();
+                    }
+                }
+            },
+            '|' | '/' if split => {
+                let kind = if c == '|' { Separators::Mono } else { Separators::Jukugo };
+                arg.separators = match arg.separators {
+                    Separators::None => kind,
+                    s if s == kind => kind,
+                    _ => Separators::Mixed,
+                };
+                arg.pieces.push(String::new());
+            }
+            _ => arg.pieces.last_mut().expect("空でない").push(c),
+        }
+    }
+    match error {
+        Some(e) => Err(e),
+        None => Ok(arg),
+    }
+}
+
+/// ルビの引数からルビを作る。
+fn make_ruby(base: String, ruby: Arg) -> Result<Ruby, String> {
+    if base.is_empty() {
+        return Err("ルビの親文字が空".into());
+    }
+    if ruby.pieces.iter().any(String::is_empty) {
+        return Err("ルビの文字が空（区切りの前後を含む）".into());
+    }
+    let pairs = |pieces: Vec<String>| -> Result<Vec<RubyPair>, String> {
+        let graphemes: Vec<&str> = base.graphemes(true).collect();
+        if graphemes.len() != pieces.len() {
+            return Err(format!(
+                "ルビの区切りの数が親文字の字数と合わない（親文字 {} 字、ルビ {} 個）",
+                graphemes.len(),
+                pieces.len()
+            ));
+        }
+        Ok(graphemes.into_iter().zip(pieces).map(|(b, r)| RubyPair { base: b.to_owned(), ruby: r }).collect())
+    };
+    match ruby.separators {
+        Separators::None => Ok(Ruby::Group { ruby: ruby.pieces.concat(), base }),
+        Separators::Mono => Ok(Ruby::Mono(pairs(ruby.pieces)?)),
+        Separators::Jukugo => Ok(Ruby::Jukugo(pairs(ruby.pieces)?)),
+        Separators::Mixed => Err("ルビの区切りに `|` と `/` が両方ある".into()),
+    }
+}
+
+/// 段落とインライン要素を組み立てる。
+#[derive(Default)]
+struct Builder {
+    blocks: Vec<Block>,
+    inlines: Vec<Inline>,
+    /// 書きかけの文字列とその範囲。
+    text: String,
+    text_span: SourceSpan,
+    /// 段落の中で最後に置いた字（空白の扱いを決めるため）。明示的な空き・強制空白の後は `None`。
+    last_char: Option<char>,
+    /// まだ扱いの決まっていない空白の範囲。
+    pending_ws: Option<SourceSpan>,
+}
+
+impl Builder {
+    fn whitespace(&mut self, start: usize, end: usize) {
+        let s = span(start, end);
+        self.pending_ws = Some(match self.pending_ws {
+            Some(p) => SourceSpan { start: p.start, end: s.end },
+            None => s,
+        });
+    }
+
+    /// 保留中の空白を、次の字 `next` に応じて空白にするか捨てる。
+    fn resolve_ws(&mut self, next: Option<char>) {
+        if let Some(ws) = self.pending_ws.take()
+            && self.last_char.is_some_and(is_latin)
+            && next.is_some_and(is_latin)
+        {
+            self.append_text(' ', ws);
+        }
+    }
+
+    fn push_char(&mut self, c: char, start: usize, end: usize) {
+        self.resolve_ws(Some(c));
+        self.append_text(c, span(start, end));
+        self.last_char = Some(c);
+    }
+
+    fn append_text(&mut self, c: char, s: SourceSpan) {
+        if self.text.is_empty() {
+            self.text_span = s;
+        } else {
+            self.text_span.end = s.end;
+        }
+        self.text.push(c);
+    }
+
+    /// 文字列以外のインライン要素を置く。`first`・`last` はその要素の最初・最後の字（なければ `None`）。
+    fn push_inline(&mut self, kind: InlineKind, source: SourceSpan, first: Option<char>, last: Option<char>) {
+        self.resolve_ws(first);
+        self.flush_text();
+        self.inlines.push(Inline { kind, source });
+        self.last_char = last;
+    }
+
+    fn flush_text(&mut self) {
+        if !self.text.is_empty() {
+            let text = std::mem::take(&mut self.text);
+            self.inlines.push(Inline { kind: InlineKind::Text(text), source: self.text_span });
+        }
+    }
+
+    fn end_paragraph(&mut self) {
+        self.flush_text();
+        self.pending_ws = None;
+        self.last_char = None;
+        if !self.inlines.is_empty() {
+            let inlines = std::mem::take(&mut self.inlines);
+            self.blocks.push(Block::Paragraph(Paragraph { inlines }));
+        }
+    }
+}
+
+/// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。
+///
+/// 組版の側の文字クラスとは別の、この記法の規則である。
+fn is_latin(c: char) -> bool {
+    c < '\u{0530}' && !c.is_whitespace()
+}
+
+fn span(start: usize, end: usize) -> SourceSpan {
+    SourceSpan { start: start as u32, end: end as u32 }
+}
