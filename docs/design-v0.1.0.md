@@ -218,7 +218,7 @@ pub struct FontSet {
 
 ```rust
 /// 行の調整の段階の数。段階 0 から順に使う。
-pub const LEVELS: usize = 4; // 【仮】JLReq の優先順位を書き写すときに決める
+pub const LEVELS: usize = 6; // 詰める側 S0–S5、空ける側 E0–E3（docs/jlreq-rules.md R-4.5）
 
 /// グルーの値。エンジンの表に一度だけ置き、`Item` からは番号（`GlueId`）で引く（§9.4）。
 pub struct GlueSpec { natural: Sp, stretch: [Sp; LEVELS], shrink: [Sp; LEVELS] }
