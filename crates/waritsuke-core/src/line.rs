@@ -90,8 +90,7 @@ impl Prefix {
 
     /// ぶら下げたときの幅：最後の箱の幅と末尾の空きを除く。
     fn hanged(&self, p: &Para, _start: usize, last: usize, s: Sum) -> Sum {
-        let mut out = Sum::default();
-        out.natural = p.units[last].hang;
+        let mut out = Sum { natural: p.units[last].hang, ..Sum::default() };
         let (_, end) = edges(p, last, last);
         out.add_glue(p.glue(end), end.kern);
         s.sub(&out)
