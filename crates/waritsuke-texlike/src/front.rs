@@ -85,6 +85,7 @@ struct Raw {
     latin_font: Option<String>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
+    hanging: Option<bool>,
 }
 
 impl Raw {
@@ -144,6 +145,7 @@ impl Raw {
                 put(&mut self.kinsoku, level, dup)
             }
             "indent" => put(&mut self.indent, parse_length(value).map_err(&err)?, dup),
+            "hanging" => put(&mut self.hanging, choice(&[("true", true), ("false", false)])?, dup),
             "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
             "font" => put(&mut self.latin_font, value.to_owned(), dup),
             _ => Err(err(format!("知らない設定：`{key}`"))),
@@ -198,6 +200,7 @@ impl Raw {
             rules: Rules {
                 kinsoku: self.kinsoku.unwrap_or_default(),
                 indent: self.indent.unwrap_or(Rules::default().indent),
+                hanging: self.hanging.unwrap_or(false),
             },
             ja_font,
             latin_font,

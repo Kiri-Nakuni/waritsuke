@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::doc::{InlineKind, Paragraph, Ruby, RubyPair};
+use crate::doc::{InlineKind, Paragraph, Ruby, RubyPair, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Sp};
 use crate::settings::{Direction, Rules};
@@ -92,6 +92,8 @@ pub(crate) struct Unit {
     pub glyphs: Range<u32>,
     /// この箱を作った段落の中のインライン要素の番号（ソースマップのため。原稿の範囲そのものは持たない）。
     pub inline: u32,
+    /// ぶら下げ：この箱で行を終えるとき、版面の外に出してよい幅（句点・読点で、ぶら下げ組のとき）。
+    pub hang: Sp,
 }
 
 /// 段落の中間表現。
@@ -113,6 +115,11 @@ pub(crate) struct Para {
 impl Para {
     pub fn glue(&self, g: Gap) -> &GlueSpec {
         &self.glues[g.glue as usize]
+    }
+
+    /// 伸び縮みのない 0 の空きの番号（表の先頭に必ず置く）。
+    pub fn zero_glue(&self) -> u16 {
+        0
     }
 }
 
@@ -206,6 +213,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.pieces.push(Piece::Space),
+            InlineKind::TateChuYoko(parts) => b.tcy(parts, idx),
         }
     }
     b.finish()
@@ -334,7 +342,15 @@ impl Builder<'_, '_> {
         let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
         let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
         let size = self.cx.latin_size;
-        self.push_atom(Unit { width, glyphs, inline: idx }, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
+        self.push_atom(
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO },
+            class,
+            class,
+            size,
+            None,
+            false,
+            (Sp::ZERO, Sp::ZERO),
+        );
     }
 
     fn ja_run(&mut self, text: &str, idx: u32) {
@@ -386,7 +402,17 @@ impl Builder<'_, '_> {
                     g.inline -= shift;
                 }
             }
-            self.push_atom(Unit { width, glyphs, inline: idx }, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
+            let hang =
+                if cx.rules.hanging && matches!(class, Class::FULL_STOP | Class::COMMA) { width } else { Sp::ZERO };
+            self.push_atom(
+                Unit { width, glyphs, inline: idx, hang },
+                class,
+                class,
+                size,
+                None,
+                false,
+                (Sp::ZERO, Sp::ZERO),
+            );
             k = end;
         }
     }
@@ -446,6 +472,97 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// 縦中横。縦組では中身を横書きで整形し、一字分の高さに置く（字の幅の中央を行の中心線に合わせる）。
+    /// 中身のルビは、縦中横の右に、縦中横の中央に揃えて置く。横組では普通の文字列とルビとして組む。
+    fn tcy(&mut self, parts: &[TcyPart], idx: u32) {
+        if self.cx.direction == Direction::Yoko {
+            for p in parts {
+                match p {
+                    TcyPart::Text(t) => self.text(t, idx),
+                    TcyPart::Ruby(r) => self.ruby(r, idx),
+                }
+            }
+            return;
+        }
+        let cx = self.cx;
+        let em = cx.ja_size;
+        let mut base = String::new();
+        let mut ruby = String::new();
+        for p in parts {
+            match p {
+                TcyPart::Text(t) => base.push_str(t),
+                TcyPart::Ruby(Ruby::Group { base: b, ruby: r }) => {
+                    base.push_str(b);
+                    ruby.push_str(r);
+                }
+                TcyPart::Ruby(Ruby::Mono(pairs) | Ruby::Jukugo(pairs)) => {
+                    for pr in pairs {
+                        base.push_str(&pr.base);
+                        ruby.push_str(&pr.ruby);
+                    }
+                }
+            }
+        }
+        // 欧文の字は欧文のフォント、それ以外は和文のフォントで、横書きで整形する。
+        let mut runs: Vec<(FaceSel, Sp, Vec<ShapedGlyph>)> = Vec::new();
+        let mut start = 0;
+        let mut cur = None;
+        let mut flush = |this: &mut Self, s: &str, latin: bool| {
+            let (sel, size) = if latin { (FaceSel::Latin, cx.latin_size) } else { (FaceSel::Ja, em) };
+            let shaped = this.face(sel).shape(s, Flow::Horizontal, !latin);
+            this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
+            runs.push((sel, size, shaped));
+        };
+        for (i, c) in base.char_indices() {
+            let latin = jlreq::classify(c).is_western();
+            if cur.is_some_and(|l| l != latin) {
+                flush(self, &base[start..i], cur.unwrap());
+                start = i;
+            }
+            cur = Some(latin);
+        }
+        if let Some(l) = cur {
+            flush(self, &base[start..], l);
+        }
+        let hw: Sp = runs
+            .iter()
+            .flat_map(|(sel, size, g)| g.iter().map(move |g| (*sel, *size, g.advance)))
+            .map(|(sel, size, a)| self.face(sel).to_sp(a, size))
+            .sum();
+        let ruby_shaped = cx.ja.shape(&ruby, Flow::Vertical, true);
+        let rw: Sp = ruby_shaped.iter().map(|g| cx.ja.to_sp(g.advance, cx.ruby_size())).sum();
+        let width = em.max(rw);
+        let cell = (width - em).half();
+        let baseline = cell + em.half() + cx.ja_baseline(em);
+        let first = self.glyphs.len() as u32;
+        let mut pen = -hw.half();
+        for (sel, size, shaped) in &runs {
+            let face = match sel {
+                FaceSel::Ja => cx.ja,
+                FaceSel::Latin => cx.latin,
+            };
+            for g in shaped {
+                let glyph = Glyph {
+                    face: *sel,
+                    size: *size,
+                    gid: g.gid,
+                    rotated: false,
+                    inline: baseline - face.to_sp(g.y_offset, *size),
+                    block: pen + face.to_sp(g.x_offset, *size),
+                };
+                pen += face.to_sp(g.advance, *size);
+                self.glyphs.push(glyph);
+            }
+        }
+        if !ruby.is_empty() {
+            let center = hw.half().max(em.half()) + cx.ruby_size().half();
+            self.place_ja(&ruby_shaped, cx.ruby_size(), center, (width - rw).half());
+        }
+        let glyphs = first..self.glyphs.len() as u32;
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO };
+        self.push_atom(unit, Class::TATECHUYOKO, Class::TATECHUYOKO, em, None, false, (Sp::ZERO, Sp::ZERO));
+    }
+
     fn check_pair(&mut self, p: &RubyPair, idx: u32) {
         if p.base.graphemes(true).count() != 1 {
             self.problems.push((idx, format!("モノルビ・熟語ルビの親文字が一字でない：`{}`", p.base)));
@@ -490,7 +607,7 @@ impl Builder<'_, '_> {
         self.place_ja(&ruby, cx.ruby_size(), rc, ruby_start);
         let glyphs = first..self.glyphs.len() as u32;
         let ext = base_start;
-        let unit = Unit { width, glyphs, inline: idx };
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO };
         self.push_atom(unit, class, class, cx.ja_size, Some(group), true, (ext, width - bw - ext));
     }
 
@@ -532,7 +649,7 @@ impl Builder<'_, '_> {
         }
         let glyphs = first..self.glyphs.len() as u32;
         self.push_atom(
-            Unit { width, glyphs, inline: idx },
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO },
             class,
             class,
             cx.ja_size,
@@ -545,6 +662,7 @@ impl Builder<'_, '_> {
     fn finish(mut self) -> Para {
         let cx = self.cx;
         let mut glues = Interner::default();
+        glues.id(GlueSpec::default()); // 番号 0 は 0 の空き（Para::zero_glue）
         let mut units = Vec::new();
         let mut seams = Vec::new();
         let atoms: Vec<(usize, &Atom)> = self
@@ -660,7 +778,6 @@ fn last_side(a: &Atom) -> Side {
 
 /// ルビを隣の字に掛けてよい量（R-5.8）。`before_ruby` は、隣の字がルビの前にあるとき。
 fn hang_allowance(neighbor: Class, ruby_size: Sp, sandwiched: bool, before_ruby: bool) -> Sp {
-    
     match neighbor {
         Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA => {
             if sandwiched {

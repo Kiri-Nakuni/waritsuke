@@ -19,7 +19,7 @@ mod shape;
 mod tests;
 
 pub use display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
-pub use doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan};
+pub use doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan, TcyPart};
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::KinsokuLevel;

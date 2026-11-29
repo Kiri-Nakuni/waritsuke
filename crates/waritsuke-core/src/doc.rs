@@ -38,6 +38,7 @@ pub struct Inline {
 
 /// インライン要素の種類。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InlineKind {
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
@@ -46,6 +47,17 @@ pub enum InlineKind {
     Kern(Length),
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。
     Space,
+    /// 縦中横。縦組では中身を横書きにして一字分に収める。横組では普通の文字列として組む。
+    /// 中身に置けるのは文字列とルビだけ（入れ子の制約を型で課す）。
+    TateChuYoko(Vec<TcyPart>),
+}
+
+/// 縦中横の中身。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TcyPart {
+    Text(String),
+    /// 縦中横の一部（または全体）に付くルビ。縦組では、ルビは縦中横の右に、縦中横の中央に揃えて置く。
+    Ruby(Ruby),
 }
 
 /// ルビ。

@@ -76,8 +76,28 @@ impl Prefix {
         Prefix { acc }
     }
 
-    /// 行 `start..=last` の幅の合計。
-    fn line(&self, p: &Para, start: usize, last: usize) -> Sum {
+    /// 行 `start..=last` の幅の合計。ぶら下げ（[`hangs`]）なら、最後の箱と末尾の空きを含めない。
+    fn line(&self, p: &Para, start: usize, last: usize, measure: Sp) -> Sum {
+        let s = self.plain(p, start, last);
+        if p.units[last].hang > Sp::ZERO && s.min_width() > measure {
+            let hanged = self.hanged(p, start, last, s);
+            if hanged.min_width() <= measure {
+                return hanged;
+            }
+        }
+        s
+    }
+
+    /// ぶら下げたときの幅：最後の箱の幅と末尾の空きを除く。
+    fn hanged(&self, p: &Para, _start: usize, last: usize, s: Sum) -> Sum {
+        let mut out = Sum::default();
+        out.natural = p.units[last].hang;
+        let (_, end) = edges(p, last, last);
+        out.add_glue(p.glue(end), end.kern);
+        s.sub(&out)
+    }
+
+    fn plain(&self, p: &Para, start: usize, last: usize) -> Sum {
         // 箱 start..=last と、その間の字間 start..last。
         let mut s = self.acc[last + 1].sub(&self.acc[start]);
         if let Some(seam) = p.seams.get(last) {
@@ -91,6 +111,16 @@ impl Prefix {
         s.add_glue(p.glue(end), end.kern);
         s
     }
+}
+
+/// 行 `start..=last` の末尾の句点・読点をぶら下げるか（JLReq §2.5.1）。ぶら下げ組で、末尾の箱がぶら下げて
+/// よい字であり、ぶら下げないと収まらず、ぶら下げれば収まるとき。
+fn hangs(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> bool {
+    if p.units[last].hang == Sp::ZERO {
+        return false;
+    }
+    let s = pre.plain(p, start, last);
+    s.min_width() > measure && pre.hanged(p, start, last, s).min_width() <= measure
 }
 
 /// 行の先頭と末尾の空き。
@@ -187,7 +217,7 @@ fn greedy(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
                 continue;
             }
             first.get_or_insert(last);
-            if pre.line(p, start, last).min_width() <= measure {
+            if pre.line(p, start, last, measure).min_width() <= measure {
                 best = Some(last);
             } else if best.is_some() {
                 break;
@@ -214,7 +244,7 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
                 continue;
             }
             first.get_or_insert(last);
-            let s = pre.line(p, start, last);
+            let s = pre.line(p, start, last, measure);
             let Some(c) = line_cost(&s, measure, last + 1 == n) else {
                 if s.min_width() > measure {
                     break;
@@ -249,7 +279,7 @@ pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize)
     if !can_end(p, last) {
         return None;
     }
-    line_cost(&Prefix::new(p).line(p, start, last), measure, last + 1 == p.units.len())
+    line_cost(&Prefix::new(p).line(p, start, last, measure), measure, last + 1 == p.units.len())
 }
 
 /// 確定した行：各箱の行の方向の位置と、行がはみ出したかどうか。
@@ -268,12 +298,16 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
     let last_line = last + 1 == p.units.len();
     // 字間の列：先頭、行の途中、末尾。
     let (head, end) = edges(p, start, last);
+    // ぶら下げるときは、末尾の空きを 0 にし、最後の箱の幅を行長に数えない。
+    let hang = hangs(p, &Prefix::new(p), start, last, measure);
     let mut gaps: Vec<Gap> = Vec::with_capacity(last - start + 2);
     gaps.push(head);
     gaps.extend(p.seams[start..last].iter().map(|s| s.mid));
-    gaps.push(end);
+    gaps.push(if hang { Gap { glue: p.zero_glue(), kern: Sp::ZERO } } else { end });
     let mut widths: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).natural + g.kern).collect();
-    let natural: Sp = widths.iter().copied().sum::<Sp>() + p.units[start..=last].iter().map(|u| u.width).sum::<Sp>();
+    let hanged = if hang { p.units[last].hang } else { Sp::ZERO };
+    let natural: Sp =
+        widths.iter().copied().sum::<Sp>() + p.units[start..=last].iter().map(|u| u.width).sum::<Sp>() - hanged;
     let mut rest = measure - natural;
     // 詰める。
     if rest < Sp::ZERO {

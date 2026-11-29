@@ -2,6 +2,7 @@
 
 use waritsuke_core::{
     Block, Direction, Document, InlineKind, Lang, Length, LineSpacing, PageMode, PaperSize, Ruby, RubyPair, Scaled, Sp,
+    TcyPart,
 };
 use waritsuke_texlike::{ParseError, parse};
 
@@ -152,7 +153,18 @@ fn ruby_errors() {
 
 #[test]
 fn other_errors() {
-    for src in [r"\tatechuyoko{12}", r"\warichu{割注}", r"\foo{x}", r"{", r"}", r"\#", r"\kern{1}", r"\kern{1zz}"] {
+    for src in [
+        r"\tatechuyoko{}",
+        r"\tatechuyoko{\kern{1pt}}",
+        r"\tatechuyoko{a{b}}",
+        r"\warichu{割注}",
+        r"\foo{x}",
+        r"{",
+        r"}",
+        r"\#",
+        r"\kern{1}",
+        r"\kern{1zz}",
+    ] {
         assert_eq!(body_err(src).len(), 1, "{src}");
     }
     // 誤りの後ろも解析を続ける。
@@ -165,5 +177,25 @@ fn other_errors() {
     assert_eq!(
         &"---\nchars = 1\nbaselineskip = 1zw\nmode = unpaged\njafont = a\nfont = b\n---\nあ\\foo"[start..],
         "\\foo"
+    );
+}
+
+#[test]
+fn tatechuyoko() {
+    assert_eq!(
+        body(r"第\tatechuyoko{12}回"),
+        vec![vec![t("第"), InlineKind::TateChuYoko(vec![TcyPart::Text("12".into())]), t("回")]]
+    );
+    assert_eq!(
+        body(r"\tatechuyoko{1\ruby{2}{に}}"),
+        vec![vec![InlineKind::TateChuYoko(vec![
+            TcyPart::Text("1".into()),
+            TcyPart::Ruby(Ruby::Group { base: "2".into(), ruby: "に".into() }),
+        ])]]
+    );
+    // 縦中横の前後の空白は、中身の最初・最後の字で決める。
+    assert_eq!(
+        body(r"a \tatechuyoko{b} c"),
+        vec![vec![t("a "), InlineKind::TateChuYoko(vec![TcyPart::Text("b".into())]), t(" c")]]
     );
 }

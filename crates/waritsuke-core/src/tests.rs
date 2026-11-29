@@ -229,6 +229,7 @@ fn incremental_equals_full() {
                 source,
             },
             2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source },
+            3 => Inline { kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]), source },
             k => Inline { kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()), source },
         }
     };
@@ -261,6 +262,54 @@ fn incremental_equals_full() {
             let incremental = engine.layout(&doc, mode);
             let full = Engine::new().layout(&doc, mode);
             assert_eq!(incremental, full, "{direction:?} の {step} 回目の編集の後");
+        }
+    }
+}
+
+/// 縦中横：縦組では一字分の箱に、回転しない字形を横に並べ、中央を行の中心線に合わせる。
+#[test]
+fn tatechuyoko_box() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Tate, 20);
+    let em = s.ja_font_size();
+    let tcy = Inline {
+        kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]),
+        source: SourceSpan::default(),
+    };
+    let para = build(&s, &para_of(vec![text("第"), tcy, text("回")]));
+    assert_eq!(para.units.len(), 3);
+    assert_eq!(para.units[1].width, em);
+    let g: Vec<_> = para.glyphs[para.units[1].glyphs.start as usize..para.units[1].glyphs.end as usize].to_vec();
+    assert_eq!(g.len(), 2);
+    assert!(g.iter().all(|g| !g.rotated));
+    // 二字の左端と右端が、中心線に対して対称（字の送り幅の合計の半分だけ左から始まる）。
+    let width = g[1].block - g[0].block;
+    assert_eq!(g[0].block, -width);
+    // 縦中横の前後は漢字とベタ。
+    assert_eq!(para.glue(para.seams[0].mid).natural, Sp::ZERO);
+}
+
+/// ぶら下げ：行頭に来る句点を、前の行の末尾の版面の外に出す。使わなければ追い出しになる。
+#[test]
+fn hanging_punctuation() {
+    let Some(f) = fonts() else { return };
+    let sample = "あいうえお。かきくけこ";
+    for hanging in [false, true] {
+        let mut s = settings(f.clone(), Direction::Yoko, 5);
+        s.rules.hanging = hanging;
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        let para = build(&s, &para_of(vec![text(sample)]));
+        let measure = Sp(s.ja_font_size().0 * 5);
+        for method in [Method::Greedy, Method::Optimal] {
+            let ends = line::break_lines(&para, measure, method);
+            if hanging {
+                assert_eq!(ends[0], 5, "{method:?}：句点まで一行目");
+                let set = line::set_line(&para, 0, 5, measure);
+                assert_eq!(set.overflow, Sp::ZERO);
+                assert_eq!(set.positions[5], measure, "句点は版面の外");
+            } else {
+                assert_eq!(ends[0], 3, "{method:?}：「お」を追い出す");
+            }
         }
     }
 }

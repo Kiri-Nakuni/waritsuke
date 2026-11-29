@@ -3,13 +3,13 @@
 //! - 空行（空白だけの行を含む）で段落を区切る。
 //! - 空白と改行は、両側の字がともに欧文のときだけ一つの空白にし、それ以外（和文と和文、和文と欧文）では
 //!   無視する。和欧間の空きは組版の側が決める。全角の空白（U+3000）は空白ではなく字として扱う。
-//! - 命令：`\ruby{親}{ルビ}`、`\kern{長さ}`、`\ `（強制空白）。
+//! - 命令：`\ruby{親}{ルビ}`、`\tatechuyoko{中身}`（中に `\ruby` を書ける）、`\kern{長さ}`、`\ `（強制空白）。
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
-//! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。
+//! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
-use waritsuke_core::{Block, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan};
+use waritsuke_core::{Block, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan, TcyPart};
 
 use crate::ParseError;
 use crate::dimen::parse_length;
@@ -94,12 +94,24 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
     let name = &sc.src[at + 1..sc.pos];
     match name {
         "ruby" => {
-            let base = read_arg(sc, false);
-            let ruby = read_arg(sc, true);
-            let (base, ruby) = (base?, ruby?);
-            let base_text = base.pieces.concat();
-            let kind = make_ruby(base_text.clone(), ruby).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (kind, base_text) = ruby_args(sc, at)?;
             b.push_inline(InlineKind::Ruby(kind), span(at, sc.pos), base_text.chars().next(), base_text.chars().last());
+            Ok(())
+        }
+        "tatechuyoko" => {
+            let parts = tcy_arg(sc)?;
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    TcyPart::Text(t) => t.clone(),
+                    TcyPart::Ruby(Ruby::Group { base, .. }) => base.clone(),
+                    TcyPart::Ruby(Ruby::Mono(v) | Ruby::Jukugo(v)) => v.iter().map(|p| p.base.as_str()).collect(),
+                })
+                .collect();
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "縦中横の中身が空"));
+            }
+            b.push_inline(InlineKind::TateChuYoko(parts), span(at, sc.pos), text.chars().next(), text.chars().last());
             Ok(())
         }
         "kern" => {
@@ -108,15 +120,98 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             b.push_inline(InlineKind::Kern(amount), span(at, sc.pos), None, None);
             Ok(())
         }
-        "tatechuyoko" | "warichu" => {
+        "warichu" => {
             let _ = read_arg(sc, false);
-            Err(ParseError::new(at, sc.pos, format!("`\\{name}` は v0.1.0 では使えない")))
+            Err(ParseError::new(at, sc.pos, format!("`\\{name}` は v0.3.0 まで使えない")))
         }
         _ => {
             while sc.peek() == Some('{') {
                 let _ = read_arg(sc, false);
             }
             Err(ParseError::new(at, sc.pos, format!("知らない命令：`\\{name}`")))
+        }
+    }
+}
+
+/// `\ruby` の二つの引数を読む。戻り値は（ルビ、親文字の文字列）。`at` は命令の始まり。
+fn ruby_args(sc: &mut Scanner<'_>, at: usize) -> Result<(Ruby, String), ParseError> {
+    let base = read_arg(sc, false);
+    let ruby = read_arg(sc, true);
+    let (base, ruby) = (base?, ruby?);
+    let base_text = base.pieces.concat();
+    let kind = make_ruby(base_text.clone(), ruby).map_err(|m| ParseError::new(at, sc.pos, m))?;
+    Ok((kind, base_text))
+}
+
+/// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
+fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
+    let at = sc.pos;
+    if sc.peek() != Some('{') {
+        return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
+    }
+    sc.bump();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    loop {
+        let here = sc.pos;
+        let Some(c) = sc.bump() else {
+            return Err(ParseError::new(at, sc.pos, "引数の終わりの `}` がない"));
+        };
+        match c {
+            '}' => break,
+            '{' => {
+                skip_to_close(sc, 1);
+                return Err(ParseError::new(here, here + 1, "縦中横の中に `{` は書けない（入れ子は禁止）"));
+            }
+            '\n' | '\r' => {
+                skip_to_close(sc, 0);
+                return Err(ParseError::new(here, here + 1, "引数の中で改行できない"));
+            }
+            '\\' => match sc.peek() {
+                Some(e) if is_escapable(e) => {
+                    sc.bump();
+                    text.push(e);
+                }
+                Some(e) if e.is_ascii_alphabetic() => {
+                    while sc.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        sc.bump();
+                    }
+                    if &sc.src[here + 1..sc.pos] != "ruby" {
+                        skip_to_close(sc, 0);
+                        return Err(ParseError::new(here, sc.pos, "縦中横の中に書ける命令は `\\ruby` だけ"));
+                    }
+                    if !text.is_empty() {
+                        parts.push(TcyPart::Text(std::mem::take(&mut text)));
+                    }
+                    let (ruby, _) = ruby_args(sc, here)?;
+                    parts.push(TcyPart::Ruby(ruby));
+                }
+                _ => {
+                    skip_to_close(sc, 0);
+                    return Err(ParseError::new(here, sc.pos, "知らないエスケープ"));
+                }
+            },
+            c => text.push(c),
+        }
+    }
+    if !text.is_empty() {
+        parts.push(TcyPart::Text(text));
+    }
+    Ok(parts)
+}
+
+/// 引数の終わりの `}` まで読み飛ばす（誤りの後で解析を続けるため）。`depth` は、読み飛ばしの前に
+/// 開いている入れ子の `{` の数。
+fn skip_to_close(sc: &mut Scanner<'_>, mut depth: usize) {
+    while let Some(c) = sc.bump() {
+        match c {
+            '\\' => {
+                sc.bump();
+            }
+            '{' => depth += 1,
+            '}' if depth == 0 => return,
+            '}' => depth -= 1,
+            _ => {}
         }
     }
 }

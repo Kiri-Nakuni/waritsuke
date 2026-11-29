@@ -27,11 +27,13 @@ pub struct Rules {
     pub kinsoku: KinsokuLevel,
     /// 段落の先頭行の字下げ。
     pub indent: Length,
+    /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
+    pub hanging: bool,
 }
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { kinsoku: KinsokuLevel::default(), indent: Length::Zw(Scaled::ONE) }
+        Rules { kinsoku: KinsokuLevel::default(), indent: Length::Zw(Scaled::ONE), hanging: false }
     }
 }
 
