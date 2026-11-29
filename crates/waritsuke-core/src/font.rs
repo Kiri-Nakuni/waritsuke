@@ -15,26 +15,45 @@ pub struct FontId(u128);
 /// フォントのファイルの中身（OpenType / TrueType）。
 ///
 /// 数 MB のバイト列を、文書の複製・エンジン・描画の側で共有するため `Arc` で持つ。
+/// フォントの集合（`.ttc`・`.otc`）では、何番目のフォントかを `index` で持つ。
 /// 作るときに中身のハッシュを一度だけ求める。中身がフォントとして正しいかは、組版のときに確かめる。
 #[derive(Clone)]
 pub struct FontData {
-    bytes: Arc<[u8]>,
+    bytes: Arc<Vec<u8>>,
+    index: u32,
     id: FontId,
 }
 
 impl FontData {
-    pub fn new(bytes: impl Into<Arc<[u8]>>) -> FontData {
-        let bytes = bytes.into();
-        let id = FontId(xxhash_rust::xxh3::xxh3_128(&bytes));
-        FontData { bytes, id }
+    /// 単体のフォント（または集合の最初のフォント）。
+    pub fn new(bytes: Vec<u8>) -> FontData {
+        FontData::with_index(bytes, 0)
+    }
+
+    /// フォントの集合の `index` 番目のフォント。
+    pub fn with_index(bytes: Vec<u8>, index: u32) -> FontData {
+        let mut h = xxhash_rust::xxh3::Xxh3::new();
+        h.update(&bytes);
+        h.update(&index.to_le_bytes());
+        FontData { bytes: Arc::new(bytes), index, id: FontId(h.digest128()) }
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
     pub fn id(&self) -> FontId {
         self.id
+    }
+
+    /// 整形と字形の読み取りに使うフォントの表現。バイト列は複製せずに共有する。
+    pub(crate) fn to_font(&self) -> Option<harfrust::Font> {
+        let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = self.bytes.clone();
+        harfrust::Font::new(blob, self.index)
     }
 }
 
@@ -49,6 +68,10 @@ impl Eq for FontData {}
 
 impl fmt::Debug for FontData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FontData").field("id", &self.id).field("len", &self.bytes.len()).finish()
+        f.debug_struct("FontData")
+            .field("id", &self.id)
+            .field("index", &self.index)
+            .field("len", &self.bytes.len())
+            .finish()
     }
 }

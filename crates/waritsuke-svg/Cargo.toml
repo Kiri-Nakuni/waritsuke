@@ -1,0 +1,13 @@
+[package]
+name = "waritsuke-svg"
+description = "Waritsuke の表示リストを SVG に描く（確認用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+waritsuke-core.workspace = true
+waritsuke-texlike = { path = "../waritsuke-texlike" }
+read-fonts = "0.47"

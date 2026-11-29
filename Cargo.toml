@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/waritsuke-core", "crates/waritsuke-texlike"]
+members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuke-svg"]
 
 [workspace.package]
 version = "0.1.0-dev"
@@ -12,3 +12,7 @@ rust-version = "1.85"
 waritsuke-core = { path = "crates/waritsuke-core" }
 unicode-segmentation = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# 整形（harfrust）は最適化しないと遅いので、開発時も依存クレートだけは最適化する。
+[profile.dev.package."*"]
+opt-level = 2

@@ -4,6 +4,7 @@
 //! 組版の初めに行い、誤りは診断で返す。
 
 use crate::font::FontData;
+use crate::jlreq::KinsokuLevel;
 use crate::length::{Length, Scaled, Sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,21 @@ pub struct Settings {
     /// 和文の字の大きさの、欧文に対する比。
     pub ja_font_scale: Scaled,
     pub page: PageSpec,
+    pub rules: Rules,
+}
+
+/// 組版の規則の選択（docs/jlreq-rules.md §6）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rules {
+    pub kinsoku: KinsokuLevel,
+    /// 段落の先頭行の字下げ。
+    pub indent: Length,
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules { kinsoku: KinsokuLevel::default(), indent: Length::Zw(Scaled::ONE) }
+    }
 }
 
 impl Settings {

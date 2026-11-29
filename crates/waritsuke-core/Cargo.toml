@@ -7,4 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+harfrust = "0.16"
+unicode-segmentation = "1"
+unicode-vo = "0.1"
 xxhash-rust.workspace = true

@@ -3,7 +3,9 @@
 //! 原稿の先頭の `---` の行から次の `---` の行までを、`key = value` の行として読む（TOML の部分集合）。
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
-use waritsuke_core::{Direction, Lang, Length, LineSpacing, PageMode, PaperSize, Scaled, SourceSpan, Sp};
+use waritsuke_core::{
+    Direction, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Rules, Scaled, SourceSpan, Sp,
+};
 
 use crate::ParseError;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
@@ -18,6 +20,7 @@ pub(crate) struct FrontMatter {
     pub mode: PageMode,
     pub chars_per_line: u32,
     pub line_spacing: LineSpacing,
+    pub rules: Rules,
     pub ja_font: String,
     pub latin_font: String,
 }
@@ -80,6 +83,8 @@ struct Raw {
     leading: Option<Length>,
     ja_font: Option<String>,
     latin_font: Option<String>,
+    kinsoku: Option<KinsokuLevel>,
+    indent: Option<Length>,
 }
 
 impl Raw {
@@ -128,6 +133,17 @@ impl Raw {
             "gutter" => put(&mut self.gutter, abs(value)?, dup),
             "baselineskip" => put(&mut self.pitch, parse_length(value).map_err(&err)?, dup),
             "leading" => put(&mut self.leading, parse_length(value).map_err(&err)?, dup),
+            "kinsoku" => {
+                let level = match value {
+                    "1" => KinsokuLevel::Level1,
+                    "2" => KinsokuLevel::Level2,
+                    "3" => KinsokuLevel::Level3,
+                    "4" => KinsokuLevel::Level4,
+                    _ => return Err(err(format!("`kinsoku` は 1〜4：`{value}`"))),
+                };
+                put(&mut self.kinsoku, level, dup)
+            }
+            "indent" => put(&mut self.indent, parse_length(value).map_err(&err)?, dup),
             "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
             "font" => put(&mut self.latin_font, value.to_owned(), dup),
             _ => Err(err(format!("知らない設定：`{key}`"))),
@@ -179,6 +195,10 @@ impl Raw {
             mode,
             chars_per_line,
             line_spacing,
+            rules: Rules {
+                kinsoku: self.kinsoku.unwrap_or_default(),
+                indent: self.indent.unwrap_or(Rules::default().indent),
+            },
             ja_font,
             latin_font,
         }

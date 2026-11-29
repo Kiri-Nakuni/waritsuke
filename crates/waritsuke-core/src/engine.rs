@@ -1,0 +1,333 @@
+//! 組版のエンジン：文書を受け取り、段落ごとの結果をキャッシュしながら組む。
+//!
+//! 差分組版は、純粋な関数（段落の中間表現の構成、行分割）の結果のメモ化として作る。キャッシュの鍵は
+//! 結果を決める引数をすべて含むので、キャッシュがあってもなくても結果は同じになる（要件 §3.6）。
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use xxhash_rust::xxh3::Xxh3;
+
+use crate::display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
+use crate::doc::{Block, Document, Paragraph, SourceSpan};
+use crate::font::FontId;
+use crate::length::Sp;
+use crate::line::{self, Method, SetLine};
+use crate::para::{self, Ctx, FaceSel, Para};
+use crate::settings::{Direction, LineSpacing, PageMode, Settings};
+use crate::shape::Face;
+
+/// 組み方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mode {
+    /// プレビュー：`focus` の段落（エディタのカーソルがある段落）は貪欲法、それ以外は段落最適化で行分割する。
+    /// ページ分割は先頭から詰める。
+    Preview { focus: Option<usize> },
+}
+
+/// ページなしのモードで、一つの区画に入れる行の数。
+const UNPAGED_CHUNK_LINES: usize = 20;
+
+/// 組版のエンジン。読み込んだフォントと、段落ごとの結果のキャッシュを持つ。
+#[derive(Default)]
+pub struct Engine {
+    faces: HashMap<FontId, Face>,
+    paras: HashMap<u128, Cached<Para>>,
+    breaks: HashMap<u128, Cached<Vec<usize>>>,
+    generation: u64,
+}
+
+struct Cached<T> {
+    value: T,
+    used: u64,
+}
+
+impl Engine {
+    pub fn new() -> Engine {
+        Engine::default()
+    }
+
+    /// 文書を組む。
+    pub fn layout(&mut self, doc: &Document, mode: Mode) -> Layout {
+        self.generation += 1;
+        let s = &doc.settings;
+        let mut diagnostics = Vec::new();
+        let fonts = vec![s.fonts.ja.clone(), s.fonts.latin.clone()];
+        for f in &fonts {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.faces.entry(f.id()) {
+                match Face::load(f) {
+                    Some(face) => {
+                        e.insert(face);
+                    }
+                    None => diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Settings,
+                        source: SourceSpan::default(),
+                        message: "フォントを読み込めない".into(),
+                    }),
+                }
+            }
+        }
+        if !diagnostics.is_empty() {
+            return Layout { pages: vec![], fonts, diagnostics };
+        }
+        let geometry = Geometry::new(s);
+        if let Some(msg) = geometry.check(s) {
+            diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::Settings,
+                source: SourceSpan::default(),
+                message: msg,
+            });
+        }
+        let ctx_key = context_key(s);
+        let generation = self.generation;
+        // 段落ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。
+        let paragraphs: Vec<&Paragraph> = doc
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => p,
+            })
+            .collect();
+        let mut keys = Vec::with_capacity(paragraphs.len());
+        for (i, p) in paragraphs.iter().enumerate() {
+            let key = paragraph_key(p, ctx_key);
+            if !self.paras.contains_key(&key) {
+                let cx = Ctx {
+                    ja: &self.faces[&s.fonts.ja.id()],
+                    latin: &self.faces[&s.fonts.latin.id()],
+                    direction: s.direction,
+                    ja_size: s.ja_font_size(),
+                    latin_size: s.font_size,
+                    rules: s.rules,
+                };
+                let built = para::build(p, &cx);
+                self.paras.insert(key, Cached { value: built, used: generation });
+            }
+            let entry = self.paras.get_mut(&key).expect("入れた");
+            entry.used = generation;
+            let method = match mode {
+                Mode::Preview { focus } if focus == Some(i) => Method::Greedy,
+                Mode::Preview { .. } => Method::Optimal,
+            };
+            let bkey = break_key(key, geometry.measure, method);
+            if let std::collections::hash_map::Entry::Vacant(e) = self.breaks.entry(bkey) {
+                let ends = line::break_lines(&entry.value, geometry.measure, method);
+                e.insert(Cached { value: ends, used: generation });
+            }
+            self.breaks.get_mut(&bkey).expect("入れた").used = generation;
+            keys.push((key, bkey));
+        }
+        // 使わなかったものを捨てる。
+        self.paras.retain(|_, c| c.used == generation);
+        self.breaks.retain(|_, c| c.used == generation);
+
+        // 行を確定する。
+        let mut lines: Vec<(usize, SetLine)> = Vec::new();
+        for (i, (key, bkey)) in keys.iter().enumerate() {
+            let para = &self.paras[key].value;
+            let p = paragraphs[i];
+            for (inline, msg) in &para.problems {
+                let kind =
+                    if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
+                diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
+            }
+            let mut start = 0;
+            for &last in &self.breaks[bkey].value {
+                let set = line::set_line(para, start, last, geometry.measure);
+                if set.overflow > Sp::ZERO {
+                    let inline = para.units[start].inline as usize;
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Overfull,
+                        source: p.inlines[inline].source,
+                        message: format!("行が行長を {:.2} pt 超えた", set.overflow.0 as f64 / 65536.0),
+                    });
+                }
+                lines.push((i, set));
+                start = last + 1;
+            }
+        }
+
+        // ページに分け、表示リストを作る。
+        let ja_id = s.fonts.ja.id();
+        let latin_id = s.fonts.latin.id();
+        let mut pages = Vec::new();
+        let per_page = geometry.lines_per_page;
+        for (page_no, chunk) in lines.chunks(per_page.max(1)).enumerate() {
+            let mut items = Vec::new();
+            for (k, (pi, set)) in chunk.iter().enumerate() {
+                let para = &self.paras[&keys[*pi].0].value;
+                let p = paragraphs[*pi];
+                let (origin, center) = geometry.line_origin(page_no, k);
+                for (n, unit) in para.units[set.start..=set.last].iter().enumerate() {
+                    let pos = set.positions[n];
+                    let source = p.inlines[unit.inline as usize].source;
+                    let mut run: Option<GlyphRun> = None;
+                    for g in &para.glyphs[unit.glyphs.start as usize..unit.glyphs.end as usize] {
+                        let font = match g.face {
+                            FaceSel::Ja => ja_id,
+                            FaceSel::Latin => latin_id,
+                        };
+                        let rotation = if g.rotated { Rotation::Clockwise90 } else { Rotation::Upright };
+                        let inline = origin + pos + g.inline;
+                        let block = center + g.block;
+                        let (x, y) = match s.direction {
+                            Direction::Yoko => (inline, block),
+                            Direction::Tate => (block, inline),
+                        };
+                        let glyph = PositionedGlyph { id: g.gid, x, y };
+                        match &mut run {
+                            Some(r) if r.font == font && r.size == g.size && r.rotation == rotation => {
+                                r.glyphs.push(glyph)
+                            }
+                            _ => {
+                                if let Some(r) = run.take() {
+                                    items.push(DisplayItem::Glyphs(r));
+                                }
+                                run = Some(GlyphRun { font, size: g.size, rotation, glyphs: vec![glyph], source });
+                            }
+                        }
+                    }
+                    if let Some(r) = run {
+                        items.push(DisplayItem::Glyphs(r));
+                    }
+                }
+            }
+            let (width, height) = geometry.page_size(chunk.len());
+            let fingerprint = fingerprint(width, height, &items);
+            pages.push(Page { width, height, items, fingerprint });
+        }
+        Layout { pages, fonts, diagnostics }
+    }
+}
+
+/// 版面の寸法と、行の置き場所。
+struct Geometry {
+    direction: Direction,
+    measure: Sp,
+    pitch: Sp,
+    ja_size: Sp,
+    lines_per_page: usize,
+    paged: Option<(Sp, Sp, Sp, Sp)>, // (紙の幅, 紙の高さ, 天, ノド)
+}
+
+impl Geometry {
+    fn new(s: &Settings) -> Geometry {
+        let ja_size = s.ja_font_size();
+        let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size);
+        let pitch = match s.page.line_spacing {
+            LineSpacing::Pitch(l) => resolve(l),
+            LineSpacing::Leading(l) => ja_size + resolve(l),
+        };
+        let measure = Sp(ja_size.0 * i64::from(s.page.chars_per_line));
+        let (lines_per_page, paged) = match s.page.mode {
+            PageMode::Paged { paper, lines_per_page, head, gutter } => {
+                (lines_per_page as usize, Some((paper.width, paper.height, head, gutter)))
+            }
+            PageMode::Unpaged => (UNPAGED_CHUNK_LINES, None),
+        };
+        Geometry { direction: s.direction, measure, pitch, ja_size, lines_per_page, paged }
+    }
+
+    /// 版面の行送りの方向の大きさ（行数 n）。
+    fn block_extent(&self, n: usize) -> Sp {
+        Sp(self.pitch.0 * (n.max(1) as i64 - 1)) + self.ja_size
+    }
+
+    fn check(&self, s: &Settings) -> Option<String> {
+        let (w, h, head, gutter) = self.paged?;
+        let PageMode::Paged { lines_per_page, .. } = s.page.mode else { return None };
+        let block = self.block_extent(lines_per_page as usize);
+        let (need_w, need_h) = match self.direction {
+            Direction::Yoko => (gutter + self.measure, head + block),
+            Direction::Tate => (gutter + block, head + self.measure),
+        };
+        (need_w > w || need_h > h).then(|| "版面がページに収まらない".to_owned())
+    }
+
+    /// ページ `page_no`（0 始まり）の `k` 行目の、行頭の行の方向の位置と、行の中心線の位置。
+    fn line_origin(&self, page_no: usize, k: usize) -> (Sp, Sp) {
+        let k = k as i64;
+        match (self.paged, self.direction) {
+            (Some((w, _, head, gutter)), Direction::Yoko) => {
+                // 左綴じ：奇数ページ（右ページ）はノドが左。
+                let x0 = if page_no % 2 == 0 { gutter } else { w - gutter - self.measure };
+                (x0, head + self.ja_size.half_() + Sp(self.pitch.0 * k))
+            }
+            (Some((w, _, head, gutter)), Direction::Tate) => {
+                // 右綴じ：奇数ページ（左ページ）はノドが右。
+                let block = self.block_extent(self.lines_per_page);
+                let right = if page_no % 2 == 0 { w - gutter } else { gutter + block };
+                (head, right - self.ja_size.half_() - Sp(self.pitch.0 * k))
+            }
+            (None, Direction::Yoko) => (Sp::ZERO, Sp(self.pitch.0 * k) + self.pitch.half_()),
+            (None, Direction::Tate) => {
+                let width = Sp(self.pitch.0 * self.lines_per_page as i64);
+                (Sp::ZERO, width - self.pitch.half_() - Sp(self.pitch.0 * k))
+            }
+        }
+    }
+
+    /// ページ（区画）の大きさ。区画は `n` 行。
+    fn page_size(&self, n: usize) -> (Sp, Sp) {
+        match (self.paged, self.direction) {
+            (Some((w, h, _, _)), _) => (w, h),
+            (None, Direction::Yoko) => (self.measure, Sp(self.pitch.0 * n as i64)),
+            (None, Direction::Tate) => (Sp(self.pitch.0 * self.lines_per_page as i64), self.measure),
+        }
+    }
+}
+
+impl Sp {
+    fn half_(self) -> Sp {
+        Sp(self.0 / 2)
+    }
+}
+
+/// 中間表現を決める設定の鍵。
+fn context_key(s: &Settings) -> u128 {
+    let mut h = Xxh3::new();
+    s.direction.hash(&mut h);
+    s.fonts.ja.id().hash(&mut h);
+    s.fonts.latin.id().hash(&mut h);
+    s.font_size.hash(&mut h);
+    s.ja_font_scale.hash(&mut h);
+    s.rules.hash(&mut h);
+    h.digest128()
+}
+
+/// 段落の中間表現の鍵。原稿の範囲（`source`）は含めない。
+fn paragraph_key(p: &Paragraph, ctx: u128) -> u128 {
+    let mut h = Xxh3::new();
+    ctx.hash(&mut h);
+    for i in &p.inlines {
+        i.kind.hash(&mut h);
+    }
+    h.digest128()
+}
+
+fn break_key(para: u128, measure: Sp, method: Method) -> u128 {
+    let mut h = Xxh3::new();
+    para.hash(&mut h);
+    measure.hash(&mut h);
+    method.hash(&mut h);
+    h.digest128()
+}
+
+fn fingerprint(w: Sp, hgt: Sp, items: &[DisplayItem]) -> u64 {
+    let mut h = Xxh3::new();
+    w.hash(&mut h);
+    hgt.hash(&mut h);
+    for item in items {
+        match item {
+            DisplayItem::Glyphs(r) => {
+                r.font.hash(&mut h);
+                r.size.hash(&mut h);
+                r.rotation.hash(&mut h);
+                r.glyphs.hash(&mut h);
+                r.source.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}

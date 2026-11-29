@@ -5,12 +5,23 @@
 
 #![forbid(unsafe_code)]
 
+mod display;
 mod doc;
+mod engine;
 mod font;
+mod jlreq;
 mod length;
+mod line;
+mod para;
 mod settings;
+mod shape;
+#[cfg(test)]
+mod tests;
 
+pub use display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
 pub use doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan};
+pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
+pub use jlreq::KinsokuLevel;
 pub use length::{Length, Scaled, Sp};
-pub use settings::{Direction, FontSet, Lang, LineSpacing, PageMode, PageSpec, PaperSize, Settings};
+pub use settings::{Direction, FontSet, Lang, LineSpacing, PageMode, PageSpec, PaperSize, Rules, Settings};
