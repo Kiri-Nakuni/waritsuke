@@ -76,6 +76,11 @@ JLReq との違いは v1.0.0 までにすべて解消する（docs/design-v0.1.0
 
 - 項目（`TypesetView`・`TypesetWidget`）は一度に一ページだけ描く。見開きや、ページを続けて並べる表示はない。
 - 描く色は白地に黒だけ。
+- C++ から使えるのは Qt の層（`TypesetView`・`TypesetDocument`・`TypesetWidget`）だけで、原稿はテスト用の記法で
+  渡す。コアの型（`Document`・`Layout`）を C++ から直接扱う口はない。
+- CMake の入口（`crates/waritsuke-qt/CMakeLists.txt`）は、cxx-qt-cmake 0.10.0 がクレートの書き出し先を
+  ライブラリの名前（`waritsuke_qt`）で、cxx-qt-build がパッケージの名前（`waritsuke-qt`）で決める食い違いを、
+  ビルドの後に書き出し先を写して埋めている。cxx-qt を上げるときは確かめ直す。
 - テスト用のエディタ（`crates/waritsuke-qt/examples/editor.rs`）：
   - KTextEditor は、この環境では KDE Frameworks 5（Qt 5）の版しかなく Qt 6 とリンクできないので、Qt Widgets の
     `QPlainTextEdit` を使う。構文の色分け、検索・置換、行番号はない。

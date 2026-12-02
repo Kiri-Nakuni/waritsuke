@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lib]
+# rlib は Rust（例・エディタ）から、staticlib は C++（CMake）から使う（CMakeLists.txt）。
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 waritsuke-core.workspace = true
 waritsuke-texlike = { path = "../waritsuke-texlike" }

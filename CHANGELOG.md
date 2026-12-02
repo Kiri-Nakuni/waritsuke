@@ -3,6 +3,14 @@
 版の付け方は [docs/requirements.md §4.1](docs/requirements.md)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+### 追加
+
+- C++（Qt 6・CMake）から Qt の層を使う入口：`crates/waritsuke-qt/CMakeLists.txt`（`Waritsuke::Qt`。cxx-qt-cmake と
+  Corrosion で静的ライブラリとしてビルドする）と、例 `crates/waritsuke-qt/examples/cpp`（Widgets・QML）。
+  `waritsuke-qt` の `crate-type` に `staticlib` を足した。
+
 ## 0.5.0（2026-12-03）
 
 ### 追加

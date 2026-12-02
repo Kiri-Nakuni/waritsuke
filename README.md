@@ -34,7 +34,19 @@ for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
 ```
 
 `Document` は記法を通さずに直接組み立ててもよい（`Block::Paragraph`、`InlineKind::Text`・`Ruby`・
-`TateChuYoko`・`Warichu`・`Emphasis`・`Jidori`・`Kern`・`Space`、段落の設定は `Paragraph::style`）。
+`TateChuYoko`・`Warichu`・`Emphasis`・`Jidori`・`Kern`・`Space`・`LineBreak`、段落の設定は `Paragraph::style`）。
+
+## 使い方（C++、Qt 6・CMake）
+
+Qt の層の `TypesetView`（QML）・`TypesetDocument`・`waritsuke::TypesetWidget`（Widgets）は、C++ の Qt の
+アプリからも使える。CMake から `crates/waritsuke-qt` を取り込み、`Waritsuke::Qt` をリンクする（Rust のツール
+チェーンが要る。詳しくは [crates/waritsuke-qt/README.md](crates/waritsuke-qt/README.md)）。
+
+```cmake
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+add_subdirectory(waritsuke/crates/waritsuke-qt waritsuke)
+target_link_libraries(app PRIVATE Waritsuke::Qt)
+```
 
 ## 試す
 

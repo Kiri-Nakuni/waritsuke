@@ -24,6 +24,40 @@ sudo apt install qt6-base-dev qt6-declarative-dev lld \
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 ```
 
+## C++（CMake）から使う
+
+`CMakeLists.txt` が C++ の Qt 6 のアプリへの入口。Rust のクレートは、cxx-qt の CMake の補助（cxx-qt-cmake 0.10.0。
+手元に `CxxQt` のパッケージがなければ、構成のときに GitHub から取ってくる）と Corrosion で cargo を呼んで、
+静的ライブラリとしてビルドする。要るのは Qt 6、CMake 3.24 以上、Rust のツールチェーン、上の `lld`。
+
+```cmake
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+add_subdirectory(<waritsuke>/crates/waritsuke-qt waritsuke)
+target_link_libraries(app PRIVATE Waritsuke::Qt)
+```
+
+`Waritsuke::Qt` をリンクすると、次が使える。
+
+- QML：`import Waritsuke` の `TypesetView`・`TypesetDocument`（QML のモジュールも一緒にリンクされる）。
+- C++：
+  - `#include <waritsuke-qt/src/document.cxxqt.h>`：`TypesetDocument`（`setFile`・`setText`・`setBaseDir`・
+    `getPageCount`・`getStatus`、シグナル `layoutChanged` など。プロパティは QML と同じ）。
+  - `#include <waritsuke-qt/cpp/widget.h>`：`waritsuke::TypesetWidget`。
+  - `#include <waritsuke-qt/cpp/paint.h>`：描画関数。
+
+例（`examples/cpp`）：Widgets のアプリの `widgets.cpp` と、自分の QML から `TypesetView`
+を使う `quick.cpp`・`quick.qml`。リポジトリの根で：
+
+```bash
+cmake -S crates/waritsuke-qt/examples/cpp -B build/cpp -G Ninja
+cmake --build build/cpp
+build/cpp/waritsuke-widgets tests/fixtures/sample-tate.tex
+build/cpp/waritsuke-quick tests/fixtures/sample-tate.tex
+```
+
+コアの Rust の型（`Document`・`Layout` など）を C++ から直接使う口はない。原稿は、テスト用の記法の文字列か
+ファイルで渡す。
+
 ## テスト用のエディタ
 
 ```bash
