@@ -1,0 +1,74 @@
+# Waritsuke（割付）
+
+Qt から使う、和文の縦組・横組のインクリメンタル組版ライブラリ。準拠の目標は W3C の
+「日本語組版処理の要件」（JLReq）。原稿の高品質なプレビュー（エディタとは別のウィジェット）を主な用途にする。
+
+- 文字クラス・空き量・禁則・行の調整は、JLReq の附属書の表をそのままデータとして使う。
+- 行分割は、追い込み優先の貪欲法と、段落全体の費用を最小にする方法（Knuth–Plass の変形）の二つ。
+- 差分組版：段落ごとの結果をキャッシュし、編集された段落だけを組み直す。結果は全体を組み直したときと
+  一致する（性質テストで確かめている）。
+- コアは Qt にも原稿の記法にも依存しない。原稿の記法の解析は別のクレートにする。
+
+ライセンス：MIT または Apache-2.0。
+
+## クレート
+
+| クレート | 内容 |
+|---|---|
+| `waritsuke-core` | 組版の本体。構造化された文書（`Document`）を受け取り、表示リスト（`Layout`）を返す |
+| `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
+| `waritsuke-qt` | Qt の層（cxx-qt）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
+| `waritsuke-svg` | 確認用：表示リストを SVG に描く（`waritsuke-render`） |
+
+## 使い方（Rust）
+
+```rust
+use waritsuke_core::{Engine, Mode};
+
+let doc = waritsuke_texlike::parse(&source)?.into_document(|path| std::fs::read(path))?;
+let mut engine = Engine::new(); // 使い回すと、変わらなかった段落の結果を再利用する
+let layout = engine.layout(&doc, Mode::Preview { focus: None });
+for page in &layout.pages { /* page.items：字形の並び（フォント、大きさ、向き、位置） */ }
+for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
+```
+
+`Document` は記法を通さずに直接組み立ててもよい（`Block::Paragraph`、`InlineKind::Text`・`Ruby`・
+`TateChuYoko`・`Warichu`・`Kern`・`Space`）。
+
+## 試す
+
+```bash
+# SVG に書き出す（Qt は要らない）
+cargo run -p waritsuke-svg --bin waritsuke-render -- tests/fixtures/sample-tate.tex out
+# Qt のプレビュー（要件は crates/waritsuke-qt/README.md）
+QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
+```
+
+試験の一部は実際のフォント（既定は TeX Live の原ノ味明朝と TeX Gyre Termes）を使う。別のフォントを使うときは
+`WARITSUKE_TEST_JA_FONT`・`WARITSUKE_TEST_LATIN_FONT` にパスを指定する。フォントがなければその試験は飛ばす。
+
+```bash
+cargo test            # Qt の層を除く
+cargo test --release  # 速い
+```
+
+## 状況
+
+| 版 | 内容 | 状況 |
+|---|---|---|
+| v0.1.0 | 文字クラス・空き量・禁則・行の調整、ルビ、二つの行分割、ページあり・なし、差分組版 | 済 |
+| v0.2.0 | 縦中横、ぶら下げ組 | 済 |
+| v0.3.0 | 割注 | 済 |
+| 〜v1.0.0 | JLReq の残り、文書全体最適化、浮動体、PDF/UA の出力 など | 未着手 |
+
+JLReq を簡略化している点は [docs/design-v0.1.0.md §11.1](docs/design-v0.1.0.md) にあり、v1.0.0 までに解消する。
+
+## 文書
+
+| 文書 | 内容 |
+|---|---|
+| [docs/requirements.md](docs/requirements.md) | 要件定義 |
+| [docs/design-v0.1.0.md](docs/design-v0.1.0.md) | 設計（型、処理の流れ、差分組版、実装の状況） |
+| [docs/jlreq-rules.md](docs/jlreq-rules.md) | JLReq の規則の書き出し（試験の期待値の出典） |
+| [docs/texlike.md](docs/texlike.md) | テスト用の記法 |
+| [CHANGELOG.md](CHANGELOG.md) | 変更の記録 |
