@@ -19,6 +19,11 @@ pub mod ffi {
         type QPainter = cxx_qt_lib::QPainter;
 
         fn register_font(key: u64, data: &[u8]);
+        /// 字形の列を描く。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_glyphs(painter: *mut QPainter, glyphs: &[PaintGlyph]);
     }
 }
