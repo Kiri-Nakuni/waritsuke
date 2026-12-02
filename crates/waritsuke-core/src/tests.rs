@@ -313,3 +313,43 @@ fn hanging_punctuation() {
         }
     }
 }
+
+/// 割注：字は本文の半分の大きさで、箱の幅は字の半分。行をまたいで分けられ、行ごとに二行に組む。
+#[test]
+fn warichu_two_rows() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 6);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    let wari = Inline {
+        kind: InlineKind::Warichu("ここは割注の中身ですがとても長い説明が続きます".into()),
+        source: SourceSpan::default(),
+    };
+    let doc = Document {
+        settings: s.clone(),
+        blocks: vec![Block::Paragraph(para_of(vec![text("本文"), wari, text("続き")]))],
+    };
+    let para = build(&s, &doc.blocks.iter().map(|Block::Paragraph(p)| p.clone()).next().unwrap());
+    // 本文二字＋割注二十三字＋本文二字。割注の箱は字の半分（本文の 1/4）。
+    assert_eq!(para.units.len(), 27);
+    assert!(para.units[2..25].iter().all(|u| u.width == Sp(em.0 / 4) && u.warichu.is_some()));
+    // 割注の中で改行できる。
+    let measure = Sp(em.0 * 6);
+    let ends = line::break_lines(&para, measure, Method::Greedy);
+    assert!(ends.len() >= 2 && (2..24).contains(&ends[0]), "{ends:?}");
+    // 組んだ結果で、一行目の割注の字は二行（上下）に分かれる。
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let small: Vec<Sp> = layout.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) if r.size < em => Some(r.glyphs.iter().map(|g| g.y)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut rows: Vec<Sp> = small.clone();
+    rows.sort();
+    rows.dedup();
+    assert!(rows.len() >= 2, "割注の字が二つの高さに分かれる：{rows:?}");
+}

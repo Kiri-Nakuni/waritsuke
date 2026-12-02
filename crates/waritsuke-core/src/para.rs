@@ -94,6 +94,8 @@ pub(crate) struct Unit {
     pub inline: u32,
     /// ぶら下げ：この箱で行を終えるとき、版面の外に出してよい幅（句点・読点で、ぶら下げ組のとき）。
     pub hang: Sp,
+    /// 割注の字なら、その割注の番号。行の確定の後で、行ごとに二行に組み直す（`warichu_layout`）。
+    pub warichu: Option<u32>,
 }
 
 /// 段落の中間表現。
@@ -214,6 +216,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.pieces.push(Piece::Space),
             InlineKind::TateChuYoko(parts) => b.tcy(parts, idx),
+            InlineKind::Warichu(text) => b.warichu(text, idx),
         }
     }
     b.finish()
@@ -343,7 +346,7 @@ impl Builder<'_, '_> {
         let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
         let size = self.cx.latin_size;
         self.push_atom(
-            Unit { width, glyphs, inline: idx, hang: Sp::ZERO },
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None },
             class,
             class,
             size,
@@ -405,7 +408,7 @@ impl Builder<'_, '_> {
             let hang =
                 if cx.rules.hanging && matches!(class, Class::FULL_STOP | Class::COMMA) { width } else { Sp::ZERO };
             self.push_atom(
-                Unit { width, glyphs, inline: idx, hang },
+                Unit { width, glyphs, inline: idx, hang, warichu: None },
                 class,
                 class,
                 size,
@@ -559,8 +562,32 @@ impl Builder<'_, '_> {
             self.place_ja(&ruby_shaped, cx.ruby_size(), center, (width - rw).half());
         }
         let glyphs = first..self.glyphs.len() as u32;
-        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO };
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None };
         self.push_atom(unit, Class::TATECHUYOKO, Class::TATECHUYOKO, em, None, false, (Sp::ZERO, Sp::ZERO));
+    }
+
+    /// 割注。字は本文の半分の大きさで、字ごとに箱を作る。二行に組むので、箱の幅は字の送り幅の半分にする。
+    /// 字の置き場所（どちらの行か、行の方向の位置）は行が決まるまで決まらないので、ここでは行の中心線に
+    /// 置いておき、行の確定の後で [`warichu_layout`] が組み直す。
+    fn warichu(&mut self, text: &str, idx: u32) {
+        let cx = self.cx;
+        let size = cx.ruby_size();
+        let group = self.next_group;
+        self.next_group += 1;
+        let shaped = cx.ja.shape(text, self.flow_ja(), true);
+        self.report_missing(&shaped, text, idx, "和文");
+        let mut k = 0;
+        while k < shaped.len() {
+            let cluster = shaped[k].cluster;
+            let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
+            let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
+            let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+            let (glyphs, advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO);
+            let unit = Unit { width: advance.half(), glyphs, inline: idx, hang: Sp::ZERO, warichu: Some(group) };
+            // 割注の中の字の間は、表2 の禁則に従って改行できる（同じ群でも改行してよい）。
+            self.push_atom(unit, class, class, size, Some(group), true, (Sp::ZERO, Sp::ZERO));
+            k = end;
+        }
     }
 
     fn check_pair(&mut self, p: &RubyPair, idx: u32) {
@@ -607,7 +634,7 @@ impl Builder<'_, '_> {
         self.place_ja(&ruby, cx.ruby_size(), rc, ruby_start);
         let glyphs = first..self.glyphs.len() as u32;
         let ext = base_start;
-        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO };
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None };
         self.push_atom(unit, class, class, cx.ja_size, Some(group), true, (ext, width - bw - ext));
     }
 
@@ -649,7 +676,7 @@ impl Builder<'_, '_> {
         }
         let glyphs = first..self.glyphs.len() as u32;
         self.push_atom(
-            Unit { width, glyphs, inline: idx, hang: Sp::ZERO },
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None },
             class,
             class,
             cx.ja_size,
@@ -750,6 +777,8 @@ impl Builder<'_, '_> {
         let breakable = kern == Sp::ZERO
             && if spaces > 0 {
                 jlreq::can_break(Class::WESTERN_SPACE, lb)
+            } else if same_group && a.unit.warichu.is_some() {
+                jlreq::can_break(ra, lb)
             } else if same_group {
                 a.group_breakable
             } else {
@@ -828,4 +857,39 @@ impl Interner {
     fn gap(&mut self, g: GlueSpec) -> Gap {
         Gap { glue: self.id(g), kern: Sp::ZERO }
     }
+}
+
+/// 割注の字の、行の中での置き場所（行の確定の後に呼ぶ）。
+///
+/// `units` は一つの行の中の、同じ割注の続いた箱（`positions` はその行頭からの位置）。字を前半と後半に分け、
+/// 前半を一行目（横組は上、縦組は右）、後半を二行目に置く。字の数が奇数なら一行目を一字多くする。
+/// 二行はどちらも、箱の並びの始まりから終わりまでに均等に並べる。戻り値は字形ごとの
+/// （行の方向のずれ、行送りの方向のずれ）で、箱の中の字形の位置に足す。
+pub(crate) fn warichu_layout(
+    para: &Para,
+    units: &[usize],
+    positions: &[Sp],
+    direction: Direction,
+    ja_size: Sp,
+) -> Vec<(Sp, Sp)> {
+    let n = units.len();
+    let start = positions[0];
+    let end = positions[n - 1] + para.units[units[n - 1]].width;
+    let rows = n.div_ceil(2);
+    let pitch = Sp((end - start).0 / rows as i64);
+    let half = Sp(ja_size.0 / 4); // 割注の字の大きさ（本文の半分）の半分
+    let mut out = Vec::new();
+    for (k, &u) in units.iter().enumerate() {
+        let (row, col) = if k < rows { (0, k) } else { (1, k - rows) };
+        let target = start + Sp(pitch.0 * col as i64);
+        let block = match (row, direction) {
+            (0, Direction::Yoko) | (1, Direction::Tate) => -half,
+            _ => half,
+        };
+        let shift = target - positions[k];
+        for _ in para.units[u].glyphs.clone() {
+            out.push((shift, block));
+        }
+    }
+    out
 }

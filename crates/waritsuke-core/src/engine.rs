@@ -159,18 +159,37 @@ impl Engine {
                 let para = &self.paras[&keys[*pi].0].value;
                 let p = paragraphs[*pi];
                 let (origin, center) = geometry.line_origin(page_no, k);
+                // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
+                let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
+                let mut n = 0;
+                while n <= set.last - set.start {
+                    let Some(group) = para.units[set.start + n].warichu else {
+                        n += 1;
+                        continue;
+                    };
+                    let len =
+                        para.units[set.start + n..=set.last].iter().take_while(|u| u.warichu == Some(group)).count();
+                    let units: Vec<usize> = (set.start + n..set.start + n + len).collect();
+                    let sh =
+                        para::warichu_layout(para, &units, &set.positions[n..n + len], s.direction, s.ja_font_size());
+                    let glyph_ids = units.iter().flat_map(|&u| para.units[u].glyphs.clone());
+                    shifts.extend(glyph_ids.zip(sh));
+                    n += len;
+                }
                 for (n, unit) in para.units[set.start..=set.last].iter().enumerate() {
                     let pos = set.positions[n];
                     let source = p.inlines[unit.inline as usize].source;
                     let mut run: Option<GlyphRun> = None;
-                    for g in &para.glyphs[unit.glyphs.start as usize..unit.glyphs.end as usize] {
+                    for gi in unit.glyphs.clone() {
+                        let g = &para.glyphs[gi as usize];
+                        let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
                         let font = match g.face {
                             FaceSel::Ja => ja_id,
                             FaceSel::Latin => latin_id,
                         };
                         let rotation = if g.rotated { Rotation::Clockwise90 } else { Rotation::Upright };
-                        let inline = origin + pos + g.inline;
-                        let block = center + g.block;
+                        let inline = origin + pos + g.inline + shift_inline;
+                        let block = center + g.block + shift_block;
                         let (x, y) = match s.direction {
                             Direction::Yoko => (inline, block),
                             Direction::Tate => (block, inline),

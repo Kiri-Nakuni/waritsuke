@@ -121,8 +121,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             Ok(())
         }
         "warichu" => {
-            let _ = read_arg(sc, false);
-            Err(ParseError::new(at, sc.pos, format!("`\\{name}` は v0.3.0 まで使えない")))
+            let arg = read_arg(sc, false)?;
+            let text = arg.pieces.concat();
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "割注の中身が空"));
+            }
+            b.push_inline(
+                InlineKind::Warichu(text.clone()),
+                span(at, sc.pos),
+                text.chars().next(),
+                text.chars().last(),
+            );
+            Ok(())
         }
         _ => {
             while sc.peek() == Some('{') {

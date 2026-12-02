@@ -157,7 +157,8 @@ fn other_errors() {
         r"\tatechuyoko{}",
         r"\tatechuyoko{\kern{1pt}}",
         r"\tatechuyoko{a{b}}",
-        r"\warichu{割注}",
+        r"\warichu{}",
+        r"\warichu{\ruby{a}{b}}",
         r"\foo{x}",
         r"{",
         r"}",
@@ -197,5 +198,13 @@ fn tatechuyoko() {
     assert_eq!(
         body(r"a \tatechuyoko{b} c"),
         vec![vec![t("a "), InlineKind::TateChuYoko(vec![TcyPart::Text("b".into())]), t(" c")]]
+    );
+}
+
+#[test]
+fn warichu() {
+    assert_eq!(
+        body(r"本文（\warichu{割注です}）"),
+        vec![vec![t("本文（"), InlineKind::Warichu("割注です".into()), t("）")]]
     );
 }
