@@ -8,11 +8,12 @@ Waritsuke の Qt の層（cxx-qt 0.10、Qt 6）。
 
 ## ビルド
 
-Qt 6 の開発用パッケージと、`lld`（または `mold`）が要る。cxx-qt のビルドスクリプトは、システムの `ld` が GNU ld
+Qt 6 の開発用パッケージ、QML の実行時のモジュール（Debian・Ubuntu では `qml6-module-*` に分かれている）と、`lld`（または `mold`）が要る。cxx-qt のビルドスクリプトは、システムの `ld` が GNU ld
 （bfd）なら `lld`・`gold`・`mold` の順に代わりを探すが、`gold` ではリンクに失敗する（初期化関数が見つからない）。
 
 ```bash
-sudo apt install qt6-base-dev qt6-declarative-dev lld
+sudo apt install qt6-base-dev qt6-declarative-dev lld \
+  qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 ```
 
