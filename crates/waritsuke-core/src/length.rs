@@ -103,6 +103,13 @@ pub enum Length {
     Ex(Scaled),
 }
 
+impl Default for Length {
+    /// 0。
+    fn default() -> Length {
+        Length::Abs(Sp::ZERO)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

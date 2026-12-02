@@ -9,7 +9,8 @@ Qt から使う、和文の縦組・横組のインクリメンタル組版ラ�
   一致する（性質テストで確かめている）。
 - コアは Qt にも原稿の記法にも依存しない。原稿の記法の解析は別のクレートにする。
 
-ライセンス：MIT または Apache-2.0。
+ライセンス：MIT または Apache-2.0。`waritsuke-core` に埋め込む英語のハイフネーションのパターン（Gerard D.C. Kuiken、
+hyph-utf8）の著作権の表示は [NOTICE](NOTICE) にある。
 
 ## クレート
 
@@ -33,7 +34,7 @@ for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
 ```
 
 `Document` は記法を通さずに直接組み立ててもよい（`Block::Paragraph`、`InlineKind::Text`・`Ruby`・
-`TateChuYoko`・`Warichu`・`Kern`・`Space`）。
+`TateChuYoko`・`Warichu`・`Emphasis`・`Jidori`・`Kern`・`Space`、段落の設定は `Paragraph::style`）。
 
 ## 試す
 
@@ -61,6 +62,8 @@ cargo test --release  # 速い
 | v0.1.0 | 文字クラス・空き量・禁則・行の調整、ルビ、二つの行分割、ページあり・なし、差分組版 | 済 |
 | v0.2.0 | 縦中横、ぶら下げ組 | 済 |
 | v0.3.0 | 割注 | 済 |
+| v0.4.0 | 圏点、そろえ、字下げ・字上げ、字取り、段落末尾処理、欧文のハイフネーション | 済 |
+| v0.4.x | JLReq が挙げる別の方法を選べるようにする（[LIMITATIONS.md §4](LIMITATIONS.md)） | 未着手 |
 | 〜v1.0.0 | JLReq の残り、文書全体最適化、浮動体、PDF/UA の出力 など | 未着手 |
 
 今の制限（JLReq との違い、近似、解釈を決めた所、まだない機能）は [LIMITATIONS.md](LIMITATIONS.md) にまとめてある。

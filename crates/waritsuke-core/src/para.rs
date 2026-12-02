@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::doc::{InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
+use crate::doc::{Align, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Scaled, Sp};
 use crate::ruby::{self, PairAdv};
@@ -66,6 +66,8 @@ pub(crate) struct Seam {
     pub end: Gap,
     pub head: Gap,
     pub breakable: bool,
+    /// ハイフネーションの位置（ここで改行したら、前の行の末尾にハイフンを置く。`end` はハイフンの幅を含む）。
+    pub hyphen: bool,
 }
 
 /// 字形の選択。
@@ -146,6 +148,13 @@ pub(crate) struct Para {
     pub splits: Vec<Split>,
     /// 割注（[`Unit::warichu`] の番号）。
     pub warichu: Vec<WarichuGroup>,
+    /// そろえ（段落の整形）。
+    pub align: Align,
+    /// ハイフンの字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）。ハイフネーションの位置が
+    /// なければ空。
+    pub hyphen_glyphs: Range<u32>,
+    /// 段落の最終行の字数の下限（`Rules::widow` を長さにしたもの）。
+    pub widow: Sp,
 }
 
 /// 割注一つの、二行に分けるための値。量はすべて、割注の字の一行の中の量（箱の幅の 2 倍に当たる）。
@@ -334,6 +343,10 @@ struct Atom {
     last: char,
     /// 約物を半角の箱にしたときの、元の箱の幅と字形を動かした量（割注の括弧にするとき元に戻すため）。
     halved: Option<(Sp, Sp)>,
+    /// 欧文の語の途中のハイフネーションの位置が、この箱の後ろにある。
+    hyphen_after: bool,
+    /// 字取りの番号（`Builder::jidori` の番号）。
+    jidori: Option<u32>,
 }
 
 /// 字形の置き方（`Builder::place`）。
@@ -355,8 +368,15 @@ enum Piece {
 
 /// 段落の中間表現を作る。
 pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
-    let mut b =
-        Builder { cx, glyphs: Vec::new(), pieces: Vec::new(), problems: Vec::new(), next_group: 0, rubies: Vec::new() };
+    let mut b = Builder {
+        cx,
+        glyphs: Vec::new(),
+        pieces: Vec::new(),
+        problems: Vec::new(),
+        next_group: 0,
+        rubies: Vec::new(),
+        jidori: Vec::new(),
+    };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
         match &inline.kind {
@@ -366,9 +386,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Space => b.pieces.push(Piece::Space),
             InlineKind::TateChuYoko(parts) => b.tcy(parts, idx),
             InlineKind::Warichu(text) => b.warichu(text, idx),
+            InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
+            InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
         }
     }
-    b.finish()
+    let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
+    b.finish(first_indent, p.style.align)
 }
 
 struct Builder<'a, 'b> {
@@ -378,6 +401,8 @@ struct Builder<'a, 'b> {
     problems: Vec<(u32, String)>,
     next_group: u32,
     rubies: Vec<PendingRuby>,
+    /// 字取りの長さ（番号順）。
+    jidori: Vec<Sp>,
 }
 
 /// 熟語の中で改行したときの組み直しの、`finish` の中での途中の値。
@@ -517,20 +542,98 @@ impl Builder<'_, '_> {
             Direction::Yoko => Placement::Horizontal { baseline_size: self.cx.ja_size },
             Direction::Tate => Placement::Rotated,
         };
-        let (glyphs, width) = self.place(FaceSel::Latin, &shaped, self.cx.latin_size, Sp::ZERO, Sp::ZERO, how);
         let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
         let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
         let size = self.cx.latin_size;
-        self.push_atom(
-            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
-            class,
-            class,
-            size,
-            None,
-            false,
-            (Sp::ZERO, Sp::ZERO),
-        );
-        self.mark_chars(word);
+        // ハイフネーションの位置で、字形の並びを箱に分ける（合字の中では分けない）。
+        let mut cuts: Vec<usize> = if self.cx.rules.hyphenate { hyphenation_points(word) } else { Vec::new() };
+        cuts.retain(|&b| shaped.iter().any(|g| g.cluster as usize == b));
+        let mut from = 0;
+        let mut text_from = 0;
+        for (k, end) in cuts.iter().copied().chain([word.len()]).enumerate() {
+            let to = shaped.iter().position(|g| g.cluster as usize >= end).unwrap_or(shaped.len());
+            let (glyphs, width) = self.place(FaceSel::Latin, &shaped[from..to], size, Sp::ZERO, Sp::ZERO, how);
+            self.push_atom(
+                Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
+                class,
+                class,
+                size,
+                None,
+                false,
+                (Sp::ZERO, Sp::ZERO),
+            );
+            self.mark_chars(&word[text_from..end]);
+            if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+                a.hyphen_after = k < cuts.len();
+            }
+            from = to;
+            text_from = end;
+        }
+    }
+
+    /// 圏点（JLReq §3.3.9）。文字列を普通に組み、和文の字（句読点・括弧類などを除く）の箱に記号を足す。
+    fn emphasis(&mut self, text: &str, mark: Option<char>, idx: u32) {
+        let cx = self.cx;
+        let g0 = self.glyphs.len();
+        let p0 = self.pieces.len();
+        self.text(text, idx);
+        let mark = mark.unwrap_or(match cx.direction {
+            Direction::Tate => '\u{FE45}',
+            Direction::Yoko => '\u{2022}',
+        });
+        let rs = cx.ruby_size();
+        let mark_text = mark.to_string();
+        let shaped = cx.ja.shape(&mark_text, self.flow_ja(), true);
+        self.report_missing(&shaped, &mark_text, idx, "和文");
+        let adv: Sp = shaped.iter().map(|g| cx.ja.to_sp(g.advance, rs)).sum();
+        let center = self.ruby_center();
+        // 箱ごとに、字形の後ろに記号を続ける（箱の字形の範囲を連続に保つため、並べ直す）。
+        let old = self.glyphs.split_off(g0);
+        for k in p0..self.pieces.len() {
+            let Piece::Atom(a) = &self.pieces[k] else { continue };
+            let range = a.unit.glyphs.clone();
+            let marked = !a.left.is_punctuation_or_space() && !a.left.is_western() && a.unit.warichu.is_none();
+            let width = a.unit.width;
+            let start = self.glyphs.len() as u32;
+            self.glyphs.extend_from_slice(&old[range.start as usize - g0..range.end as usize - g0]);
+            if marked {
+                let (marks, _) = self.place_ja(&shaped, rs, center, (width - adv).half());
+                self.center_ink(marks, width.half(), center);
+            }
+            let end = self.glyphs.len() as u32;
+            if let Piece::Atom(a) = &mut self.pieces[k] {
+                a.unit.glyphs = start..end;
+            }
+        }
+    }
+
+    /// 圏点の字形を、墨の枠の中心が行の方向で `inline`、行と直角の方向で `block` に来るように動かす。
+    /// 圏点の字形は、フォントによって送り幅の中の片寄った位置に墨があるので（縦組の `﹅` など）、送り幅で
+    /// 揃えると親文字の中心からずれる。
+    fn center_ink(&mut self, glyphs: Range<u32>, inline: Sp, block: Sp) {
+        let cx = self.cx;
+        let upright = cx.direction == Direction::Tate;
+        for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+            let Some((x, y)) = cx.ja.ink_center(g.gid) else { continue };
+            let (x, y) = (cx.ja.to_sp(x, g.size), cx.ja.to_sp(y, g.size));
+            let (ink_inline, ink_block) =
+                if upright { (g.inline - y, g.block + x) } else { (g.inline + x, g.block - y) };
+            g.inline += inline - ink_inline;
+            g.block += block - ink_block;
+        }
+    }
+
+    /// 字取り（JLReq §3.7.3）。文字列を普通に組み、箱に字取りの番号を付ける（長さは `finish` で合わせる）。
+    fn jidori(&mut self, text: &str, width: Sp, idx: u32) {
+        let id = self.jidori.len() as u32;
+        self.jidori.push(width);
+        let p0 = self.pieces.len();
+        self.text(text, idx);
+        for p in &mut self.pieces[p0..] {
+            if let Piece::Atom(a) = p {
+                a.jidori = Some(id);
+            }
+        }
     }
 
     fn ja_run(&mut self, text: &str, idx: u32) {
@@ -635,6 +738,8 @@ impl Builder<'_, '_> {
             first: '\0',
             last: '\0',
             halved: None,
+            hyphen_after: false,
+            jidori: None,
         }));
     }
 
@@ -1104,7 +1209,7 @@ impl Builder<'_, '_> {
         out
     }
 
-    fn finish(mut self) -> Para {
+    fn finish(mut self, first_indent: Sp, align: Align) -> Para {
         let cx = self.cx;
         let placed = self.place_rubies();
         let mut glues = Interner::default();
@@ -1177,7 +1282,7 @@ impl Builder<'_, '_> {
         let warichu: Vec<WarichuGroup> = groups.into_iter().map(|(_, g)| g.finish()).collect();
         let (start, finish) = match (atoms.first(), atoms.last()) {
             (Some(&(_, first)), Some(&(_, last))) => {
-                let indent = cx.resolve(cx.rules.indent);
+                let indent = first_indent;
                 let head = glues.gap(spacing_glue(Side::Head, first_side(first), cx, first.left_size, first.left_size));
                 let end = glues.gap(spacing_glue(last_side(last), Side::End, cx, last.right_size, last.right_size));
                 (Gap { glue: head.glue, kern: indent }, end)
@@ -1205,8 +1310,78 @@ impl Builder<'_, '_> {
                 parts: p.parts,
             });
         }
+        self.fit_jidori(&atoms, &mut units, &mut seams, &mut glues);
+        // ハイフンの字形（ハイフネーションの位置があるときだけ）。
+        let hyphen_glyphs = if seams.iter().any(|s| s.hyphen) {
+            let how = match cx.direction {
+                Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
+                Direction::Tate => Placement::Rotated,
+            };
+            let shaped = cx.latin.shape("-", Flow::Horizontal, false);
+            self.place(FaceSel::Latin, &shaped, cx.latin_size, Sp::ZERO, Sp::ZERO, how).0
+        } else {
+            0..0
+        };
         let problems = std::mem::take(&mut self.problems);
-        Para { units, seams, start, finish, glues: glues.list, glyphs: self.glyphs, problems, splits, warichu }
+        let widow = Sp(cx.ja_size.0 * i64::from(cx.rules.widow));
+        Para {
+            units,
+            seams,
+            start,
+            finish,
+            glues: glues.list,
+            glyphs: self.glyphs,
+            problems,
+            splits,
+            warichu,
+            align,
+            hyphen_glyphs,
+            widow,
+        }
+    }
+
+    /// 字取りの文字列を、決めた長さにする。中の字間は改行できない所にし、伸び縮みしない空きにする。長さの
+    /// 足りない分は、改行できる字間（表2。空白は一つの字間として数える）に均等に配る。そういう字間がなければ、
+    /// 最後の字の後ろを空ける。文字列が長さより長ければ、ベタのまま。
+    fn fit_jidori(&self, atoms: &[(usize, &Atom)], units: &mut [Unit], seams: &mut [Seam], glues: &mut Interner) {
+        for (id, &target) in self.jidori.iter().enumerate() {
+            let members: Vec<usize> =
+                atoms.iter().enumerate().filter(|(_, (_, a))| a.jidori == Some(id as u32)).map(|(u, _)| u).collect();
+            let (Some(&first), Some(&last)) = (members.first(), members.last()) else { continue };
+            let mut natural = Sp::ZERO;
+            let mut eligible = Vec::new();
+            for u in first..=last {
+                natural += units[u].width;
+                if u < last {
+                    let seam = &mut seams[u];
+                    natural += glues.list[seam.mid.glue as usize].natural + seam.mid.kern;
+                    // 和字間隔は、前だけを空ける（前と後ろの二か所で空けると空き過ぎる。JLReq §3.7.3）。
+                    if seam.breakable && atoms[u].1.right != Class::IDEOGRAPHIC_SPACE {
+                        eligible.push(u);
+                    }
+                    // 字取りの中の空きは伸び縮みしない。
+                    let mid_natural = glues.list[seam.mid.glue as usize].natural;
+                    let glue = glues.id(GlueSpec { natural: mid_natural, ..GlueSpec::default() });
+                    seam.mid = Gap { glue, kern: seam.mid.kern };
+                    seam.before_end = seam.mid;
+                    seam.breakable = false;
+                }
+            }
+            let extra = target - natural;
+            if extra <= Sp::ZERO {
+                continue;
+            }
+            if eligible.is_empty() {
+                units[last].width += extra;
+                continue;
+            }
+            let n = eligible.len() as i64;
+            for (k, &u) in eligible.iter().enumerate() {
+                let share = Sp(extra.0 / n + i64::from((k as i64) < extra.0 % n));
+                seams[u].mid.kern += share;
+                seams[u].before_end.kern += share;
+            }
+        }
     }
 
     /// 欧文間隔（cl-26）のグルー：欧文のフォントの空白の幅。第 1 段階で四分まで詰め、二分まで空ける。
@@ -1232,6 +1407,24 @@ impl Builder<'_, '_> {
         glues: &mut Interner,
     ) -> Seam {
         let cx = self.cx;
+        // 欧文の語の中のハイフネーションの位置：行の途中ではベタ、改行したら前の行の末尾にハイフン。
+        if a.hyphen_after {
+            let hyphen: Sp = cx
+                .latin
+                .shape("-", Flow::Horizontal, false)
+                .iter()
+                .map(|g| cx.latin.to_sp(g.advance, cx.latin_size))
+                .sum();
+            let zero = Gap { glue: 0, kern: Sp::ZERO };
+            return Seam {
+                mid: zero,
+                before_end: zero,
+                end: Gap { glue: 0, kern: hyphen },
+                head: zero,
+                breakable: true,
+                hyphen: true,
+            };
+        }
         let method = cx.rules.reduction;
         let level = cx.rules.kinsoku;
         let same_group = a.group.is_some() && a.group == b.group;
@@ -1298,6 +1491,7 @@ impl Builder<'_, '_> {
             end: glues.gap(end),
             head: glues.gap(head),
             breakable,
+            hyphen: false,
         }
     }
 }
@@ -1323,6 +1517,23 @@ fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp) -> Sp {
         Class::WESTERN | Class::GROUPED_NUMERAL => rs.half(),
         _ => Sp::ZERO,
     }
+}
+
+/// 英語の語のハイフネーションの位置（語の中のバイトの位置）。語の前後の英字でない部分は除いて調べる。
+/// 英字が ASCII でない語は分けない。
+fn hyphenation_points(word: &str) -> Vec<usize> {
+    use hyphenation::{Hyphenator, Language, Load, Standard};
+    static DICT: std::sync::LazyLock<Option<Standard>> =
+        std::sync::LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
+    let Some(dict) = DICT.as_ref() else { return Vec::new() };
+    let start = word.find(|c: char| c.is_alphabetic()).unwrap_or(word.len());
+    let end = word.rfind(|c: char| c.is_alphabetic()).map_or(start, |i| i + 1);
+    let core = &word[start..end];
+    if core.is_empty() || !core.chars().all(|c| c.is_ascii_alphabetic()) {
+        return Vec::new();
+    }
+    let lower = core.to_ascii_lowercase();
+    dict.hyphenate(&lower).breaks.iter().map(|b| start + b).collect()
 }
 
 /// 平仮名・片仮名の類（前後のルビの掛けがつながらないように、前から掛かった量を後ろの掛けから引く字）。

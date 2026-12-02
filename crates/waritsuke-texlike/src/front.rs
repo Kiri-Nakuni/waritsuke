@@ -92,6 +92,8 @@ struct Raw {
     ruby_katakana: Option<bool>,
     jukugo: Option<JukugoMethod>,
     tcy: Option<TcyFit>,
+    widow: Option<u32>,
+    hyphenate: Option<bool>,
 }
 
 impl Raw {
@@ -169,6 +171,14 @@ impl Raw {
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
+            "widow" => put(
+                &mut self.widow,
+                value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
+            "hyphenate" => {
+                put(&mut self.hyphenate, choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?, dup)
+            }
             "tatechuyoko" => put(
                 &mut self.tcy,
                 choose(key, value, &[("compress", TcyFit::Compress), ("overflow", TcyFit::Overflow)]).map_err(&err)?,
@@ -241,6 +251,8 @@ impl Raw {
                     jukugo: self.jukugo.unwrap_or_default(),
                 },
                 tatechuyoko: self.tcy.unwrap_or_default(),
+                widow: self.widow.unwrap_or(0),
+                hyphenate: self.hyphenate.unwrap_or(true),
             },
             ja_font,
             latin_font,

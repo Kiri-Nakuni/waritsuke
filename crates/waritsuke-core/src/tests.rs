@@ -45,7 +45,7 @@ fn text(s: &str) -> Inline {
 }
 
 fn para_of(inlines: Vec<Inline>) -> Paragraph {
-    Paragraph { inlines }
+    Paragraph { inlines, ..Paragraph::default() }
 }
 
 /// 試験の段落の中間表現を作る。
@@ -183,24 +183,45 @@ fn optimal_matches_brute_force() {
     let ends = line::break_lines(&para, measure, Method::Optimal);
     let n = para.units.len();
     // 行の費用の表（収まる行だけ）。
-    let cost: Vec<Vec<Option<u64>>> = (0..n)
+    type Cost = Option<(u64, u8, bool)>;
+    let cost: Vec<Vec<Cost>> = (0..n)
         .map(|i| (0..n).map(|j| if j < i { None } else { line::single_line_cost(&para, measure, i, j) }).collect())
         .collect();
     let mut start = 0;
     let mut best = 0;
+    let mut prev = (2, false);
     for &last in &ends {
-        best += cost[start][last].expect("段落最適化の行は収まる");
+        let (d, f, h) = cost[start][last].expect("段落最適化の行は収まる");
+        best += d + line::transition_demerits(prev, (f, h), last + 1 == n);
+        prev = (f, h);
         start = last + 1;
     }
-    // 全数探索：箱 i からの残りの、改行の位置の全ての組み合わせの費用の最小。
-    fn search(cost: &[Vec<Option<u64>>], start: usize) -> Option<u64> {
+    // 全数探索：前の行の状態と箱 i からの残りの、改行の位置の全ての組み合わせの費用の最小（メモ化）。
+    fn search(
+        cost: &[Vec<Cost>],
+        start: usize,
+        prev: (u8, bool),
+        memo: &mut std::collections::HashMap<(usize, (u8, bool)), Option<u64>>,
+    ) -> Option<u64> {
         let n = cost.len();
         if start == n {
             return Some(0);
         }
-        (start..n).filter_map(|last| Some(cost[start][last]? + search(cost, last + 1)?)).min()
+        if let Some(v) = memo.get(&(start, prev)) {
+            return *v;
+        }
+        let v = (start..n)
+            .filter_map(|last| {
+                let (d, f, h) = cost[start][last]?;
+                let t = line::transition_demerits(prev, (f, h), last + 1 == n);
+                Some(d + t + search(cost, last + 1, (f, h), memo)?)
+            })
+            .min();
+        memo.insert((start, prev), v);
+        v
     }
-    assert_eq!(Some(best), search(&cost, 0));
+    let mut memo = std::collections::HashMap::new();
+    assert_eq!(Some(best), search(&cost, 0, (2, false), &mut memo));
 }
 
 /// 差分組版：同じエンジンで編集を重ねて組んだ結果と、毎回新しいエンジンで組んだ結果が等しい。
@@ -246,7 +267,7 @@ fn incremental_equals_full() {
                     let n = 1 + next(6);
                     let inlines = (0..n).map(|_| make_inline(next(12), step)).collect();
                     let at = next(doc.blocks.len() as u64 + 1) as usize;
-                    doc.blocks.insert(at, Block::Paragraph(Paragraph { inlines }));
+                    doc.blocks.insert(at, Block::Paragraph(Paragraph { inlines, ..Paragraph::default() }));
                 }
                 1 if !doc.blocks.is_empty() => {
                     let at = next(doc.blocks.len() as u64) as usize;
@@ -644,4 +665,156 @@ fn warichu_latin() {
     assert!(latin.iter().all(|g| g.size == Sp(s.font_size.0 / 2) && g.rotated));
     // 和文二字＋欧文二語。
     assert_eq!(para.units.len(), 4);
+}
+
+fn inline(kind: InlineKind) -> Inline {
+    Inline { kind, source: SourceSpan::default() }
+}
+
+/// 圏点：和文の字ごとに半分の大きさの記号を、横組では上に置く。句読点には付けない。
+#[test]
+fn emphasis_dots() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let para = build(&s, &para_of(vec![inline(InlineKind::Emphasis { text: "強調、".into(), mark: None })]));
+    assert_eq!(para.units.len(), 3);
+    let marks = |u: usize| {
+        para.glyphs[para.units[u].glyphs.start as usize..para.units[u].glyphs.end as usize]
+            .iter()
+            .filter(|g| g.size == Sp(em.0 / 2))
+            .count()
+    };
+    assert_eq!((marks(0), marks(1), marks(2)), (1, 1, 0));
+    // 記号は親文字の上（行の中心線から、親文字の半分と記号の半分）で、字の箱の中央。
+    let g = &para.glyphs[para.units[0].glyphs.start as usize + 1];
+    assert!(g.block < Sp(-em.0 / 2));
+    // 墨の中心が字の箱の中央に来る（縦組の `﹅` は送り幅の中で墨が片寄るので、墨の枠で揃える）。
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let s = settings(fonts().unwrap(), dir, 20);
+        let para = build(&s, &para_of(vec![inline(InlineKind::Emphasis { text: "強".into(), mark: None })]));
+        let g = &para.glyphs[1];
+        let face = crate::shape::Face::load(&s.fonts.ja).unwrap();
+        let (x, y) = face.ink_center(g.gid).unwrap();
+        let (x, y) = (face.to_sp(x, g.size), face.to_sp(y, g.size));
+        let ink = if dir == Direction::Tate { g.inline - y } else { g.inline + x };
+        assert!((ink.0 - em.0 / 2).abs() <= 1, "{dir:?}: {ink:?}");
+    }
+}
+
+/// そろえ（JLReq §3.5.3）と字下げ・字上げ（§3.5.2）。
+#[test]
+fn alignment_and_block_indent() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    let measure = Sp(em.0 * 10);
+    let styled = |align| {
+        let mut p = para_of(vec![text("見出し")]);
+        p.style.align = align;
+        build(&s, &p)
+    };
+    use crate::doc::Align;
+    let first = |para: &Para| line::set_line(para, 0, para.units.len() - 1, measure).positions[0];
+    assert_eq!(first(&styled(Align::Start)), Sp::ZERO);
+    assert_eq!(first(&styled(Align::Center)), Sp(em.0 * 7 / 2));
+    assert_eq!(first(&styled(Align::End)), Sp(em.0 * 7));
+    // 均等割り：一行でも行長に揃える（最後の字は行末に）。
+    let para = styled(Align::Distribute);
+    let set = line::set_line(&para, 0, 2, measure);
+    assert_eq!(set.positions[2] + para.units[2].width, measure);
+    // 字下げ 2 字・字上げ 1 字：行長が 7 字になり、行頭が 2 字下がる。
+    let mut p = para_of(vec![text("あいうえおかきくけこ")]);
+    p.style.start_indent = Length::Zw(Scaled(2 * 65536));
+    p.style.end_indent = Length::Zw(Scaled::ONE);
+    let doc = Document { settings: s.clone(), blocks: vec![Block::Paragraph(p)] };
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let xs: Vec<Sp> = layout.pages[0]
+        .items
+        .iter()
+        .flat_map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) => r.glyphs.iter().map(|g| g.x).collect::<Vec<_>>(),
+        })
+        .collect();
+    let min = *xs.iter().min().unwrap();
+    let max = *xs.iter().max().unwrap();
+    assert!(min >= Sp(em.0 * 2) - Sp(em.0 / 4), "{min:?}");
+    assert!(max < Sp(em.0 * 9), "{max:?}");
+}
+
+/// 字取り（JLReq §3.7.3）：字間を均等に空けて決めた長さにする。中で改行しない。一字なら後ろを空ける。
+#[test]
+fn jidori() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let j = |t: &str, n: i64| inline(InlineKind::Jidori { text: t.into(), width: Length::Abs(Sp(em.0 * n)) });
+    let para = build(&s, &para_of(vec![j("目次", 4)]));
+    assert_eq!(para.units.len(), 2);
+    assert!(!para.seams[0].breakable);
+    assert_eq!(para.units[0].width + para.seams[0].mid.kern + para.units[1].width, Sp(em.0 * 4));
+    let para = build(&s, &para_of(vec![j("序", 3), text("本")]));
+    assert_eq!(para.units[0].width, Sp(em.0 * 3));
+    // 長さより長ければベタ。
+    let para = build(&s, &para_of(vec![j("あいうえ", 2)]));
+    assert!(para.seams.iter().all(|s| s.mid.kern == Sp::ZERO && !s.breakable));
+    // 和字間隔は前だけを空ける：「甲　乙」を 6 字取り → 空きは甲と和字間隔の間に 3 字。
+    let para = build(&s, &para_of(vec![j("甲\u{3000}乙", 6)]));
+    assert_eq!((para.seams[0].mid.kern, para.seams[1].mid.kern), (Sp(em.0 * 3), Sp::ZERO));
+}
+
+/// 段落末尾処理（JLReq §3.5.4）：最終行が決めた字数に満たない改行を避ける（貪欲法・段落最適化とも）。
+#[test]
+fn widow() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let measure = Sp(s.ja_font_size().0 * 10);
+    let sample = "あいうえおかきくけこさ"; // 11 字：最終行が一字になる
+    for method in [Method::Greedy, Method::Optimal] {
+        let para = build(&s, &para_of(vec![text(sample)]));
+        assert_eq!(line::break_lines(&para, measure, method), vec![9, 10]);
+        s.rules.widow = 2;
+        let para = build(&s, &para_of(vec![text(sample)]));
+        let ends = line::break_lines(&para, measure, method);
+        assert_eq!(ends, vec![8, 10], "{method:?}");
+        s.rules.widow = 0;
+    }
+}
+
+/// ハイフネーション：欧文の語を音節で分けられ、そこで改行すると前の行の末尾にハイフンを置く。
+#[test]
+fn hyphenation() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 9);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let para = build(&s, &para_of(vec![text("typesetting")]));
+    assert!(para.units.len() > 1, "語が音節に分かれる");
+    assert!(para.seams.iter().all(|s| s.hyphen && s.breakable));
+    assert!(!para.hyphen_glyphs.is_empty());
+    // 改行しなければ、分けない語と同じ幅。
+    let whole = {
+        let mut t = s.clone();
+        t.rules.hyphenate = false;
+        build(&t, &para_of(vec![text("typesetting")]))
+    };
+    assert_eq!(whole.units.len(), 1);
+    let sum: Sp = para.units.iter().map(|u| u.width).sum();
+    assert_eq!(sum, whole.units[0].width);
+    // 狭い行では、語の中で改行し、ハイフンを描く。
+    let doc = Document {
+        settings: s.clone(),
+        blocks: vec![Block::Paragraph(para_of(vec![text("あいうえおか typesetting")]))],
+    };
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let glyphs: usize = layout.pages[0]
+        .items
+        .iter()
+        .map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) => r.glyphs.len(),
+        })
+        .sum();
+    // 和文六字＋欧文 11 字＋ハイフン一つ。
+    assert_eq!(glyphs, 6 + 11 + 1);
 }

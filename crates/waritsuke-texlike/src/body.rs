@@ -5,12 +5,15 @@
 //!   無視する。和欧間の空きは組版の側が決める。全角の空白（U+3000）は空白ではなく字として扱う。
 //! - 命令：`\ruby{親}{ルビ}`（位置の指定は `\ruby[kata]{親}{ルビ}`・`\ruby[naka]{…}{…}`）、`\tatechuyoko{中身}`（中に `\ruby` を書ける）、`\kern{長さ}`、`\ `（強制空白）。
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
+//! - 命令：`\kenten{文字}`（記号の指定は `\kenten[•]{文字}`）、`\jidori{長さ}{文字}`、`\para{align=center, …}`
+//!   （その段落の整形。段落の中のどこに書いてもよいが、一つの段落に一度だけ）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Block, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
+    Align, Block, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan,
+    TcyPart,
 };
 
 use crate::ParseError;
@@ -124,6 +127,43 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             b.push_inline(InlineKind::Kern(amount), span(at, sc.pos), None, None);
             Ok(())
         }
+        "kenten" => {
+            let mark = read_option(sc)?;
+            let arg = read_arg(sc, false)?;
+            let text = arg.pieces.concat();
+            let mark = match mark.as_deref().map(|m| (m.chars().next(), m.chars().count())) {
+                None => None,
+                Some((Some(c), 1)) => Some(c),
+                Some(_) => return Err(ParseError::new(at, sc.pos, "圏点の記号は一字")),
+            };
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "圏点を付ける文字列が空"));
+            }
+            let (first, last) = (text.chars().next(), text.chars().last());
+            b.push_inline(InlineKind::Emphasis { text, mark }, span(at, sc.pos), first, last);
+            Ok(())
+        }
+        "jidori" => {
+            let width = read_arg(sc, false);
+            let text = read_arg(sc, false);
+            let (width, text) = (width?, text?);
+            let width = parse_length(&width.pieces.concat()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let text = text.pieces.concat();
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "字取りの文字列が空"));
+            }
+            let (first, last) = (text.chars().next(), text.chars().last());
+            b.push_inline(InlineKind::Jidori { text, width }, span(at, sc.pos), first, last);
+            Ok(())
+        }
+        "para" => {
+            let arg = read_arg(sc, false)?;
+            let style = paragraph_style(&arg.pieces.concat()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.style.replace(style).is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\para` が一つの段落に二度ある"));
+            }
+            Ok(())
+        }
         "warichu" => {
             let arg = read_arg(sc, false)?;
             let text = arg.pieces.concat();
@@ -162,8 +202,8 @@ fn ruby_args(sc: &mut Scanner<'_>, at: usize) -> Result<(Ruby, String), ParseErr
     Ok((Ruby { kind, position }, base_text))
 }
 
-/// `\ruby` の後ろの `[kata]`・`[naka]`。なければ `None`。
-fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError> {
+/// 命令の後ろの `[…]`。なければ `None`。
+fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
     let at = sc.pos;
     if sc.peek() != Some('[') {
         return Ok(None);
@@ -172,16 +212,61 @@ fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError>
     while sc.peek().is_some_and(|c| c != ']' && c != '\n' && c != '{') {
         sc.bump();
     }
-    let value = &sc.src[at + 1..sc.pos];
+    let value = sc.src[at + 1..sc.pos].to_owned();
     if sc.peek() != Some(']') {
         return Err(ParseError::new(at, sc.pos, "`[` に対応する `]` がない"));
     }
     sc.bump();
-    match value {
-        "kata" => Ok(Some(RubyPosition::Kata)),
-        "naka" => Ok(Some(RubyPosition::Naka)),
-        _ => Err(ParseError::new(at, sc.pos, format!("ルビの位置は `kata` か `naka`：`{value}`"))),
+    Ok(Some(value))
+}
+
+/// `\ruby` の後ろの `[kata]`・`[naka]`。なければ `None`。
+fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError> {
+    let at = sc.pos;
+    match read_option(sc)?.as_deref() {
+        None => Ok(None),
+        Some("kata") => Ok(Some(RubyPosition::Kata)),
+        Some("naka") => Ok(Some(RubyPosition::Naka)),
+        Some(value) => Err(ParseError::new(at, sc.pos, format!("ルビの位置は `kata` か `naka`：`{value}`"))),
     }
+}
+
+/// `\para` の引数：`キー=値` をコンマで区切った列。キーは `align`（`justify`・`start`・`center`・`end`・
+/// `distribute`）、`start`（字下げ）、`end`（字上げ）、`first`（先頭行の字下げ。字下げからの量）。
+fn paragraph_style(arg: &str) -> Result<ParagraphStyle, String> {
+    let mut style = ParagraphStyle::default();
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "align" => {
+                style.align = match value {
+                    "justify" => Align::Justify,
+                    "start" => Align::Start,
+                    "center" => Align::Center,
+                    "end" => Align::End,
+                    "distribute" => Align::Distribute,
+                    _ => {
+                        return Err(format!(
+                            "`align` は `justify`・`start`・`center`・`end`・`distribute` のどれか：`{value}`"
+                        ));
+                    }
+                }
+            }
+            "start" => style.start_indent = parse_length(value)?,
+            "end" => style.end_indent = parse_length(value)?,
+            "first" => style.first_indent = Some(parse_length(value)?),
+            _ => return Err(format!("`\\para` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(style)
 }
 
 /// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
@@ -375,6 +460,8 @@ struct Builder {
     last_char: Option<char>,
     /// まだ扱いの決まっていない空白の範囲。
     pending_ws: Option<SourceSpan>,
+    /// 段落の整形（`\para`）。
+    style: Option<ParagraphStyle>,
 }
 
 impl Builder {
@@ -430,9 +517,10 @@ impl Builder {
         self.flush_text();
         self.pending_ws = None;
         self.last_char = None;
+        let style = self.style.take().unwrap_or_default();
         if !self.inlines.is_empty() {
             let inlines = std::mem::take(&mut self.inlines);
-            self.blocks.push(Block::Paragraph(Paragraph { inlines }));
+            self.blocks.push(Block::Paragraph(Paragraph { inlines, style }));
         }
     }
 }

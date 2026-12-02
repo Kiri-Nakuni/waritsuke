@@ -21,7 +21,8 @@ mod tests;
 
 pub use display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
 pub use doc::{
-    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
+    Align, Block, Document, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition,
+    SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

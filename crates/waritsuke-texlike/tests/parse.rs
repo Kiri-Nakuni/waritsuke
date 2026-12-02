@@ -239,11 +239,53 @@ fn ruby_position_option() {
 fn ruby_front_matter() {
     let s = doc(&format!("{FRONT}本文")).settings;
     assert_eq!(s.rules.ruby, waritsuke_core::RubyRules::default());
-    let src = FRONT.replace("---\nchars", "---\nrubyposition = kata\nrubyonkatakana = false\njukugo = jlreq\ntatechuyoko = overflow\nchars");
+    let src = FRONT.replace(
+        "---\nchars",
+        "---\nrubyposition = kata\nrubyonkatakana = false\njukugo = jlreq\ntatechuyoko = overflow\nchars",
+    );
     let rules = doc(&format!("{src}本文")).settings.rules;
     assert_eq!(rules.tatechuyoko, waritsuke_core::TcyFit::Overflow);
     let r = rules.ruby;
     assert_eq!(r.position, RubyPosition::Kata);
     assert!(!r.overhang_katakana);
     assert_eq!(r.jukugo, waritsuke_core::JukugoMethod::Jlreq);
+}
+
+#[test]
+fn v040_commands() {
+    use waritsuke_core::{Align, ParagraphStyle};
+    assert_eq!(
+        body(r"\kenten{強調}と\kenten[◦]{点}"),
+        vec![vec![
+            InlineKind::Emphasis { text: "強調".into(), mark: None },
+            t("と"),
+            InlineKind::Emphasis { text: "点".into(), mark: Some('◦') },
+        ]]
+    );
+    assert_eq!(
+        body(r"\jidori{5zw}{目次}"),
+        vec![vec![InlineKind::Jidori { text: "目次".into(), width: Length::Zw(Scaled(5 * 65536)) }]]
+    );
+    let d = doc(&format!("{FRONT}\\para{{align=center, start=2zw, first=-1zw}}見出し\n\n本文"));
+    let styles: Vec<ParagraphStyle> = d.blocks.iter().map(|Block::Paragraph(p)| p.style).collect();
+    assert_eq!(styles[0].align, Align::Center);
+    assert_eq!(styles[0].start_indent, Length::Zw(Scaled(2 * 65536)));
+    assert_eq!(styles[0].first_indent, Some(Length::Zw(Scaled(-65536))));
+    assert_eq!(styles[1], ParagraphStyle::default());
+    for src in [
+        r"\kenten{}",
+        r"\kenten[ab]{x}",
+        r"\jidori{5}{x}",
+        r"\jidori{5zw}{}",
+        r"\para{align=left}",
+        r"\para{foo=1}",
+        r"\para{align}",
+        r"\para{start=1zw, start=2zw}",
+        r"\para{}\para{}",
+    ] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+    let src = FRONT.replace("---\nchars", "---\nwidow = 2\nhyphenate = false\nchars");
+    let r = doc(&format!("{src}本文")).settings.rules;
+    assert_eq!((r.widow, r.hyphenate), (2, false));
 }

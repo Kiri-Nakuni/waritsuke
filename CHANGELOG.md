@@ -5,8 +5,23 @@
 
 ## 未公開
 
+## 0.4.0（2026-12-03）
+
+版の番号を付けた最初の版（それまでの作業の版は `0.1.0-dev`）。v0.1.0〜v0.4.0 の範囲をまとめて含む。
+版の番号は、ワークスペースの `Cargo.toml` の `[workspace.package] version` の一か所で持ち、各クレートは
+`version.workspace = true` で受け継ぐ。
+
 ### 追加
 
+- v0.4.0 の範囲：
+  - 圏点（`InlineKind::Emphasis`。記法は `\kenten[記号]{…}`）。
+  - 段落の設定（`Paragraph::style`、`ParagraphStyle`）：そろえ（`Align`：両端・行頭・中央・行末・均等割り）、
+    字下げ・字上げ（`start_indent`・`end_indent`）、先頭行の字下げ（`first_indent`）。記法は
+    `\para{align=…, start=…, end=…, first=…}`。
+  - 字取り（`InlineKind::Jidori`。記法は `\jidori{長さ}{…}`）。
+  - 段落末尾処理（`Rules::widow`。記法は `widow = 字数`）。
+  - 欧文のハイフネーション（`Rules::hyphenate`、既定は有効。記法は `hyphenate = true|false`）。英語（米国）の
+    Liang のパターンを `hyphenation` クレートで埋め込む（著作権の表示は `NOTICE`）。
 - v0.1.0 の範囲：JLReq の文字クラス・空き量・禁則・行の調整（附属書 A〜E の表）、ルビ（モノ・グループ・熟語、
   掛け）、行分割（貪欲・段落最適化）、ページあり・なし、表示リスト、差分組版。
 - v0.2.0 の範囲：縦中横（中のルビを含む）、ぶら下げ組。
@@ -26,6 +41,8 @@
 
 ### 変更（互換を壊す）
 
+- `Paragraph` に `style: ParagraphStyle` を、`InlineKind` に `Emphasis`・`Jidori` を、`Rules` に `widow`・
+  `hyphenate` を足した（`Paragraph` は `..Paragraph::default()` で作れる。`Align` は `#[non_exhaustive]`）。
 - `Ruby` を構造体（`kind: RubyKind` と `position`）にした。以前の `Ruby` の列挙は `RubyKind`。
 - `Rules` に `ruby`・`tatechuyoko` を、`GlyphRun` に `x_scale` を足した。
 - Qt の層：QML のプロパティの名前を camelCase にした（`pageCount`・`focusBlock` など。以前は snake_case で
@@ -33,6 +50,9 @@
 
 ### 変更（組版の結果が変わる）
 
+- 欧文の長い語を、ハイフンを付けて語の中で改行する（既定。`hyphenate = false` で以前と同じ）。
+- 段落最適化の費用に、ハイフンで終わる行の罰、ハイフンで終わる行の連続の罰、最後から二行目がハイフンで終わる
+  罰を足した（ハイフンのない段落の結果は変わらない）。
 - 同じ種類の分離禁止文字の並び（——、……）の間で改行しなくなった。
 - `ex` が欧文のフォントの x の高さになった（以前は欧文の字の大きさの半分）。
 - 熟語ルビ（ルビが親文字より長い字があるもの）を、熟語の中の親文字の間で改行できるようにした。分けた部分は

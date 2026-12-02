@@ -35,6 +35,12 @@ pub struct Rules {
     pub ruby: RubyRules,
     /// 縦中横の中身が一字分より広いときの扱い。
     pub tatechuyoko: TcyFit,
+    /// 段落末尾処理（JLReq §3.5.4）：段落の最終行の字数の下限（和文の字の大きさの何字分か）。最終行が
+    /// これより短くなる改行を避ける。0 なら処理しない（既定。JLReq は、最終行が一字だけになるのを許容する
+    /// 例が多いとする）。
+    pub widow: u32,
+    /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
+    pub hyphenate: bool,
 }
 
 /// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
@@ -85,6 +91,8 @@ impl Default for Rules {
             hanging: false,
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
+            widow: 0,
+            hyphenate: true,
         }
     }
 }

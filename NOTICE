@@ -1,0 +1,20 @@
+Waritsuke
+Copyright (c) the Waritsuke contributors.
+Licensed under the MIT License or the Apache License 2.0, at your option.
+
+This product includes third-party data, embedded in waritsuke-core through the
+`hyphenation` crate (feature `embed_en-us`):
+
+--------------------------------------------------------------------------------
+Hyphenation patterns for American English (hyph-en-us, from the hyph-utf8 package;
+see http://www.hyphenation.org/tex)
+
+Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+
+Copying and distribution of this file, with or without modification,
+are permitted in any medium without royalty provided the copyright
+notice and this notice are preserved.
+--------------------------------------------------------------------------------
+
+The `hyphenation` crate itself is licensed under the MIT License or the
+Apache License 2.0.

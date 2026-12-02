@@ -59,6 +59,11 @@ impl Class {
         }
     }
 
+    /// 句読点・括弧類などの約物（cl-01〜cl-08）と和字間隔（cl-14）。圏点を付けない（JLReq §3.3.9 の慣行）。
+    pub fn is_punctuation_or_space(self) -> bool {
+        matches!(self.0, 1..=8 | 14)
+    }
+
     /// 欧文の字のクラス（欧文のフォントで組み、縦組では 90° 回転する）。
     pub fn is_western(self) -> bool {
         matches!(self.0, 24..=27)

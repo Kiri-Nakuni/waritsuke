@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 harfrust = "0.16"
+# 英語のハイフネーションのパターン（hyph-utf8 の hyph-en-us、Gerard D.C. Kuiken。NOTICE を参照）。
+hyphenation = { version = "0.8", features = ["embed_en-us"] }
 unicode-segmentation = "1"
 unicode-vo = "0.1"
 xxhash-rust.workspace = true

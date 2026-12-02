@@ -91,7 +91,18 @@ impl Engine {
             })
             .collect();
         let mut keys = Vec::with_capacity(paragraphs.len());
+        // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2）。
+        let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
+        let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+        let shapes: Vec<(Sp, Sp)> = paragraphs
+            .iter()
+            .map(|p| {
+                let (start, end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
+                (geometry.measure - start - end, start)
+            })
+            .collect();
         for (i, p) in paragraphs.iter().enumerate() {
+            let measure = shapes[i].0;
             let key = paragraph_key(p, ctx_key);
             if !self.paras.contains_key(&key) {
                 let cx = Ctx {
@@ -111,9 +122,9 @@ impl Engine {
                 Mode::Preview { focus } if focus == Some(i) => Method::Greedy,
                 Mode::Preview { .. } => Method::Optimal,
             };
-            let bkey = break_key(key, geometry.measure, method);
+            let bkey = break_key(key, measure, method);
             if let std::collections::hash_map::Entry::Vacant(e) = self.breaks.entry(bkey) {
-                let ends = line::break_lines(&entry.value, geometry.measure, method);
+                let ends = line::break_lines(&entry.value, measure, method);
                 e.insert(Cached { value: ends, used: generation });
             }
             self.breaks.get_mut(&bkey).expect("入れた").used = generation;
@@ -135,7 +146,7 @@ impl Engine {
             }
             let mut start = 0;
             for &last in &self.breaks[bkey].value {
-                let set = line::set_line(para, start, last, geometry.measure);
+                let set = line::set_line(para, start, last, shapes[i].0);
                 if set.overflow > Sp::ZERO {
                     let inline = para.units[start].inline as usize;
                     diagnostics.push(Diagnostic {
@@ -160,6 +171,7 @@ impl Engine {
                 let para = &self.paras[&keys[*pi].0].value;
                 let p = paragraphs[*pi];
                 let (origin, center) = geometry.line_origin(page_no, k);
+                let origin = origin + shapes[*pi].1;
                 // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
                 let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
                 shifts.extend(para::warichu_layout(
@@ -174,11 +186,21 @@ impl Engine {
                 for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
                     shifts.entry(gi).or_default().0 += d;
                 }
-                for (n, unit) in para.units[set.start..=set.last].iter().enumerate() {
-                    let pos = set.positions[n];
-                    let source = p.inlines[unit.inline as usize].source;
+                // ハイフンで終わる行は、最後の箱の後ろにハイフンを置く。
+                let hyphenated = set.last + 1 < para.units.len() && para.seams[set.last].hyphen;
+                let tail = hyphenated.then(|| {
+                    let u = &para.units[set.last];
+                    (set.positions[set.last - set.start] + u.width, u.inline, para.hyphen_glyphs.clone())
+                });
+                let boxes = para.units[set.start..=set.last]
+                    .iter()
+                    .enumerate()
+                    .map(|(n, u)| (set.positions[n], u.inline, u.glyphs.clone()))
+                    .chain(tail);
+                for (pos, inline, glyph_range) in boxes {
+                    let source = p.inlines[inline as usize].source;
                     let mut run: Option<GlyphRun> = None;
-                    for gi in unit.glyphs.clone() {
+                    for gi in glyph_range {
                         let g = &para.glyphs[gi as usize];
                         let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
                         let font = match g.face {
@@ -329,6 +351,7 @@ fn context_key(s: &Settings) -> u128 {
 fn paragraph_key(p: &Paragraph, ctx: u128) -> u128 {
     let mut h = Xxh3::new();
     ctx.hash(&mut h);
+    p.style.hash(&mut h);
     for i in &p.inlines {
         i.kind.hash(&mut h);
     }

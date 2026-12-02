@@ -4,6 +4,7 @@
 //! 前の字間の `head`）、箱の幅、行の途中の字間の `mid`、末尾の空き（段落の終わりなら [`Para::finish`]、
 //! そうでなければ後ろの字間の `end`）の和。
 
+use crate::doc::Align;
 use crate::length::Sp;
 use crate::para::{DISCRETE_SHRINK, Gap, GlueSpec, Para, SHRINK_STAGES, STRETCH_STAGES};
 
@@ -59,11 +60,14 @@ impl Sum {
 struct Prefix {
     /// `acc[i]`：箱 `0..i` と字間 `0..i`（箱 i の前まで）の和。
     acc: Vec<Sum>,
+    /// `boxes[i]`：箱 `0..i` の幅の和（段落末尾処理で、行の字数を測る）。
+    boxes: Vec<Sp>,
 }
 
 impl Prefix {
     fn new(p: &Para) -> Prefix {
         let mut acc = Vec::with_capacity(p.units.len() + 1);
+        let mut boxes = vec![Sp::ZERO];
         let mut s = Sum::default();
         acc.push(s);
         for (i, u) in p.units.iter().enumerate() {
@@ -72,8 +76,9 @@ impl Prefix {
                 s.add_glue(p.glue(seam.mid), seam.mid.kern);
             }
             acc.push(s);
+            boxes.push(boxes[i] + u.width);
         }
-        Prefix { acc }
+        Prefix { acc, boxes }
     }
 
     /// 行 `start..=last` の幅の合計。ぶら下げ（[`hangs`]）なら、最後の箱と末尾の空きを含めない。
@@ -147,9 +152,18 @@ fn can_end(p: &Para, last: usize) -> bool {
     last + 1 == p.units.len() || p.seams[last].breakable
 }
 
-/// 行の費用。最終行は行長に揃えない（延ばさない）ので、詰めるときだけ費用がかかる。
-/// 収まらない（詰めても行長を超える）行は `None`。
-fn line_cost(s: &Sum, measure: Sp, last_line: bool) -> Option<u64> {
+/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と、行頭・中央・行末そろえの行は揃えない。
+fn stretches(p: &Para, last: usize) -> bool {
+    match p.align {
+        Align::Justify => last + 1 < p.units.len(),
+        Align::Distribute => true,
+        _ => false,
+    }
+}
+
+/// 行の悪さと適合の組（TeX と同じ四つ：0 とても緩い、1 緩い、2 ちょうど、3 きつい）。揃えない行は、
+/// 詰めるときだけ悪さがある。収まらない（詰めても行長を超える）行は `None`。
+fn line_badness(s: &Sum, measure: Sp, stretch: bool) -> Option<(u64, u8)> {
     if s.min_width() > measure {
         return None;
     }
@@ -172,7 +186,7 @@ fn line_cost(s: &Sum, measure: Sp, last_line: bool) -> Option<u64> {
             badness += SHRINK_W[k] * cube_ratio(used, cap);
             rest -= used;
         }
-    } else if !last_line && need > Sp::ZERO {
+    } else if stretch && need > Sp::ZERO {
         let mut rest = need;
         for k in 0..STRETCH_STAGES {
             let cap = s.stretch[k];
@@ -189,9 +203,44 @@ fn line_cost(s: &Sum, measure: Sp, last_line: bool) -> Option<u64> {
                 if s.weight > Sp::ZERO { STRETCH_W[3] * cube_ratio(rest, Sp(s.weight.0 / 4)) } else { 1_000_000 };
         }
     }
-    // TeX と同じく、行ごとの費用（10）を足して二乗する（行数の少ない方を好む）。
-    let b = badness.min(1_000_000) + 10;
-    Some(b * b)
+    let badness = badness.min(1_000_000);
+    let fitness = match (need < Sp::ZERO, badness) {
+        (true, b) if b > 12 => 3,
+        (false, b) if stretch && b > 99 => 0,
+        (false, b) if stretch && b > 12 => 1,
+        _ => 2,
+    };
+    Some((badness, fitness))
+}
+
+/// ハイフンで終わる行の罰（TeX の \hyphenpenalty）。
+const HYPHEN_PENALTY: u64 = 50;
+/// ハイフンで終わる行が続くとき（\doublehyphendemerits）。
+const DOUBLE_HYPHEN_DEMERITS: u64 = 10_000;
+/// 最終行の前の行がハイフンで終わるとき（\finalhyphendemerits）。
+const FINAL_HYPHEN_DEMERITS: u64 = 5_000;
+/// 隣り合う行の適合の組が二つ以上離れるとき（\adjdemerits）。
+const ADJ_DEMERITS: u64 = 10_000;
+/// 段落の最終行が、段落末尾処理の字数に満たないとき。
+const WIDOW_DEMERITS: u64 = 100_000_000;
+
+/// 行ごとの費用：TeX と同じく、行ごとの費用（10）を悪さに足して二乗し、ハイフンの罰の二乗を足す。
+fn line_demerits(badness: u64, hyphen: bool) -> u64 {
+    let b = badness + 10;
+    b * b + if hyphen { HYPHEN_PENALTY * HYPHEN_PENALTY } else { 0 }
+}
+
+/// 行 `start..=last` の費用の部品：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
+fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> Option<(u64, u8, bool)> {
+    let s = pre.line(p, start, last, measure);
+    let (badness, fitness) = line_badness(&s, measure, stretches(p, last))?;
+    let hyphen = last + 1 < p.units.len() && p.seams[last].hyphen;
+    let mut d = line_demerits(badness, hyphen);
+    // 段落末尾処理：最終行が短すぎる（行が二行以上のとき）。
+    if last + 1 == p.units.len() && start > 0 && pre.boxes[last + 1] - pre.boxes[start] < p.widow {
+        d = d.saturating_add(WIDOW_DEMERITS);
+    }
+    Some((d, fitness, hyphen))
 }
 
 /// `100 × (used / cap)³`。
@@ -216,7 +265,7 @@ pub(crate) fn break_lines(p: &Para, measure: Sp, method: Method) -> Vec<usize> {
 }
 
 /// 追い込み優先：行頭から、最大まで詰めて収まる最も遠い改行の位置を選ぶ。収まる位置がなければ、最初の
-/// 改行の位置で切る（はみ出す行になる）。
+/// 改行の位置で切る（はみ出す行になる）。段落末尾処理：最終行が短すぎれば、前の行から字を追い出す。
 fn greedy(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
     let n = p.units.len();
     let mut ends = Vec::new();
@@ -239,59 +288,113 @@ fn greedy(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
         ends.push(last);
         start = last + 1;
     }
+    let k = ends.len();
+    if p.widow > Sp::ZERO && k >= 2 {
+        let prev_start = if k >= 3 { ends[k - 3] + 1 } else { 0 };
+        let short = |from: usize| pre.boxes[n] - pre.boxes[from] < p.widow;
+        if short(ends[k - 2] + 1) {
+            // 前の行の終わりを前へずらす（前の行が空けて収まり、最終行も収まる、最も遠い位置）。
+            let found = (prev_start..ends[k - 2]).rev().find(|&e| {
+                can_end(p, e)
+                    && line_cost(p, pre, prev_start, e, measure).is_some()
+                    && pre.line(p, e + 1, n - 1, measure).min_width() <= measure
+                    && !short(e + 1)
+            });
+            if let Some(e) = found {
+                ends[k - 2] = e;
+            }
+        }
+    }
     ends
 }
 
-/// 段落全体の費用の和を最小にする。後ろから動的計画法で求め、費用の等しい解の中では改行の位置の列が
-/// 辞書式で最小のものを選ぶ（正準な解。差分組版と全体組版の結果を一致させるため）。
+/// 段落全体の費用の和を最小にする（Knuth–Plass の変形）。後ろから動的計画法で求める。状態は前の行の
+/// （適合の組、ハイフンで終わるか）で、隣り合う行の適合の差とハイフンの連続に費用を足す。費用の等しい解の
+/// 中では、改行の位置の列が辞書式で最小のものを選ぶ（正準な解。差分組版と全体組版の結果を一致させるため）。
 fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
+    const STATES: usize = 8; // 適合の組 4 × ハイフン 2
+    let state = |fitness: u8, hyphen: bool| usize::from(fitness) * 2 + usize::from(hyphen);
     let n = p.units.len();
-    // best[i]：箱 i から始まる残りの、（費用、次の行の最後の箱）。
-    let mut best: Vec<(u64, usize)> = vec![(0, 0); n + 1];
+    // best[i][s]：前の行の状態が s のとき、箱 i から始まる残りの（費用、次の行の最後の箱、その行の状態）。
+    let mut best: Vec<[(u64, usize, usize); STATES]> = vec![[(0, n, 0); STATES]; n + 1];
     for start in (0..n).rev() {
-        let mut choice: Option<(u64, usize)> = None;
+        let mut choice: [Option<(u64, usize, usize)>; STATES] = [None; STATES];
         let mut first = None;
         for last in start..n {
             if !can_end(p, last) {
                 continue;
             }
             first.get_or_insert(last);
-            let s = pre.line(p, start, last, measure);
-            let Some(c) = line_cost(&s, measure, last + 1 == n) else {
-                if s.min_width() > measure {
+            let Some((d, fitness, hyphen)) = line_cost(p, pre, start, last, measure) else {
+                if pre.line(p, start, last, measure).min_width() > measure {
                     break;
                 }
                 continue;
             };
-            let total = c.saturating_add(best[last + 1].0);
-            if choice.is_none_or(|(b, _)| total < b) {
-                choice = Some((total, last));
+            let me = state(fitness, hyphen);
+            let rest = best[last + 1][me].0;
+            for (prev, slot) in choice.iter_mut().enumerate() {
+                let (prev_fitness, prev_hyphen) = ((prev / 2) as u8, prev % 2 == 1);
+                let mut total = d;
+                if prev_fitness.abs_diff(fitness) > 1 {
+                    total += ADJ_DEMERITS;
+                }
+                if prev_hyphen && hyphen {
+                    total += DOUBLE_HYPHEN_DEMERITS;
+                }
+                if prev_hyphen && last + 1 == n {
+                    total += FINAL_HYPHEN_DEMERITS;
+                }
+                let total = total.saturating_add(rest);
+                if slot.is_none_or(|(b, _, _)| total < b) {
+                    *slot = Some((total, last, me));
+                }
             }
         }
         // 収まる行がなければ、最初の改行の位置で切る（はみ出す行）。
-        best[start] = choice.unwrap_or_else(|| {
-            let last = first.expect("段落の最後の箱では常に改行できる");
-            (u64::MAX / 4 + best[last + 1].0.min(u64::MAX / 4), last)
-        });
+        for (s, slot) in choice.iter().enumerate() {
+            best[start][s] = slot.unwrap_or_else(|| {
+                let last = first.expect("段落の最後の箱では常に改行できる");
+                (u64::MAX / 4 + best[last + 1][state(2, false)].0.min(u64::MAX / 4), last, state(2, false))
+            });
+        }
     }
     let mut ends = Vec::new();
     let mut start = 0;
+    let mut s = state(2, false);
     while start < n {
-        let last = best[start].1;
+        let (_, last, next) = best[start][s];
         ends.push(last);
         start = last + 1;
+        s = next;
     }
     ends
 }
 
-/// 行 `start..=last` の費用（改行できない位置や収まらない行は `None`）。試験で、段落最適化の結果を
-/// 全数探索と比べるのに使う。
+/// 行 `start..=last` の費用の部品（行ごとの費用、適合の組、ハイフンで終わるか）。改行できない位置や収まらない
+/// 行は `None`。試験で、段落最適化の結果を全数探索と比べるのに使う。
 #[cfg(test)]
-pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize) -> Option<u64> {
+pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, u8, bool)> {
     if !can_end(p, last) {
         return None;
     }
-    line_cost(&Prefix::new(p).line(p, start, last, measure), measure, last + 1 == p.units.len())
+    line_cost(p, &Prefix::new(p), start, last, measure)
+}
+
+/// 前の行の状態（適合の組、ハイフン）から、次の行の状態と最終行かどうかで足す費用（試験用）。
+#[cfg(test)]
+pub(crate) fn transition_demerits(prev: (u8, bool), next: (u8, bool), final_line: bool) -> u64 {
+    let mut t = 0;
+    if prev.0.abs_diff(next.0) > 1 {
+        t += ADJ_DEMERITS;
+    }
+    if prev.1 && next.1 {
+        t += DOUBLE_HYPHEN_DEMERITS;
+    }
+    if prev.1 && final_line {
+        t += FINAL_HYPHEN_DEMERITS;
+    }
+    t
 }
 
 /// 確定した行：各箱の行の方向の位置と、行がはみ出したかどうか。
@@ -307,7 +410,6 @@ pub(crate) struct SetLine {
 
 /// 行 `start..=last` の字間に調整量を配り、箱の位置を決める。
 pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetLine {
-    let last_line = last + 1 == p.units.len();
     // 字間の列：先頭、行の途中、末尾。
     let (head, end) = edges(p, start, last);
     // ぶら下げるときは、末尾の空きを 0 にし、最後の箱の幅を行長に数えない。
@@ -346,8 +448,8 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
         }
         rest = -need;
     }
-    // 空ける（最終行は空けない）。
-    if rest > Sp::ZERO && !last_line {
+    // 空ける（両端揃えの最終行と、行頭・中央・行末そろえの行は空けない）。
+    if rest > Sp::ZERO && stretches(p, last) {
         let mut need = rest;
         for k in 0..STRETCH_STAGES {
             let caps: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).stretch[k]).collect();
@@ -369,8 +471,14 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
         }
         rest = need;
     }
+    // そろえ：残った空きを行頭側に置く。
+    let offset = match p.align {
+        Align::Center => Sp(rest.max(Sp::ZERO).0 / 2),
+        Align::End => rest.max(Sp::ZERO),
+        _ => Sp::ZERO,
+    };
     let mut positions = Vec::with_capacity(last - start + 1);
-    let mut pen = widths[0];
+    let mut pen = widths[0] + offset;
     for (k, u) in p.units[start..=last].iter().enumerate() {
         positions.push(pen);
         pen += u.width + widths[k + 1];

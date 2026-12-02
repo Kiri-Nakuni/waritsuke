@@ -24,6 +24,38 @@ pub enum Block {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Paragraph {
     pub inlines: Vec<Inline>,
+    pub style: ParagraphStyle,
+}
+
+/// 段落の整形（JLReq §3.5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct ParagraphStyle {
+    /// そろえ（§3.5.3）。
+    pub align: Align,
+    /// 字下げ（§3.5.2）：段落のすべての行の行頭を下げる量。
+    pub start_indent: Length,
+    /// 字上げ（§3.5.2）：段落のすべての行の行末を上げる量。
+    pub end_indent: Length,
+    /// 段落の先頭行の字下げ（§3.5.1。字下げ `start_indent` からの量。負にすると、2 行目以下を下げた形になる）。
+    /// `None` なら文書の既定（[`crate::Rules::indent`]）。
+    pub first_indent: Option<Length>,
+}
+
+/// そろえの処理（JLReq §3.5.3）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Align {
+    /// 両端揃え（普通の段落）：行の調整で行長に揃え、最終行は行頭に揃える。
+    #[default]
+    Justify,
+    /// 行頭そろえ：字間はベタ（表1 の空き）で、行頭に揃える。
+    Start,
+    /// 中央そろえ。
+    Center,
+    /// 行末そろえ。
+    End,
+    /// 均等割り：最終行も含めて、空ける処理で行長に揃える。
+    Distribute,
 }
 
 /// インライン要素。
@@ -54,6 +86,19 @@ pub enum InlineKind {
     /// 書く（例：`（` 割注 `）`）。割注のすぐ前の始め括弧類・すぐ後ろの終わり括弧類は、割注始め・終わり括弧類
     /// （cl-28・cl-29）として組む（文脈で決まるクラス）。
     Warichu(String),
+    /// 圏点（JLReq §3.3.9）。親文字の半分の大きさの記号を、縦組では右、横組では上に、親文字に接して中央に
+    /// 揃えて置く。`mark` が `None` なら、縦組はゴマ（﹅）、横組はビュレット（•）。句読点・括弧類など
+    /// （cl-01〜cl-08）と欧文には付けない。
+    Emphasis {
+        text: String,
+        mark: Option<char>,
+    },
+    /// 字取り（JLReq §3.7.3）：文字列を、字間を均等に空けて `width` の長さにする。中で改行しない。文字列が
+    /// `width` より長ければベタで組む。
+    Jidori {
+        text: String,
+        width: Length,
+    },
 }
 
 /// 縦中横の中身。
