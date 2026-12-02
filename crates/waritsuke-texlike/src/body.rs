@@ -3,13 +3,15 @@
 //! - 空行（空白だけの行を含む）で段落を区切る。
 //! - 空白と改行は、両側の字がともに欧文のときだけ一つの空白にし、それ以外（和文と和文、和文と欧文）では
 //!   無視する。和欧間の空きは組版の側が決める。全角の空白（U+3000）は空白ではなく字として扱う。
-//! - 命令：`\ruby{親}{ルビ}`、`\tatechuyoko{中身}`（中に `\ruby` を書ける）、`\kern{長さ}`、`\ `（強制空白）。
+//! - 命令：`\ruby{親}{ルビ}`（位置の指定は `\ruby[kata]{親}{ルビ}`・`\ruby[naka]{…}{…}`）、`\tatechuyoko{中身}`（中に `\ruby` を書ける）、`\kern{長さ}`、`\ `（強制空白）。
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
-use waritsuke_core::{Block, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan, TcyPart};
+use waritsuke_core::{
+    Block, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
+};
 
 use crate::ParseError;
 use crate::dimen::parse_length;
@@ -104,8 +106,10 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
                 .iter()
                 .map(|p| match p {
                     TcyPart::Text(t) => t.clone(),
-                    TcyPart::Ruby(Ruby::Group { base, .. }) => base.clone(),
-                    TcyPart::Ruby(Ruby::Mono(v) | Ruby::Jukugo(v)) => v.iter().map(|p| p.base.as_str()).collect(),
+                    TcyPart::Ruby(r) => match &r.kind {
+                        RubyKind::Group { base, .. } => base.clone(),
+                        RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
+                    },
                 })
                 .collect();
             if text.is_empty() {
@@ -143,14 +147,41 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
     }
 }
 
-/// `\ruby` の二つの引数を読む。戻り値は（ルビ、親文字の文字列）。`at` は命令の始まり。
+/// `\ruby` の引数（位置の指定 `[kata]`・`[naka]` と、二つの `{}`）を読む。戻り値は（ルビ、親文字の文字列）。
+/// `at` は命令の始まり。
 fn ruby_args(sc: &mut Scanner<'_>, at: usize) -> Result<(Ruby, String), ParseError> {
+    let position = ruby_option(sc);
     let base = read_arg(sc, false);
     let ruby = read_arg(sc, true);
-    let (base, ruby) = (base?, ruby?);
+    let (position, base, ruby) = (position?, base?, ruby?);
     let base_text = base.pieces.concat();
     let kind = make_ruby(base_text.clone(), ruby).map_err(|m| ParseError::new(at, sc.pos, m))?;
-    Ok((kind, base_text))
+    if position.is_some() && matches!(&kind, RubyKind::Group { base, .. } if base.graphemes(true).count() > 1) {
+        return Err(ParseError::new(at, sc.pos, "グループルビには位置（中付き・肩付き）を指定できない"));
+    }
+    Ok((Ruby { kind, position }, base_text))
+}
+
+/// `\ruby` の後ろの `[kata]`・`[naka]`。なければ `None`。
+fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError> {
+    let at = sc.pos;
+    if sc.peek() != Some('[') {
+        return Ok(None);
+    }
+    sc.bump();
+    while sc.peek().is_some_and(|c| c != ']' && c != '\n' && c != '{') {
+        sc.bump();
+    }
+    let value = &sc.src[at + 1..sc.pos];
+    if sc.peek() != Some(']') {
+        return Err(ParseError::new(at, sc.pos, "`[` に対応する `]` がない"));
+    }
+    sc.bump();
+    match value {
+        "kata" => Ok(Some(RubyPosition::Kata)),
+        "naka" => Ok(Some(RubyPosition::Naka)),
+        _ => Err(ParseError::new(at, sc.pos, format!("ルビの位置は `kata` か `naka`：`{value}`"))),
+    }
 }
 
 /// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
@@ -306,7 +337,7 @@ fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
 }
 
 /// ルビの引数からルビを作る。
-fn make_ruby(base: String, ruby: Arg) -> Result<Ruby, String> {
+fn make_ruby(base: String, ruby: Arg) -> Result<RubyKind, String> {
     if base.is_empty() {
         return Err("ルビの親文字が空".into());
     }
@@ -325,9 +356,9 @@ fn make_ruby(base: String, ruby: Arg) -> Result<Ruby, String> {
         Ok(graphemes.into_iter().zip(pieces).map(|(b, r)| RubyPair { base: b.to_owned(), ruby: r }).collect())
     };
     match ruby.separators {
-        Separators::None => Ok(Ruby::Group { ruby: ruby.pieces.concat(), base }),
-        Separators::Mono => Ok(Ruby::Mono(pairs(ruby.pieces)?)),
-        Separators::Jukugo => Ok(Ruby::Jukugo(pairs(ruby.pieces)?)),
+        Separators::None => Ok(RubyKind::Group { ruby: ruby.pieces.concat(), base }),
+        Separators::Mono => Ok(RubyKind::Mono(pairs(ruby.pieces)?)),
+        Separators::Jukugo => Ok(RubyKind::Jukugo(pairs(ruby.pieces)?)),
         Separators::Mixed => Err("ルビの区切りに `|` と `/` が両方ある".into()),
     }
 }

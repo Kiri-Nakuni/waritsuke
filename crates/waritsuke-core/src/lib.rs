@@ -13,15 +13,20 @@ mod jlreq;
 mod length;
 mod line;
 mod para;
+mod ruby;
 mod settings;
 mod shape;
 #[cfg(test)]
 mod tests;
 
 pub use display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
-pub use doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan, TcyPart};
+pub use doc::{
+    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
+};
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
-pub use settings::{Direction, FontSet, Lang, LineSpacing, PageMode, PageSpec, PaperSize, Rules, Settings};
+pub use settings::{
+    Direction, FontSet, JukugoMethod, Lang, LineSpacing, PageMode, PageSpec, PaperSize, RubyRules, Rules, Settings,
+};

@@ -24,6 +24,9 @@
 | `kinsoku` | `1`〜`4` | `3` | 禁則の段階（JLReq 附属書 C.3） |
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
 | `reduction` | `jlreq`・`jis`・`books` | `jlreq` | 詰める処理の方法（附属書 D の表3・表4・表5） |
+| `rubyposition` | `naka`・`kata` | `naka` | モノルビ・熟語ルビの既定の位置（中付き・肩付き）。肩付きは縦組だけで、横組では中付き |
+| `rubyonkatakana` | `true`・`false` | `true` | 片仮名にルビを掛けるか（`false` は JIS X 4051 と同じ） |
+| `jukugo` | `jis`・`jlreq` | `jis` | 熟語ルビの組み方（JIS X 4051 のグループルビ式、JLReq 附属書 F の方式） |
 | `jafont` / `font` | パス | （必須） | 和文 / 欧文のフォント（原稿からの相対パスも可） |
 
 長さの単位は TeX82 の `pt pc in bp cm mm dd cc sp`、pTeX の `Q H`、相対単位の `zw zh em ex`。換算と丸めは
@@ -36,9 +39,10 @@ TeX・pTeX と同じ。
 
 | 記法 | 意味 |
 |---|---|
-| `\ruby{山茶花}{さざんか}` | グループルビ |
+| `\ruby{山茶花}{さざんか}` | グループルビ（親文字が一字ならモノルビと同じ） |
 | `\ruby{親子}{おや\|こ}` | モノルビ（`\|` で区切った数＝親文字の字数） |
 | `\ruby{親子}{おや/こ}` | 熟語ルビ（`\|` と `/` を混ぜると誤り） |
+| `\ruby[kata]{目}{め}`・`\ruby[naka]{…}{…}` | このルビだけ位置を指定する（二字以上の親文字のグループルビには指定できない） |
 | `\tatechuyoko{12}` | 縦中横。中に `\ruby` を書ける：`\tatechuyoko{1\ruby{2}{に}}` |
 | `\warichu{中身}` | 割注。括弧は外に本文の字として書く：`（\warichu{中身}）` |
 | `\kern{0.25zw}` | 明示的な空き（伸び縮みしない） |

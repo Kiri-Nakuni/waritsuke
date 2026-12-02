@@ -1,8 +1,8 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Block, Direction, Document, InlineKind, Lang, Length, LineSpacing, PageMode, PaperSize, Ruby, RubyPair, Scaled, Sp,
-    TcyPart,
+    Block, Direction, Document, InlineKind, Lang, Length, LineSpacing, PageMode, PaperSize, Ruby, RubyKind, RubyPair,
+    RubyPosition, Scaled, Sp, TcyPart,
 };
 use waritsuke_texlike::{ParseError, parse};
 
@@ -108,30 +108,36 @@ fn escapes_and_space() {
 fn ruby_kinds() {
     assert_eq!(
         body(r"\ruby{山茶花}{さざんか}"),
-        vec![vec![InlineKind::Ruby(Ruby::Group { base: "山茶花".into(), ruby: "さざんか".into() })]]
+        vec![vec![InlineKind::Ruby(Ruby::new(RubyKind::Group {
+            base: "山茶花".into(), ruby: "さざんか".into()
+        }))]]
     );
     assert_eq!(
         body(r"\ruby{親子}{おや|こ}"),
-        vec![vec![InlineKind::Ruby(Ruby::Mono(pairs(&[("親", "おや"), ("子", "こ")])))]]
+        vec![vec![InlineKind::Ruby(Ruby::new(RubyKind::Mono(pairs(&[("親", "おや"), ("子", "こ")]))))]]
     );
     assert_eq!(
         body(r"\ruby{親子}{おや/こ}"),
-        vec![vec![InlineKind::Ruby(Ruby::Jukugo(pairs(&[("親", "おや"), ("子", "こ")])))]]
+        vec![vec![InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs(&[("親", "おや"), ("子", "こ")]))))]]
     );
     // IVS 付きの字は一字。
     assert_eq!(
         body("\\ruby{葛\u{E0100}城}{かつら|ぎ}"),
-        vec![vec![InlineKind::Ruby(Ruby::Mono(pairs(&[("葛\u{E0100}", "かつら"), ("城", "ぎ")])))]]
+        vec![vec![InlineKind::Ruby(Ruby::new(RubyKind::Mono(pairs(&[("葛\u{E0100}", "かつら"), ("城", "ぎ")]))))]]
     );
     // エスケープした区切りは区切りでない。
     assert_eq!(
         body(r"\ruby{A}{x\|y}"),
-        vec![vec![InlineKind::Ruby(Ruby::Group { base: "A".into(), ruby: "x|y".into() })]]
+        vec![vec![InlineKind::Ruby(Ruby::new(RubyKind::Group { base: "A".into(), ruby: "x|y".into() }))]]
     );
     // ルビの前後の空白も、両側の字で決める。
     assert_eq!(
         body(r"word \ruby{A}{a} word"),
-        vec![vec![t("word "), InlineKind::Ruby(Ruby::Group { base: "A".into(), ruby: "a".into() }), t(" word")]]
+        vec![vec![
+            t("word "),
+            InlineKind::Ruby(Ruby::new(RubyKind::Group { base: "A".into(), ruby: "a".into() })),
+            t(" word")
+        ]]
     );
 }
 
@@ -191,7 +197,7 @@ fn tatechuyoko() {
         body(r"\tatechuyoko{1\ruby{2}{に}}"),
         vec![vec![InlineKind::TateChuYoko(vec![
             TcyPart::Text("1".into()),
-            TcyPart::Ruby(Ruby::Group { base: "2".into(), ruby: "に".into() }),
+            TcyPart::Ruby(Ruby::new(RubyKind::Group { base: "2".into(), ruby: "に".into() })),
         ])]]
     );
     // 縦中横の前後の空白は、中身の最初・最後の字で決める。
@@ -207,4 +213,35 @@ fn warichu() {
         body(r"本文（\warichu{割注です}）"),
         vec![vec![t("本文（"), InlineKind::Warichu("割注です".into()), t("）")]]
     );
+}
+
+#[test]
+fn ruby_position_option() {
+    let kata = |kind| InlineKind::Ruby(Ruby { kind, position: Some(RubyPosition::Kata) });
+    assert_eq!(
+        body(r"\ruby[kata]{目}{め}"),
+        vec![vec![kata(RubyKind::Group { base: "目".into(), ruby: "め".into() })]]
+    );
+    assert_eq!(
+        body(r"\ruby[naka]{親子}{おや/こ}"),
+        vec![vec![InlineKind::Ruby(Ruby {
+            kind: RubyKind::Jukugo(pairs(&[("親", "おや"), ("子", "こ")])),
+            position: Some(RubyPosition::Naka),
+        })]]
+    );
+    // 二字以上の親文字に区切りのないルビ（グループルビ）には、位置を指定できない。
+    for src in [r"\ruby[kata]{山茶花}{さざんか}", r"\ruby[top]{目}{め}", r"\ruby[kata{目}{め}"] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+}
+
+#[test]
+fn ruby_front_matter() {
+    let s = doc(&format!("{FRONT}本文")).settings;
+    assert_eq!(s.rules.ruby, waritsuke_core::RubyRules::default());
+    let src = FRONT.replace("---\nchars", "---\nrubyposition = kata\nrubyonkatakana = false\njukugo = jlreq\nchars");
+    let r = doc(&format!("{src}本文")).settings.rules.ruby;
+    assert_eq!(r.position, RubyPosition::Kata);
+    assert!(!r.overhang_katakana);
+    assert_eq!(r.jukugo, waritsuke_core::JukugoMethod::Jlreq);
 }

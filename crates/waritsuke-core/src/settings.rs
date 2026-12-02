@@ -3,6 +3,7 @@
 //! 利用者が自由に組み立てるデータなのでフィールドを公開する。値の検査（版面がページに収まるか など）は
 //! 組版の初めに行い、誤りは診断で返す。
 
+use crate::doc::RubyPosition;
 use crate::font::FontData;
 use crate::jlreq::{KinsokuLevel, Reduction};
 use crate::length::{Length, Scaled, Sp};
@@ -31,6 +32,36 @@ pub struct Rules {
     pub reduction: Reduction,
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
+    pub ruby: RubyRules,
+}
+
+/// ルビの組み方の選択（docs/jlreq-rules.md §6 の O-4〜O-6）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RubyRules {
+    /// モノルビ・熟語ルビの既定の位置（O-4）。個々のルビの [`Ruby::position`](crate::Ruby::position) が優先する。
+    pub position: RubyPosition,
+    /// 片仮名（小書きの片仮名を含む）にルビを掛けるか（O-5）。JLReq の原則は掛ける。JIS X 4051 は片仮名を
+    /// 漢字と同じに扱い、掛けない。
+    pub overhang_katakana: bool,
+    /// 熟語ルビの組み方（O-6）。
+    pub jukugo: JukugoMethod,
+}
+
+impl Default for RubyRules {
+    fn default() -> RubyRules {
+        RubyRules { position: RubyPosition::Naka, overhang_katakana: true, jukugo: JukugoMethod::default() }
+    }
+}
+
+/// 熟語ルビの、ルビが親文字より長い字があるときの組み方（JLReq §3.3.7）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum JukugoMethod {
+    /// JIS X 4051 の方式：熟語の全体をグループルビと同じに組む（方式 (a)）。
+    #[default]
+    Jis,
+    /// JLReq 附属書 F の方式：各字とそのルビをできるだけ対応させ、熟語の中の他の親文字、熟語の前後の字の
+    /// 順に掛け、それでも収まらなければ親文字の字間を空ける（方式 (b)）。
+    Jlreq,
 }
 
 impl Default for Rules {
@@ -40,6 +71,7 @@ impl Default for Rules {
             indent: Length::Zw(Scaled::ONE),
             reduction: Reduction::default(),
             hanging: false,
+            ruby: RubyRules::default(),
         }
     }
 }

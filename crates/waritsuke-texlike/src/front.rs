@@ -4,7 +4,8 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Direction, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Reduction, Rules, Scaled, SourceSpan, Sp,
+    Direction, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Reduction, RubyPosition,
+    RubyRules, Rules, Scaled, SourceSpan, Sp,
 };
 
 use crate::ParseError;
@@ -87,6 +88,9 @@ struct Raw {
     indent: Option<Length>,
     hanging: Option<bool>,
     reduction: Option<Reduction>,
+    ruby_position: Option<RubyPosition>,
+    ruby_katakana: Option<bool>,
+    jukugo: Option<JukugoMethod>,
 }
 
 impl Raw {
@@ -100,25 +104,21 @@ impl Raw {
             return Err(err(format!("`key = value` の形でない：`{content}`")));
         };
         let (key, value) = (key.trim(), unquote(value.trim()));
-        let choice = |pairs: &[(&str, bool)]| {
-            pairs.iter().find(|(name, _)| *name == value).map(|&(_, v)| v).ok_or_else(|| {
-                let names: Vec<_> = pairs.iter().map(|(n, _)| format!("`{n}`")).collect();
-                err(format!("`{key}` は {} のどれか：`{value}`", names.join("・")))
-            })
-        };
         let uint = || value.parse::<u32>().map_err(|_| err(format!("`{key}` は正の整数：`{value}`")));
         let abs = |v: &str| parse_abs(v).map_err(&err);
         let dup = || err(format!("`{key}` が二度指定された"));
         match key {
             "lang" => {
-                let v = if choice(&[("ja", true), ("en", false)])? { Lang::Ja } else { Lang::En };
+                let v = choose(key, value, &[("ja", Lang::Ja), ("en", Lang::En)]).map_err(&err)?;
                 put(&mut self.lang, v, dup)
             }
             "direction" => {
-                let v = if choice(&[("tate", true), ("yoko", false)])? { Direction::Tate } else { Direction::Yoko };
+                let v = choose(key, value, &[("tate", Direction::Tate), ("yoko", Direction::Yoko)]).map_err(&err)?;
                 put(&mut self.direction, v, dup)
             }
-            "mode" => put(&mut self.paged, choice(&[("paged", true), ("unpaged", false)])?, dup),
+            "mode" => {
+                put(&mut self.paged, choose(key, value, &[("paged", true), ("unpaged", false)]).map_err(&err)?, dup)
+            }
             "fontsize" => put(&mut self.font_size, abs(value)?, dup),
             "jafontscale" => put(&mut self.ja_font_scale, parse_scaled(value).map_err(&err)?, dup),
             "jafontsize" => Err(err("`jafontsize` は参照のみ（`fontsize` × `jafontscale`）で、指定できない".into())),
@@ -155,7 +155,24 @@ impl Raw {
                 };
                 put(&mut self.reduction, m, dup)
             }
-            "hanging" => put(&mut self.hanging, choice(&[("true", true), ("false", false)])?, dup),
+            "hanging" => {
+                put(&mut self.hanging, choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?, dup)
+            }
+            "rubyposition" => put(
+                &mut self.ruby_position,
+                choose(key, value, &[("naka", RubyPosition::Naka), ("kata", RubyPosition::Kata)]).map_err(&err)?,
+                dup,
+            ),
+            "rubyonkatakana" => put(
+                &mut self.ruby_katakana,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
+            "jukugo" => put(
+                &mut self.jukugo,
+                choose(key, value, &[("jis", JukugoMethod::Jis), ("jlreq", JukugoMethod::Jlreq)]).map_err(&err)?,
+                dup,
+            ),
             "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
             "font" => put(&mut self.latin_font, value.to_owned(), dup),
             _ => Err(err(format!("知らない設定：`{key}`"))),
@@ -212,11 +229,24 @@ impl Raw {
                 indent: self.indent.unwrap_or(Rules::default().indent),
                 hanging: self.hanging.unwrap_or(false),
                 reduction: self.reduction.unwrap_or_default(),
+                ruby: RubyRules {
+                    position: self.ruby_position.unwrap_or_default(),
+                    overhang_katakana: self.ruby_katakana.unwrap_or(true),
+                    jukugo: self.jukugo.unwrap_or_default(),
+                },
             },
             ja_font,
             latin_font,
         }
     }
+}
+
+/// 名前の決まった値の一つを選ぶ。
+fn choose<T: Copy>(key: &str, value: &str, pairs: &[(&str, T)]) -> Result<T, String> {
+    pairs.iter().find(|(name, _)| *name == value).map(|&(_, v)| v).ok_or_else(|| {
+        let names: Vec<_> = pairs.iter().map(|(n, _)| format!("`{n}`")).collect();
+        format!("`{key}` は {} のどれか：`{value}`", names.join("・"))
+    })
 }
 
 /// 一度だけ指定できる値を入れる。

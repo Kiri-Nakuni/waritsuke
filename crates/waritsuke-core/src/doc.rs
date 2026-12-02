@@ -64,17 +64,46 @@ pub enum TcyPart {
 }
 
 /// ルビ。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Ruby {
+    pub kind: RubyKind,
+    /// このルビの位置（中付き・肩付き）。`None` なら文書の既定（[`crate::RubyRules::position`]）。
+    /// モノルビと熟語ルビ（と親文字一字のグループルビ）にだけ効く。二字以上のグループルビは親文字の全体に
+    /// 揃えるので、位置の選択がない。
+    pub position: Option<RubyPosition>,
+}
+
+impl Ruby {
+    /// 位置を文書の既定に任せるルビ。
+    pub fn new(kind: RubyKind) -> Ruby {
+        Ruby { kind, position: None }
+    }
+}
+
+/// ルビの種類。
 ///
 /// モノルビと熟語ルビは、親文字一字とルビの対の列で持つ。これで「区切りの数と親文字の字数が一致する」
 /// ことを型で保証する。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Ruby {
-    /// 親文字の全体に一つのルビ。中で改行しない。
+pub enum RubyKind {
+    /// 親文字の全体に一つのルビ。中で改行しない。親文字が一字なら、モノルビと同じに組む。
     Group { base: String, ruby: String },
     /// 親文字一字ごとのルビ。親文字の字の間で改行できる。
     Mono(Vec<RubyPair>),
-    /// 熟語ルビ。対の列はモノルビと同じで、組み方が違う（隣の親文字への掛けを許す）。
+    /// 熟語ルビ（JLReq §3.3.7）。対の列はモノルビと同じで、組み方が違う（熟語の中の他の親文字への掛けを
+    /// 許す）。親文字の字の間で改行でき、分けた部分はそれぞれ熟語ルビ（一字ならモノルビ）として組み直す。
     Jukugo(Vec<RubyPair>),
+}
+
+/// モノルビ（と熟語ルビの各字）のルビの、行の方向の位置（JLReq §3.3.5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum RubyPosition {
+    /// 中付き：ルビの中央を親文字の中央に揃える。
+    #[default]
+    Naka,
+    /// 肩付き：ルビの先頭を親文字の先頭に揃える。ルビが親文字より長いときは、はみ出しを後ろ（縦組の下）に
+    /// 優先して出す。縦組だけで使い、横組では中付きとして組む（JLReq は横組で肩付きにしない）。
+    Kata,
 }
 
 /// 親文字一字とそのルビ。

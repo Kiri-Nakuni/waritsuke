@@ -1,7 +1,7 @@
 //! 組版の全体を通す試験。和文のフォントは `WARITSUKE_TEST_JA_FONT`（既定は TeX Live の原ノ味明朝）、
 //! 欧文のフォントは `WARITSUKE_TEST_LATIN_FONT`（既定は TeX Live の TeX Gyre Termes）。なければ飛ばす。
 
-use crate::doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyPair, SourceSpan};
+use crate::doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan};
 use crate::engine::{Engine, Mode};
 use crate::font::FontData;
 use crate::jlreq::{self, Class, KinsokuLevel};
@@ -139,7 +139,7 @@ fn group_ruby_distribution() {
     let s = settings(f, Direction::Yoko, 20);
     let em = s.ja_font_size();
     let ruby = |base: &str, r: &str| Inline {
-        kind: InlineKind::Ruby(Ruby::Group { base: base.into(), ruby: r.into() }),
+        kind: InlineKind::Ruby(Ruby::new(RubyKind::Group { base: base.into(), ruby: r.into() })),
         source: SourceSpan::default(),
     };
     // 親文字三字（3 em）にルビ二字（1 em）：余り 2 em を 1:2:1 → 前後 0.5 em、間 1 em。
@@ -162,7 +162,7 @@ fn mono_ruby_overhang() {
     let s = settings(f, Direction::Yoko, 20);
     let em = s.ja_font_size();
     let mono = |b: &str, r: &str| Inline {
-        kind: InlineKind::Ruby(Ruby::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }])),
+        kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]))),
         source: SourceSpan::default(),
     };
     // 「頁」に三字のルビ（1.5 em）：はみ出し 0.25 em ずつ。前の平仮名、後ろの漢字。
@@ -219,14 +219,16 @@ fn incremental_equals_full() {
         let source = SourceSpan { start, end: start + 1 };
         match k {
             0 => Inline {
-                kind: InlineKind::Ruby(Ruby::Group { base: "山茶花".into(), ruby: "さざんか".into() }),
+                kind: InlineKind::Ruby(Ruby::new(RubyKind::Group {
+                    base: "山茶花".into(), ruby: "さざんか".into()
+                })),
                 source,
             },
             1 => Inline {
-                kind: InlineKind::Ruby(Ruby::Mono(vec![
+                kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![
                     RubyPair { base: "親".into(), ruby: "おや".into() },
                     RubyPair { base: "子".into(), ruby: "こ".into() },
-                ])),
+                ]))),
                 source,
             },
             2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source },
@@ -396,4 +398,134 @@ fn ex_is_x_height() {
         latin.to_sp(latin.x_height(), s.font_size),
     );
     assert!(ex > Sp(s.font_size.0 * 4 / 10) && ex < Sp(s.font_size.0 * 5 / 10), "{ex:?}");
+}
+
+fn mono_ruby(b: &str, r: &str, position: Option<RubyPosition>) -> Inline {
+    let kind = RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]);
+    Inline { kind: InlineKind::Ruby(Ruby { kind, position }), source: SourceSpan::default() }
+}
+
+fn jukugo(pairs: &[(&str, &str)]) -> Inline {
+    let pairs = pairs.iter().map(|(b, r)| RubyPair { base: (*b).into(), ruby: (*r).into() }).collect();
+    Inline { kind: InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs))), source: SourceSpan::default() }
+}
+
+/// 平仮名一字を挟む二つのルビ：前のルビは平仮名にルビ一字分まで掛け、後ろのルビは、平仮名に前から掛かった
+/// 量を引いた分までしか掛けない（JLReq §3.3.8 の注。二つのルビの間をルビ一字分空ける）。
+#[test]
+fn ruby_sandwich() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    // 「漢」「字」に四字のルビ（2 em）：はみ出し 0.5 em ずつ（ルビ一字分）。
+    let para =
+        build(&s, &para_of(vec![mono_ruby("漢", "かかかか", None), text("の"), mono_ruby("字", "じじじじ", None)]));
+    assert_eq!(para.seams[0].mid.kern, Sp(-em.0 / 2));
+    assert_eq!(para.seams[1].mid.kern, Sp::ZERO);
+    // 掛かりが半分（0.25 em）なら、後ろのルビは残りの 0.25 em まで掛けられる。
+    let para = build(&s, &para_of(vec![mono_ruby("漢", "かかか", None), text("の"), mono_ruby("字", "じじじ", None)]));
+    assert_eq!(para.seams[0].mid.kern, Sp(-em.0 / 4));
+    assert_eq!(para.seams[1].mid.kern, Sp(-em.0 / 4));
+}
+
+/// 終わり括弧の後ろの二分にルビを掛けたら、その二分は詰めても 0 未満にならない（JLReq §3.3.8：詰めたら、
+/// 掛けの量も詰めた後の空きまで）。中点類は、四分の空きに掛けた残りを字面に掛ける。
+#[test]
+fn ruby_overhang_onto_punctuation_space() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let para = build(&s, &para_of(vec![text("」"), mono_ruby("頁", "ぺえじ", None)]));
+    let mid = para.seams[0].mid;
+    let g = para.glue(mid);
+    // 0.25 em のはみ出しは二分の空きに収まる。空きの残りは 0.25 em で、それより詰めない。
+    assert_eq!((mid.kern, g.natural), (Sp::ZERO, Sp(em.0 / 4)));
+    assert!(g.shrink.iter().copied().sum::<Sp>() <= g.natural);
+    assert!(g.shrink.iter().copied().sum::<Sp>() > Sp::ZERO);
+    // 中点の前の四分（0.25 em）に掛け、残りの 0.25 em を中点の字面に掛ける。
+    let para = build(&s, &para_of(vec![mono_ruby("頁", "ぺえじじ", None), text("・")]));
+    let mid = para.seams[0].mid;
+    assert_eq!((mid.kern, para.glue(mid).natural), (Sp(-em.0 / 4), Sp::ZERO));
+}
+
+/// 肩付き（縦組）：一字のルビは親文字の先頭に揃え、長いルビは後ろに優先してはみ出す。横組では中付き。
+#[test]
+fn katatsuki() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Tate, 20);
+    let em = s.ja_font_size();
+    let ruby_pens =
+        |para: &Para| -> Vec<Sp> { para.glyphs.iter().filter(|g| g.size < em).map(|g| g.inline).collect::<Vec<_>>() };
+    let base_pen = |para: &Para| para.glyphs.iter().find(|g| g.size == em).map(|g| g.inline).unwrap();
+    let kata = Some(RubyPosition::Kata);
+    let one = |s: &Settings, pos| build(s, &para_of(vec![mono_ruby("目", "め", pos)]));
+    let naka = one(&s, None);
+    let k = one(&s, kata);
+    // 縦組の正立の字形の位置は字形ごとのずれを含むので、中付きとの差で比べる（ルビ一字は 0.5 em の箱の半分）。
+    assert_eq!(ruby_pens(&naka)[0] - ruby_pens(&k)[0], Sp(em.0 / 4));
+    // 文書の既定を肩付きにすると、指定のないルビも肩付き。
+    s.rules.ruby.position = RubyPosition::Kata;
+    assert_eq!(ruby_pens(&one(&s, None)), ruby_pens(&k));
+    // 三字のルビ、後ろが平仮名・前が漢字：後ろにだけ 0.5 em はみ出す（中付きなら前後に 0.25 em）。
+    let p = build(&s, &para_of(vec![text("字"), mono_ruby("頁", "ぺえじ", None), text("の")]));
+    assert_eq!((p.seams[0].mid.kern, p.seams[1].mid.kern), (Sp::ZERO, Sp(-em.0 / 2)));
+    // 横組では肩付きにしない。
+    let mut y = s.clone();
+    y.direction = Direction::Yoko;
+    let p = build(&y, &para_of(vec![mono_ruby("目", "め", kata)]));
+    assert_eq!(base_pen(&p) + Sp(em.0 / 4), ruby_pens(&p)[0]);
+}
+
+/// 片仮名に掛けるかどうか（O-5）。
+#[test]
+fn ruby_onto_katakana() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let p = || para_of(vec![text("カ"), mono_ruby("頁", "ぺえじ", None), text("ァ")]);
+    let para = build(&s, &p());
+    assert_eq!((para.seams[0].mid.kern, para.seams[1].mid.kern), (Sp(-em.0 / 4), Sp(-em.0 / 4)));
+    s.rules.ruby.overhang_katakana = false;
+    let para = build(&s, &p());
+    assert_eq!((para.seams[0].mid.kern, para.seams[1].mid.kern), (Sp::ZERO, Sp::ZERO));
+}
+
+/// 熟語ルビ（ルビの長い字がある）は熟語の中で改行でき、分けた部分をそれぞれ組み直す（JLReq §3.3.7）。
+#[test]
+fn jukugo_split() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    // 居候（い・そうろう）：全体はグループルビと同じ（ルビ 2.5 em、親文字を 1:2:1 で空ける）。
+    let para = build(&s, &para_of(vec![jukugo(&[("居", "い"), ("候", "そうろう")])]));
+    assert_eq!(para.units.len(), 2);
+    assert!(para.seams[0].breakable);
+    let total: Sp = para.units.iter().map(|u| u.width).sum();
+    assert_eq!(total, Sp(em.0 * 5 / 2));
+    // 「居」の後ろで改行：前の行は「居（い）」の一字、後ろの行は「候（そうろう）」のモノルビ（2 em）。
+    let measure = Sp(em.0 * 2);
+    let first = line::set_line(&para, 0, 0, measure);
+    let second = line::set_line(&para, 1, 1, measure);
+    assert_eq!(first.overflow, Sp::ZERO);
+    assert_eq!(para.units[0].width + para.seams[0].end.kern, em);
+    assert_eq!(para.units[1].width + para.seams[0].head.kern, Sp(em.0 * 2));
+    // 組み直した字形の位置：前の行の「い」は「居」の中央、後ろの行の「候」は 2 em の中央、ルビは行頭から。
+    let place = |set: &line::SetLine| -> Vec<(u32, Sp)> {
+        let shifts: std::collections::HashMap<u32, Sp> =
+            para::split_shifts(&para, set.start..=set.last, &set.positions).into_iter().collect();
+        (set.start..=set.last)
+            .flat_map(|u| para.units[u].glyphs.clone().map(move |g| (u, g)))
+            .map(|(u, g)| {
+                let pos = set.positions[u - set.start];
+                (g, pos + para.glyphs[g as usize].inline + shifts.get(&g).copied().unwrap_or_default())
+            })
+            .collect()
+    };
+    let a = place(&first);
+    assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), vec![Sp::ZERO, Sp(em.0 / 4)]);
+    let b = place(&second);
+    let pens: Vec<Sp> = b.iter().map(|x| x.1).collect();
+    assert_eq!(pens[0], Sp(em.0 / 2));
+    assert_eq!(pens[1..], [Sp(0), Sp(em.0 / 2), Sp(em.0), Sp(em.0 * 3 / 2)]);
 }

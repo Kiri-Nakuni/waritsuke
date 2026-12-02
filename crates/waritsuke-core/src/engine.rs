@@ -177,6 +177,10 @@ impl Engine {
                     shifts.extend(glyph_ids.zip(sh));
                     n += len;
                 }
+                // 熟語の中で改行した熟語ルビを、この行の部分だけで組み直す。
+                for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
+                    shifts.entry(gi).or_default().0 += d;
+                }
                 for (n, unit) in para.units[set.start..=set.last].iter().enumerate() {
                     let pos = set.positions[n];
                     let source = p.inlines[unit.inline as usize].source;

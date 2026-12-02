@@ -9,9 +9,10 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::doc::{InlineKind, Paragraph, Ruby, RubyPair, TcyPart};
+use crate::doc::{InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Sp};
+use crate::ruby::{self, PairAdv};
 use crate::settings::{Direction, Rules};
 use crate::shape::{Face, Flow, ShapedGlyph};
 
@@ -98,6 +99,32 @@ pub(crate) struct Unit {
     pub hang: Sp,
     /// 割注の字なら、その割注の番号。行の確定の後で、行ごとに二行に組み直す（`warichu_layout`）。
     pub warichu: Option<u32>,
+    /// 熟語ルビの親文字なら、[`Para::splits`] の番号。熟語の中で改行したら、行ごとに組み直す（`split_shifts`）。
+    pub split: Option<u32>,
+}
+
+/// 熟語ルビの、熟語の中で改行したときの組み直し。
+#[derive(Debug)]
+pub(crate) struct Split {
+    /// 熟語の最初の親文字の箱の番号と、親文字の数。
+    pub first: usize,
+    pub n: usize,
+    /// 熟語の字形の範囲の始まり（[`Para::glyphs`] の番号）。
+    pub glyph_start: u32,
+    /// 字形ごとの、熟語の全体を一行に組んだときの、その字形の箱の始まりからの位置。
+    pub full: Vec<Sp>,
+    /// 熟語の一部（親文字 `a..b`）を一行に組むときの配置。全体（`0..n`）は含まない。
+    pub parts: Vec<SplitPart>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SplitPart {
+    pub a: usize,
+    pub b: usize,
+    /// 部分の始まりの、親文字 `a` の箱の位置からのずれ。
+    pub start: Sp,
+    /// 字形ごとの、部分の始まりからの位置。
+    pub pens: Vec<Sp>,
 }
 
 /// 段落の中間表現。
@@ -114,6 +141,7 @@ pub(crate) struct Para {
     pub glyphs: Vec<Glyph>,
     /// 組版の前提を満たさない入力など（インライン要素の番号と説明）。
     pub problems: Vec<(u32, String)>,
+    pub splits: Vec<Split>,
 }
 
 impl Para {
@@ -212,7 +240,8 @@ enum Piece {
 
 /// 段落の中間表現を作る。
 pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
-    let mut b = Builder { cx, glyphs: Vec::new(), pieces: Vec::new(), problems: Vec::new(), next_group: 0 };
+    let mut b =
+        Builder { cx, glyphs: Vec::new(), pieces: Vec::new(), problems: Vec::new(), next_group: 0, rubies: Vec::new() };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
         match &inline.kind {
@@ -233,6 +262,33 @@ struct Builder<'a, 'b> {
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
     next_group: u32,
+    rubies: Vec<PendingRuby>,
+}
+
+/// 熟語の中で改行したときの組み直しの、`finish` の中での途中の値。
+struct PlacedSplit {
+    pieces: Vec<usize>,
+    glyph_start: u32,
+    /// 字形ごとの、その字形の箱の始まりからの位置。
+    unit_pens: Vec<Sp>,
+    /// 熟語の中の字間 k（親文字 k と k+1 の間）で改行したときの、行末・行頭の空きに足す量。
+    end_kern: Vec<Sp>,
+    head_kern: Vec<Sp>,
+    parts: Vec<SplitPart>,
+}
+
+/// 行の方向の配置がまだ決まっていないルビの並び（モノルビの一字、または熟語ルビ）。
+struct PendingRuby {
+    /// 親文字一字ごとの箱の、`pieces` の中の番号。
+    pieces: Vec<usize>,
+    pairs: Vec<PairAdv>,
+    /// 並びの最初の字形の番号。字形は、親文字一字ごとに親文字、ルビの順に続く。
+    glyph_start: u32,
+    /// 字形ごとの、仮に置いた位置（親文字・ルビの字形の並びの中の送りの和）。
+    local: Vec<Sp>,
+    position: RubyPosition,
+    /// 熟語ルビ（熟語の中で改行したら、分けた部分を組み直す）。
+    jukugo: bool,
 }
 
 impl Builder<'_, '_> {
@@ -351,7 +407,7 @@ impl Builder<'_, '_> {
         let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
         let size = self.cx.latin_size;
         self.push_atom(
-            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None },
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
             class,
             class,
             size,
@@ -414,7 +470,7 @@ impl Builder<'_, '_> {
             let hang =
                 if cx.rules.hanging && matches!(class, Class::FULL_STOP | Class::COMMA) { width } else { Sp::ZERO };
             self.push_atom(
-                Unit { width, glyphs, inline: idx, hang, warichu: None },
+                Unit { width, glyphs, inline: idx, hang, warichu: None, split: None },
                 class,
                 class,
                 size,
@@ -463,31 +519,29 @@ impl Builder<'_, '_> {
     fn ruby(&mut self, ruby: &Ruby, idx: u32) {
         let group = self.next_group;
         self.next_group += 1;
-        match ruby {
-            Ruby::Group { base, ruby } => self.ruby_group(base, ruby, Class::RUBY_BASE, group, idx),
-            Ruby::Mono(pairs) => {
+        // 肩付きは縦組だけ（JLReq §3.3.5。横組では肩付きにしない）。
+        let position = match self.cx.direction {
+            Direction::Tate => ruby.position.unwrap_or(self.cx.rules.ruby.position),
+            Direction::Yoko => RubyPosition::Naka,
+        };
+        match &ruby.kind {
+            // 親文字が一字なら、モノルビと同じ（JLReq §3.3.1：モノルビは親文字一字に付くルビ）。
+            RubyKind::Group { base, ruby } if base.graphemes(true).count() == 1 => {
+                let pair = RubyPair { base: base.clone(), ruby: ruby.clone() };
+                self.ruby_pairs(std::slice::from_ref(&pair), Class::RUBY_BASE, group, idx, position);
+            }
+            RubyKind::Group { base, ruby } => self.ruby_group(base, ruby, group, idx),
+            RubyKind::Mono(pairs) => {
                 for p in pairs {
                     self.check_pair(p, idx);
-                    self.ruby_mono(p, Class::RUBY_BASE, group, idx);
+                    self.ruby_pairs(std::slice::from_ref(p), Class::RUBY_BASE, group, idx, position);
                 }
             }
-            Ruby::Jukugo(pairs) => {
+            RubyKind::Jukugo(pairs) => {
                 for p in pairs {
                     self.check_pair(p, idx);
                 }
-                // 熟語のどの親文字もルビが親文字の長さ以下なら、各字をモノルビとして組む（R-5.15）。
-                // そうでなければ、熟語の全体をグループルビと同じに組む（R-5.16 の方式 (a)）。
-                // v0.1.0 では、この場合は熟語の中で改行しない（JLReq は字の間での改行を許す）。
-                let fits = pairs.iter().all(|p| self.measure_ruby(&p.ruby) <= self.measure_base(&p.base));
-                if fits {
-                    for p in pairs {
-                        self.ruby_mono(p, Class::JUKUGO_RUBY_BASE, group, idx);
-                    }
-                } else {
-                    let base: String = pairs.iter().map(|p| p.base.as_str()).collect();
-                    let ruby: String = pairs.iter().map(|p| p.ruby.as_str()).collect();
-                    self.ruby_group(&base, &ruby, Class::JUKUGO_RUBY_BASE, group, idx);
-                }
+                self.ruby_pairs(pairs, Class::JUKUGO_RUBY_BASE, group, idx, position);
             }
         }
     }
@@ -511,11 +565,11 @@ impl Builder<'_, '_> {
         for p in parts {
             match p {
                 TcyPart::Text(t) => base.push_str(t),
-                TcyPart::Ruby(Ruby::Group { base: b, ruby: r }) => {
+                TcyPart::Ruby(Ruby { kind: RubyKind::Group { base: b, ruby: r }, .. }) => {
                     base.push_str(b);
                     ruby.push_str(r);
                 }
-                TcyPart::Ruby(Ruby::Mono(pairs) | Ruby::Jukugo(pairs)) => {
+                TcyPart::Ruby(Ruby { kind: RubyKind::Mono(pairs) | RubyKind::Jukugo(pairs), .. }) => {
                     for pr in pairs {
                         base.push_str(&pr.base);
                         ruby.push_str(&pr.ruby);
@@ -579,7 +633,7 @@ impl Builder<'_, '_> {
             self.place_ja(&ruby_shaped, cx.ruby_size(), center, (width - rw).half());
         }
         let glyphs = first..self.glyphs.len() as u32;
-        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None };
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
         self.push_atom(unit, Class::TATECHUYOKO, Class::TATECHUYOKO, em, None, false, (Sp::ZERO, Sp::ZERO));
     }
 
@@ -600,7 +654,8 @@ impl Builder<'_, '_> {
             let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
             let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
             let (glyphs, advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO);
-            let unit = Unit { width: advance.half(), glyphs, inline: idx, hang: Sp::ZERO, warichu: Some(group) };
+            let unit =
+                Unit { width: advance.half(), glyphs, inline: idx, hang: Sp::ZERO, warichu: Some(group), split: None };
             // 割注の中の字の間は、表2 の禁則に従って改行できる（同じ群でも改行してよい）。
             self.push_atom(unit, class, class, size, Some(group), true, (Sp::ZERO, Sp::ZERO));
             self.mark_chars(&text[cluster as usize..cluster as usize + c.len_utf8()]);
@@ -614,16 +669,6 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn measure_base(&self, base: &str) -> Sp {
-        let s = self.cx.ja.shape(base, self.flow_ja(), true);
-        s.iter().map(|g| self.cx.ja.to_sp(g.advance, self.cx.ja_size)).sum()
-    }
-
-    fn measure_ruby(&self, ruby: &str) -> Sp {
-        let s = self.cx.ja.shape(ruby, self.flow_ja(), true);
-        s.iter().map(|g| self.cx.ja.to_sp(g.advance, self.cx.ruby_size())).sum()
-    }
-
     /// ルビの中心線（親文字の中心線からの距離）。横組は上、縦組は右。
     fn ruby_center(&self) -> Sp {
         let d = self.cx.ja_size.half() + self.cx.ruby_size().half();
@@ -633,71 +678,77 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// 親文字一字とルビ（モノルビ）。ルビは親文字の中央に揃える（中付き）。ルビが長ければ、はみ出した分を
-    /// 隣の字に掛けられるように `overhang` に記録する。
-    fn ruby_mono(&mut self, p: &RubyPair, class: Class, group: u32, idx: u32) {
+    /// モノルビの一字、または熟語ルビ。親文字一字ごとに箱を作り、字形を仮に置く。行の方向の配置は隣の字で
+    /// 変わる（掛けてよい量、肩付きのはみ出しの向き、附属書 F）ので、`finish` で決める。
+    fn ruby_pairs(&mut self, pairs: &[RubyPair], class: Class, group: u32, idx: u32, position: RubyPosition) {
         let cx = self.cx;
-        let base = cx.ja.shape(&p.base, self.flow_ja(), true);
-        let ruby = cx.ja.shape(&p.ruby, self.flow_ja(), true);
-        self.report_missing(&base, &p.base, idx, "和文");
-        self.report_missing(&ruby, &p.ruby, idx, "和文");
-        let bw: Sp = base.iter().map(|g| cx.ja.to_sp(g.advance, cx.ja_size)).sum();
-        let rw: Sp = ruby.iter().map(|g| cx.ja.to_sp(g.advance, cx.ruby_size())).sum();
-        let width = bw.max(rw);
-        let base_start = (width - bw).half();
-        let ruby_start = (width - rw).half();
-        let first = self.glyphs.len() as u32;
-        self.place_ja(&base, cx.ja_size, Sp::ZERO, base_start);
-        let rc = self.ruby_center();
-        self.place_ja(&ruby, cx.ruby_size(), rc, ruby_start);
-        let glyphs = first..self.glyphs.len() as u32;
-        let ext = base_start;
-        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None };
-        self.push_atom(unit, class, class, cx.ja_size, Some(group), true, (ext, width - bw - ext));
-        self.mark_chars(&p.base);
+        let flow = self.flow_ja();
+        let mut pending = PendingRuby {
+            pieces: Vec::new(),
+            pairs: Vec::new(),
+            glyph_start: self.glyphs.len() as u32,
+            local: Vec::new(),
+            position,
+            jukugo: class == Class::JUKUGO_RUBY_BASE,
+        };
+        for p in pairs {
+            let base = cx.ja.shape(&p.base, flow, true);
+            let ruby = cx.ja.shape(&p.ruby, flow, true);
+            self.report_missing(&base, &p.base, idx, "和文");
+            self.report_missing(&ruby, &p.ruby, idx, "和文");
+            let first = self.glyphs.len() as u32;
+            self.place_ja(&base, cx.ja_size, Sp::ZERO, Sp::ZERO);
+            let rc = self.ruby_center();
+            self.place_ja(&ruby, cx.ruby_size(), rc, Sp::ZERO);
+            let adv =
+                |g: &[ShapedGlyph], size: Sp| -> Vec<Sp> { g.iter().map(|g| cx.ja.to_sp(g.advance, size)).collect() };
+            let pa = PairAdv { base: adv(&base, cx.ja_size), ruby: adv(&ruby, cx.ruby_size()) };
+            for list in [&pa.base, &pa.ruby] {
+                let mut pen = Sp::ZERO;
+                for a in list {
+                    pending.local.push(pen);
+                    pen += *a;
+                }
+            }
+            pending.pairs.push(pa);
+            let unit = Unit {
+                width: Sp::ZERO,
+                glyphs: first..self.glyphs.len() as u32,
+                inline: idx,
+                hang: Sp::ZERO,
+                warichu: None,
+                split: None,
+            };
+            self.push_atom(unit, class, class, cx.ja_size, Some(group), true, (Sp::ZERO, Sp::ZERO));
+            self.mark_chars(&p.base);
+            pending.pieces.push(self.pieces.len() - 1);
+        }
+        self.rubies.push(pending);
     }
 
-    /// グループルビ（と、まとめて組む熟語ルビ）。短い方の字の間を 1:2:1 で空ける（R-5.4、R-5.6）。
-    fn ruby_group(&mut self, base_text: &str, ruby_text: &str, class: Class, group: u32, idx: u32) {
+    /// グループルビ。短い方の字の間を 1:2:1 で空ける（JLReq §3.3.6）。隣の字には掛けない。
+    fn ruby_group(&mut self, base_text: &str, ruby_text: &str, group: u32, idx: u32) {
         let cx = self.cx;
         let rs = cx.ruby_size();
         let base = cx.ja.shape(base_text, self.flow_ja(), true);
         let ruby = cx.ja.shape(ruby_text, self.flow_ja(), true);
         self.report_missing(&base, base_text, idx, "和文");
         self.report_missing(&ruby, ruby_text, idx, "和文");
-        let bw: Sp = base.iter().map(|g| cx.ja.to_sp(g.advance, cx.ja_size)).sum();
-        let rw: Sp = ruby.iter().map(|g| cx.ja.to_sp(g.advance, rs)).sum();
+        let adv = |g: &[ShapedGlyph], size: Sp| -> Vec<Sp> { g.iter().map(|g| cx.ja.to_sp(g.advance, size)).collect() };
+        let (width, base_at, ruby_at) = ruby::group(&adv(&base, cx.ja_size), &adv(&ruby, rs), rs);
         let first = self.glyphs.len() as u32;
         let rc = self.ruby_center();
-        let width = bw.max(rw);
-        // 短い方の字を一つずつ置く。
-        let (short, short_size, short_center, long_size, long_center, long) = if rw <= bw {
-            (&ruby, rs, rc, cx.ja_size, Sp::ZERO, &base)
-        } else {
-            (&base, cx.ja_size, Sp::ZERO, rs, rc, &ruby)
-        };
-        self.place_ja(long, long_size, long_center, Sp::ZERO);
-        let n = short.len().max(1) as i64;
-        let slack = (bw - rw).0.abs();
-        // 1:2:1。前後の空きはルビの字一字分を超えない（ルビが短いとき、R-5.4）。
-        let unit = slack / (2 * n);
-        let (ends, inner) = if rw <= bw && unit > rs.0 && n > 1 {
-            (rs.0, (slack - 2 * rs.0) / (n - 1))
-        } else if n == 1 {
-            (slack / 2, 0)
-        } else {
-            (unit, 2 * unit)
-        };
-        let mut pen = Sp(ends);
-        for g in short.iter() {
-            self.place_ja(std::slice::from_ref(g), short_size, short_center, pen);
-            pen += cx.ja.to_sp(g.advance, short_size) + Sp(inner);
+        for (g, at) in base.iter().zip(base_at) {
+            self.place_ja(std::slice::from_ref(g), cx.ja_size, Sp::ZERO, at);
+        }
+        for (g, at) in ruby.iter().zip(ruby_at) {
+            self.place_ja(std::slice::from_ref(g), rs, rc, at);
         }
         let glyphs = first..self.glyphs.len() as u32;
         self.push_atom(
-            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None },
-            class,
-            class,
+            Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
+            Class::RUBY_BASE,
+            Class::RUBY_BASE,
             cx.ja_size,
             Some(group),
             false,
@@ -706,8 +757,104 @@ impl Builder<'_, '_> {
         self.mark_chars(base_text);
     }
 
+    /// `pieces[k]` の隣（`step` が -1 なら前、1 なら後ろ）の箱。間に明示的な空き・強制空白があれば `None`。
+    fn neighbor(&self, k: usize, step: isize) -> Option<(usize, &Atom)> {
+        let j = k.checked_add_signed(step)?;
+        match self.pieces.get(j)? {
+            Piece::Atom(a) => Some((j, a)),
+            Piece::Kern(_) | Piece::Space => None,
+        }
+    }
+
+    /// ルビの並びの行の方向の配置を、前から順に決める。前の字に掛けてよい量は、その字にさらに前のルビが
+    /// 掛かっていれば、その分を引く（JLReq §3.3.8 の注：平仮名一字を挟んだ二つのルビの間を空ける）。
+    fn place_rubies(&mut self) -> Vec<PlacedSplit> {
+        let cx = self.cx;
+        let rs = cx.ruby_size();
+        let rules = &cx.rules;
+        let mut covered: HashMap<usize, Sp> = HashMap::new();
+        let mut out = Vec::new();
+        for r in std::mem::take(&mut self.rubies) {
+            let (first, last) = (r.pieces[0], *r.pieces.last().expect("親文字がある"));
+            let before = self.neighbor(first, -1).map_or(Sp::ZERO, |(k, a)| {
+                let full = allowance(a.right, a.last, rules, rs);
+                (full - covered.get(&k).copied().unwrap_or_default()).max(Sp::ZERO)
+            });
+            let after_atom = self.neighbor(last, 1).map(|(k, a)| (k, a.left));
+            let after = self.neighbor(last, 1).map_or(Sp::ZERO, |(_, a)| allowance(a.left, a.first, rules, rs));
+            let st = ruby::Style { position: r.position, jukugo: rules.ruby.jukugo, ruby_size: rs };
+            let piece = ruby::layout(&r.pairs, st, (before, after));
+            if let Some((k, class)) = after_atom
+                && is_kana(class)
+            {
+                covered.insert(k, piece.overhang.1);
+            }
+            // 字形を置き、箱の幅と掛けの量を決める。
+            let mut g = 0;
+            let mut cell_start = Sp::ZERO;
+            let mut unit_pens = Vec::with_capacity(piece.pens.len());
+            for (i, &k) in r.pieces.iter().enumerate() {
+                let Piece::Atom(atom) = &mut self.pieces[k] else { unreachable!() };
+                let n = (atom.unit.glyphs.end - atom.unit.glyphs.start) as usize;
+                for gi in atom.unit.glyphs.clone() {
+                    let pen = piece.pens[g] - cell_start;
+                    self.glyphs[gi as usize].inline += pen - r.local[g];
+                    unit_pens.push(pen);
+                    g += 1;
+                }
+                debug_assert!(n > 0 || r.pairs[i].base.is_empty());
+                atom.unit.width = piece.cells[i];
+                atom.overhang = (
+                    if i == 0 { piece.overhang.0 } else { Sp::ZERO },
+                    if i + 1 == r.pieces.len() { piece.overhang.1 } else { Sp::ZERO },
+                );
+                cell_start += piece.cells[i];
+            }
+            // 熟語の一部を一行に組むときの配置（熟語の中で改行したとき）。
+            let mut parts = Vec::new();
+            let n = r.pairs.len();
+            if r.jukugo && n > 1 {
+                let sum = |a: usize, b: usize| piece.cells[a..b].iter().copied().sum::<Sp>();
+                let mut end_kern = vec![Sp::ZERO; n - 1];
+                let mut head_kern = vec![Sp::ZERO; n - 1];
+                let mut layouts = Vec::new();
+                for a in 0..n {
+                    for b in a + 1..=n {
+                        if (a, b) == (0, n) {
+                            continue;
+                        }
+                        let allow = (if a == 0 { before } else { Sp::ZERO }, if b == n { after } else { Sp::ZERO });
+                        let sub = ruby::layout(&r.pairs[a..b], st, allow);
+                        // 行末で分けた前の部分：行の幅が、部分を組んだ幅になるように、行末の空きで差を埋める。
+                        if a == 0 {
+                            end_kern[b - 1] = (sub.width - sub.overhang.0) - (sum(0, b) - piece.overhang.0);
+                        }
+                        if b == n {
+                            head_kern[a - 1] = (sub.width - sub.overhang.1) - (sum(a, n) - piece.overhang.1);
+                        }
+                        layouts.push((a, b, sub));
+                    }
+                }
+                for (a, b, sub) in layouts {
+                    let start = if a == 0 { piece.overhang.0 - sub.overhang.0 } else { -head_kern[a - 1] };
+                    parts.push(SplitPart { a, b, start, pens: sub.pens });
+                }
+                out.push(PlacedSplit {
+                    pieces: r.pieces,
+                    glyph_start: r.glyph_start,
+                    unit_pens,
+                    end_kern,
+                    head_kern,
+                    parts,
+                });
+            }
+        }
+        out
+    }
+
     fn finish(mut self) -> Para {
         let cx = self.cx;
+        let placed = self.place_rubies();
         let mut glues = Interner::default();
         glues.id(GlueSpec::default()); // 番号 0 は 0 の空き（Para::zero_glue）
         let mut units = Vec::new();
@@ -731,9 +878,8 @@ impl Builder<'_, '_> {
                     Piece::Atom(_) => unreachable!(),
                 }
             }
-            let prev = n.checked_sub(1).map(|m| atoms[m].1);
             let next = atoms.get(n + 2).map(|x| x.1);
-            seams.push(self.seam(a, b, kern, spaces, &space, prev, next, &mut glues));
+            seams.push(self.seam(a, b, kern, spaces, &space, next, &mut glues));
         }
         let (start, finish) = match (atoms.first(), atoms.last()) {
             (Some(&(_, first)), Some(&(_, last))) => {
@@ -744,8 +890,29 @@ impl Builder<'_, '_> {
             }
             _ => (Gap::default(), Gap::default()),
         };
+        // 熟語の中の字間の行末・行頭の空きに、組み直した部分の幅との差を足す。
+        let unit_of: HashMap<usize, usize> = atoms.iter().enumerate().map(|(u, &(k, _))| (k, u)).collect();
+        let mut splits = Vec::with_capacity(placed.len());
+        for p in placed {
+            let first = unit_of[&p.pieces[0]];
+            let id = splits.len() as u32;
+            for k in 0..p.pieces.len() {
+                units[first + k].split = Some(id);
+            }
+            for k in 0..p.pieces.len() - 1 {
+                seams[first + k].end.kern += p.end_kern[k];
+                seams[first + k].head.kern += p.head_kern[k];
+            }
+            splits.push(Split {
+                first,
+                n: p.pieces.len(),
+                glyph_start: p.glyph_start,
+                full: p.unit_pens,
+                parts: p.parts,
+            });
+        }
         let problems = std::mem::take(&mut self.problems);
-        Para { units, seams, start, finish, glues: glues.list, glyphs: self.glyphs, problems }
+        Para { units, seams, start, finish, glues: glues.list, glyphs: self.glyphs, problems, splits }
     }
 
     /// 欧文間隔（cl-26）のグルー：欧文のフォントの空白の幅。第 1 段階で四分まで詰め、二分まで空ける。
@@ -768,7 +935,6 @@ impl Builder<'_, '_> {
         kern: Sp,
         spaces: u32,
         space: &GlueSpec,
-        prev: Option<&Atom>,
         next: Option<&Atom>,
         glues: &mut Interner,
     ) -> Seam {
@@ -810,13 +976,12 @@ impl Builder<'_, '_> {
         // 後ろの箱が行末の中点類になるときの字間（JLReq の方法の第 3 段階：中点の前後の四分を一緒にベタに）。
         let before_end =
             if lb == Class::MIDDLE_DOT { finish_mid(&jlreq::line_end_middle_dot(&spaces_mid, method)) } else { mid };
-        // ルビの掛け：はみ出した分を、掛けてよい量まで字間から引く。
-        let ruby_size = cx.ruby_size();
-        let sandwiched_b = next.is_some_and(|n| n.overhang.0 > Sp::ZERO) && b.overhang.0 == Sp::ZERO;
-        let sandwiched_a = prev.is_some_and(|p| p.overhang.1 > Sp::ZERO) && a.overhang.1 == Sp::ZERO;
-        let onto_b = a.overhang.1.min(hang_allowance(lb, ruby_size, sandwiched_b, false));
-        let onto_a = b.overhang.0.min(hang_allowance(ra, ruby_size, sandwiched_a, true));
-        let overhang = if spaces == 0 && kern == Sp::ZERO { onto_a + onto_b } else { Sp::ZERO };
+        // ルビの掛け（量はルビの配置で決めてある）。字間の空き（約物の二分・四分、和欧間）に先に掛け、
+        // 残りを隣の字に掛ける。空きに掛けた分は空きから引く。行の調整で空きを詰めたら、掛けの量も詰めた
+        // 後の空きまでに減る（JLReq §3.3.8。詰めても、ルビが隣の約物の字面に入り込まない）。
+        let onto = if spaces == 0 && kern == Sp::ZERO { a.overhang.1 + b.overhang.0 } else { Sp::ZERO };
+        let (mid, mid_fixed) = absorb(mid, onto);
+        let (before_end, end_fixed) = absorb(before_end, onto);
         let ca = jlreq::Char { c: a.last, class: ra };
         let cb = jlreq::Char { c: b.first, class: lb };
         let space_char = jlreq::Char { c: ' ', class: Class::WESTERN_SPACE };
@@ -835,8 +1000,8 @@ impl Builder<'_, '_> {
         let end = spaces_to_glue(&end_spaces.unwrap_or_default(), a.right_size, a.right_size);
         let head = spaces_to_glue(&head_spaces.unwrap_or_default(), b.left_size, b.left_size);
         Seam {
-            mid: Gap { glue: glues.id(mid), kern: kern - overhang },
-            before_end: Gap { glue: glues.id(before_end), kern: kern - overhang },
+            mid: Gap { glue: glues.id(mid), kern: kern - mid_fixed },
+            before_end: Gap { glue: glues.id(before_end), kern: kern - end_fixed },
             end: glues.gap(end),
             head: glues.gap(head),
             breakable,
@@ -852,22 +1017,41 @@ fn last_side(a: &Atom) -> Side {
     Side::Char(a.right)
 }
 
-/// ルビを隣の字に掛けてよい量（R-5.8）。`before_ruby` は、隣の字がルビの前にあるとき。
-fn hang_allowance(neighbor: Class, ruby_size: Sp, sandwiched: bool, before_ruby: bool) -> Sp {
+/// ルビを隣の字に掛けてよい量（JLReq §3.3.8）。隣の字との間の空き（約物の二分・四分）に掛ける分を含む。
+fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp) -> Sp {
+    let katakana = neighbor == Class::KATAKANA || (neighbor == Class::SMALL_KANA && is_katakana(c));
     match neighbor {
-        Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA => {
-            if sandwiched {
-                ruby_size.half()
-            } else {
-                ruby_size
-            }
-        }
-        Class::INSEPARABLE | Class::MIDDLE_DOT | Class::IDEOGRAPHIC_SPACE => ruby_size,
-        Class::OPENING if before_ruby => ruby_size,
-        Class::CLOSING | Class::FULL_STOP | Class::COMMA if !before_ruby => ruby_size,
-        Class::WESTERN | Class::GROUPED_NUMERAL => ruby_size.half(),
+        _ if katakana && !rules.ruby.overhang_katakana => Sp::ZERO,
+        Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA => rs,
+        // 中点類：前後の四分と、字面の半分（ルビの字の半分）。
+        Class::INSEPARABLE | Class::MIDDLE_DOT | Class::IDEOGRAPHIC_SPACE => rs,
+        // 前の始め括弧・後ろの終わり括弧類は字面に、後ろの始め括弧・前の終わり括弧類はその二分の空きに。
+        Class::OPENING | Class::CLOSING | Class::FULL_STOP | Class::COMMA => rs,
+        Class::WESTERN | Class::GROUPED_NUMERAL => rs.half(),
         _ => Sp::ZERO,
     }
+}
+
+/// 平仮名・片仮名の類（前後のルビの掛けがつながらないように、前から掛かった量を後ろの掛けから引く字）。
+fn is_kana(c: Class) -> bool {
+    matches!(c, Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA)
+}
+
+fn is_katakana(c: char) -> bool {
+    matches!(c, '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
+}
+
+/// 空き `g` に、ルビの掛け `onto` のうち空きに収まる分を掛ける。戻り値は（掛けた後の空き、空きに収まらず
+/// 隣の字に掛ける量）。掛けた後の空きは、詰めても 0 未満にならない（後の段階の詰めの量から減らす）。
+fn absorb(mut g: GlueSpec, onto: Sp) -> (GlueSpec, Sp) {
+    let d = onto.min(g.natural).max(Sp::ZERO);
+    g.natural -= d;
+    let mut room = g.natural;
+    for sh in &mut g.shrink {
+        *sh = (*sh).min(room);
+        room -= *sh;
+    }
+    (g, onto - d)
 }
 
 /// 表1・表3 から、二つの位置の間の空き（と詰める量）を作る。
@@ -909,6 +1093,37 @@ impl Interner {
     fn gap(&mut self, g: GlueSpec) -> Gap {
         Gap { glue: self.id(g), kern: Sp::ZERO }
     }
+}
+
+/// 熟語の中で改行した熟語ルビを、行ごとに組み直す（行の確定の後に呼ぶ）。`units` は行の箱の範囲、
+/// `positions` はその行頭からの位置。戻り値は字形ごとの行の方向のずれ（箱の中の字形の位置に足す）。
+pub(crate) fn split_shifts(para: &Para, units: std::ops::RangeInclusive<usize>, positions: &[Sp]) -> Vec<(u32, Sp)> {
+    let (start, last) = (*units.start(), *units.end());
+    let mut out = Vec::new();
+    let mut seen = None;
+    for u in units {
+        let Some(id) = para.units[u].split else { continue };
+        if seen == Some(id) {
+            continue;
+        }
+        seen = Some(id);
+        let sp = &para.splits[id as usize];
+        let a = sp.first.max(start) - sp.first;
+        let b = (sp.first + sp.n).min(last + 1) - sp.first;
+        let Some(part) = sp.parts.iter().find(|p| p.a == a && p.b == b) else { continue };
+        let origin = positions[sp.first + a - start] + part.start;
+        let first_glyph = para.units[sp.first + a].glyphs.start;
+        for k in a..b {
+            let unit = &para.units[sp.first + k];
+            let pos = positions[sp.first + k - start];
+            for gi in unit.glyphs.clone() {
+                let target = origin + part.pens[(gi - first_glyph) as usize];
+                let current = pos + sp.full[(gi - sp.glyph_start) as usize];
+                out.push((gi, target - current));
+            }
+        }
+    }
+    out
 }
 
 /// 割注の字の、行の中での置き場所（行の確定の後に呼ぶ）。
