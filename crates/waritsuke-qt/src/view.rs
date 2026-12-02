@@ -6,9 +6,11 @@ use std::time::Duration;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QRect, QString};
 
-use crate::paint::ffi::{paint_paper, paint_runs};
+use crate::paint::ffi::{paint_paper, paint_runs, paint_selection, set_clipboard_text};
 use crate::paint::register_fonts;
-use crate::preview::{Preview, ScaleMode, Source, page_paint, placement};
+use crate::preview::{
+    Preview, ScaleMode, Source, View, glyph_at, page_paint, placement, selected_text, selection_rects,
+};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -50,6 +52,8 @@ pub mod qobject {
         #[qproperty(f64, zoom)]
         #[qproperty(f64, content_width)]
         #[qproperty(f64, content_height)]
+        #[qproperty(i32, selection_start)]
+        #[qproperty(i32, selection_end)]
         type TypesetView = super::TypesetViewRust;
     }
 
@@ -58,6 +62,24 @@ pub mod qobject {
         /// 原稿を読み直して組み直す（待たずに）。
         #[qinvokable]
         fn reload(self: Pin<&mut TypesetView>);
+
+        /// 項目の中の位置（px）に最も近い本文の字の番号（ページの中の読む順）。字がなければ -1。
+        /// `selectionStart`・`selectionEnd` に入れると、その間（両端を含む）の字を選んだ色で描く（-1 で選ばない）。
+        #[qinvokable]
+        fn glyph_at(self: &TypesetView, x: f64, y: f64) -> i32;
+
+        /// 今のページの本文の字の数。
+        #[qinvokable]
+        fn text_glyph_count(self: &TypesetView) -> i32;
+
+        /// 選んだ字の文字列（ルビ・圏点・行末のハイフンを除く。段落の区切りと強制改行は改行、欧文の語の間は
+        /// 空白）。選んでいなければ空。
+        #[qinvokable]
+        fn selected_text(self: &TypesetView) -> QString;
+
+        /// 選んだ字の文字列をクリップボードに入れる。
+        #[qinvokable]
+        fn copy_selection(self: &TypesetView);
 
         #[cxx_override]
         unsafe fn paint(self: Pin<&mut TypesetView>, painter: *mut QPainter);
@@ -90,6 +112,8 @@ pub struct TypesetViewRust {
     zoom: f64,
     content_width: f64,
     content_height: f64,
+    selection_start: i32,
+    selection_end: i32,
     preview: Preview,
 }
 
@@ -108,6 +132,8 @@ impl Default for TypesetViewRust {
             zoom: 1.0,
             content_width: 0.0,
             content_height: 0.0,
+            selection_start: -1,
+            selection_end: -1,
             preview: Preview::default(),
         }
     }
@@ -118,9 +144,16 @@ impl cxx_qt::Initialize for qobject::TypesetView {
         self.as_mut().on_file_changed(|view| view.reload()).release();
         self.as_mut().on_text_changed(|view| view.request(true)).release();
         self.as_mut().on_focus_block_changed(|view| view.request(true)).release();
-        self.as_mut().on_page_changed(|view| view.refresh()).release();
+        self.as_mut()
+            .on_page_changed(|mut view| {
+                view.as_mut().clear_selection();
+                view.refresh();
+            })
+            .release();
         self.as_mut().on_zoom_changed(|view| view.refresh()).release();
-        self.on_scale_mode_changed(|view| view.refresh()).release();
+        self.as_mut().on_scale_mode_changed(|view| view.refresh()).release();
+        self.as_mut().on_selection_start_changed(|view| view.update(&QRect::default())).release();
+        self.on_selection_end_changed(|view| view.update(&QRect::default())).release();
     }
 }
 
@@ -152,6 +185,7 @@ impl qobject::TypesetView {
                     view.as_mut().rust_mut().preview.layout = Some(layout);
                     view.as_mut().set_page_count(pages);
                     view.as_mut().set_status(QString::from(message.as_str()));
+                    view.as_mut().clear_selection();
                     view.refresh();
                 }
                 Err(message) => view.set_status(QString::from(message.as_str())),
@@ -187,6 +221,58 @@ impl qobject::TypesetView {
         unsafe {
             paint_paper(painter, x, y, w, h);
             paint_runs(painter, &runs, &glyphs);
+        }
+        if let Some((from, to)) = self.selection() {
+            let rects = selection_rects(page, self.view(), from, to);
+            // SAFETY: 同上。
+            unsafe { paint_selection(painter, &rects) };
+        }
+    }
+
+    fn view(&self) -> View {
+        View {
+            mode: ScaleMode::parse(&String::from(&self.scale_mode)),
+            zoom: self.zoom,
+            width: self.width(),
+            height: self.height(),
+        }
+    }
+
+    fn selection(&self) -> Option<(usize, usize)> {
+        Some((usize::try_from(self.selection_start).ok()?, usize::try_from(self.selection_end).ok()?))
+    }
+
+    fn page_ref(&self) -> Option<&waritsuke_core::Page> {
+        let layout = self.preview.layout.as_ref()?;
+        usize::try_from(self.page).ok().and_then(|p| layout.pages.get(p))
+    }
+
+    fn glyph_at(&self, x: f64, y: f64) -> i32 {
+        let Some(page) = self.page_ref() else { return -1 };
+        glyph_at(page, self.view(), x, y).map_or(-1, |k| k as i32)
+    }
+
+    fn text_glyph_count(&self) -> i32 {
+        self.page_ref().map_or(0, |p| crate::select::text_glyphs(p).len() as i32)
+    }
+
+    fn selected_text(&self) -> QString {
+        let (Some(page), Some((from, to))) = (self.page_ref(), self.selection()) else {
+            return QString::default();
+        };
+        QString::from(selected_text(page, from, to).as_str())
+    }
+
+    /// 選択を解く（ページや組版の結果が変わると、字の番号が別の字を指すため）。
+    fn clear_selection(mut self: Pin<&mut Self>) {
+        self.as_mut().set_selection_start(-1);
+        self.set_selection_end(-1);
+    }
+
+    fn copy_selection(&self) {
+        let text = String::from(&self.selected_text());
+        if !text.is_empty() {
+            set_clipboard_text(&text);
         }
     }
 }

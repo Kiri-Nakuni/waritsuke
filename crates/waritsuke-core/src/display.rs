@@ -49,8 +49,43 @@ pub struct GlyphRun {
     /// 字形の横（字形自身の x 方向）の倍率。1 は `Scaled::ONE`。縦中横を一字分に縮めるときに使う。
     pub x_scale: Scaled,
     pub glyphs: Vec<PositionedGlyph>,
+    /// この字形の並びが表す文字列（論理順）。字形ごとの部分は [`PositionedGlyph::cluster`] で引く
+    /// （[`GlyphRun::glyph_text`]）。コピー、PDF の文字の情報などに使う。
+    pub text: String,
+    pub role: RunRole,
     /// この字形の並びを作った原稿の範囲。
     pub source: SourceSpan,
+}
+
+impl GlyphRun {
+    /// `k` 番目の字形が表す文字列。同じクラスタ（合字、一字を複数の字形で描くもの）の二つ目以降の字形は空。
+    ///
+    /// 本文（[`RunRole::Text`]）では、前に区切りが付くことがある：欧文の語の間の空白は次の語の最初の字形に
+    /// `' '` として、段落の始まりと強制改行は次の字の最初の字形に `'\n'` として付く（空白・改行には字形が
+    /// ないため）。選んだ範囲の文字列を作るときは、最初の字形の区切りを除く。
+    pub fn glyph_text(&self, k: usize) -> &str {
+        let start = self.glyphs[k].cluster as usize;
+        if k > 0 && self.glyphs[k - 1].cluster as usize == start {
+            return "";
+        }
+        let end =
+            self.glyphs[k + 1..].iter().map(|g| g.cluster as usize).find(|&c| c != start).unwrap_or(self.text.len());
+        &self.text[start..end]
+    }
+}
+
+/// 字形の並びの役割。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RunRole {
+    /// 本文の字（割注・縦中横・ルビの親文字・字取りを含む）。
+    Text,
+    /// ルビ。
+    Ruby,
+    /// 圏点の記号。
+    Emphasis,
+    /// 欧文の語の中で改行したとき、行末に足したハイフン（原稿にない字）。
+    Hyphen,
 }
 
 /// 字形の向き。
@@ -68,6 +103,9 @@ pub struct PositionedGlyph {
     pub id: u32,
     pub x: Sp,
     pub y: Sp,
+    /// この字形の文字列の、[`GlyphRun::text`] の中の始まり（バイト）。並びの中で減らない。同じクラスタの字形は
+    /// 同じ値。
+    pub cluster: u32,
 }
 
 /// 組版の診断（警告と誤り）。

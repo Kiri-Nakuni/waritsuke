@@ -12,6 +12,7 @@ use std::time::Duration;
 use waritsuke_core::{Engine, Layout, Mode, Page};
 
 use crate::paint::{PaintGlyph, PaintRun, page_runs};
+use crate::select;
 
 /// 原稿の在りか。
 #[derive(Clone, Debug)]
@@ -113,6 +114,46 @@ pub fn page_paint(
         g.y += y;
     }
     (runs, glyphs, [x, y, pt(page.width) * scale, pt(page.height) * scale])
+}
+
+/// 選択の値の組（描画の領域の大きさと倍率）。`glyph_at`・`selection_rects` に渡す。
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub mode: ScaleMode,
+    pub zoom: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 描画の領域の位置（px）に最も近い本文の字形の、読む順の番号（[`select::text_glyphs`] の中の）。
+pub fn glyph_at(page: &Page, view: View, x: f64, y: f64) -> Option<usize> {
+    let (scale, ox, oy) = placement(page, view.mode, view.zoom, view.width, view.height);
+    select::hit(&select::text_glyphs(page), (x - ox) / scale, (y - oy) / scale)
+}
+
+/// `from` から `to` までの字形の矩形（px。x, y, 幅, 高さ を続けた列）。
+pub fn selection_rects(page: &Page, view: View, from: usize, to: usize) -> Vec<f64> {
+    let (scale, ox, oy) = placement(page, view.mode, view.zoom, view.width, view.height);
+    let (a, b) = (from.min(to), from.max(to));
+    select::text_glyphs(page)
+        .iter()
+        .take(b + 1)
+        .skip(a)
+        .flat_map(|g| {
+            let [x, y, w, h] = g.rect;
+            [ox + x * scale, oy + y * scale, w * scale, h * scale]
+        })
+        .collect()
+}
+
+/// `from` から `to` までの字形の文字列。
+pub fn selected_text(page: &Page, from: usize, to: usize) -> String {
+    let glyphs = select::text_glyphs(page);
+    if glyphs.is_empty() {
+        return String::new();
+    }
+    let last = glyphs.len() - 1;
+    select::text(page, &glyphs, from.min(last), to.min(last))
 }
 
 /// 原稿を読み、組む（組版スレッドで呼ぶ）。

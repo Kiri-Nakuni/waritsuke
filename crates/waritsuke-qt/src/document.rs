@@ -8,9 +8,9 @@ use std::time::Duration;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
-use crate::paint::ffi::{paint_paper, paint_runs};
+use crate::paint::ffi::{paint_paper, paint_runs, paint_selection};
 use crate::paint::register_fonts;
-use crate::preview::{Preview, ScaleMode, Source, page_paint};
+use crate::preview::{Preview, ScaleMode, Source, View, glyph_at, page_paint, selected_text, selection_rects};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -68,6 +68,47 @@ pub mod qobject {
             height: f64,
             scale_mode: &QString,
             zoom: f64,
+        );
+
+        /// `page` 番目のページを `paint_page` と同じ大きさ・倍率で描いたときの、位置（px）に最も近い本文の字の
+        /// 番号（ページの中の読む順。選択に使う）。字がなければ -1。
+        #[qinvokable]
+        fn glyph_at(
+            self: &TypesetDocument,
+            page: i32,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+            scale_mode: &QString,
+            zoom: f64,
+        ) -> i32;
+
+        /// `page` 番目のページの本文の字の数（`glyph_at` の番号の上限）。
+        #[qinvokable]
+        fn text_glyph_count(self: &TypesetDocument, page: i32) -> i32;
+
+        /// `page` 番目のページの、`from` から `to` までの本文の字の文字列（ルビ・圏点・行末のハイフンを除く。
+        /// 段落の区切りと強制改行は改行、欧文の語の間は空白）。
+        #[qinvokable]
+        fn selected_text(self: &TypesetDocument, page: i32, from: i32, to: i32) -> QString;
+
+        /// `from` から `to` までの字を、選んだ色で描く（`paint_page` の後に、同じ値で呼ぶ）。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        #[qinvokable]
+        unsafe fn paint_selection(
+            self: &TypesetDocument,
+            painter: *mut QPainter,
+            page: i32,
+            width: f64,
+            height: f64,
+            scale_mode: &QString,
+            zoom: f64,
+            from: i32,
+            to: i32,
         );
     }
 
@@ -174,5 +215,42 @@ impl qobject::TypesetDocument {
             paint_paper(painter, x, y, w, h);
             paint_runs(painter, &runs, &glyphs);
         }
+    }
+
+    fn glyph_at(&self, page: i32, x: f64, y: f64, width: f64, height: f64, scale_mode: &QString, zoom: f64) -> i32 {
+        let Some(page) = self.page(page) else { return -1 };
+        let view = View { mode: ScaleMode::parse(&String::from(scale_mode)), zoom, width, height };
+        glyph_at(page, view, x, y).map_or(-1, |k| k as i32)
+    }
+
+    fn text_glyph_count(&self, page: i32) -> i32 {
+        self.page(page).map_or(0, |p| crate::select::text_glyphs(p).len() as i32)
+    }
+
+    fn selected_text(&self, page: i32, from: i32, to: i32) -> QString {
+        let (Some(page), Ok(from), Ok(to)) = (self.page(page), usize::try_from(from), usize::try_from(to)) else {
+            return QString::default();
+        };
+        QString::from(selected_text(page, from, to).as_str())
+    }
+
+    unsafe fn paint_selection(
+        &self,
+        painter: *mut cxx_qt_lib::QPainter,
+        page: i32,
+        width: f64,
+        height: f64,
+        scale_mode: &QString,
+        zoom: f64,
+        from: i32,
+        to: i32,
+    ) {
+        let (Some(page), Ok(from), Ok(to)) = (self.page(page), usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        let view = View { mode: ScaleMode::parse(&String::from(scale_mode)), zoom, width, height };
+        let rects = selection_rects(page, view, from, to);
+        // SAFETY: 呼び出し側の約束（描画中の有効な QPainter）。
+        unsafe { paint_selection(painter, &rects) };
     }
 }

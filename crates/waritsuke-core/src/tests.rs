@@ -938,3 +938,53 @@ fn warichu_fixed_gap() {
         p.seams.iter().map(|s| s.mid.kern).collect::<Vec<_>>()
     );
 }
+
+/// 字形の並びの文字列（コピー・PDF の文字の情報のため）：本文の字形の文字列を読む順につなぐと原稿の文字列に
+/// なる（段落の始まりと強制改行は `'\n'`、欧文の語の間は `' '`）。ルビ・圏点・行末のハイフンは別の役割の並び。
+#[test]
+fn run_text() {
+    use crate::display::{DisplayItem, RunRole};
+    use crate::doc::TcyPart;
+    let Some(f) = fonts() else { return };
+    let mut hyphens = 0;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), direction, 9);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        let first = para_of(vec![
+            text("「吾輩」は"),
+            mono_ruby("猫", "ねこ", None),
+            text("である。typesetting hyphenation"),
+            inline(InlineKind::LineBreak),
+            inline(InlineKind::Emphasis { text: "大事".into(), mark: None }),
+            inline(InlineKind::Warichu("注 a b".into())),
+            inline(InlineKind::TateChuYoko(vec![TcyPart::Text("12".into())])),
+        ]);
+        let doc = Document {
+            settings: s,
+            blocks: vec![Block::Paragraph(first), Block::Paragraph(para_of(vec![text("次")]))],
+        };
+        let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let mut by_role = std::collections::HashMap::<RunRole, String>::new();
+        for page in &layout.pages {
+            for item in &page.items {
+                let DisplayItem::Glyphs(r) = item;
+                let out = by_role.entry(r.role).or_default();
+                for k in 0..r.glyphs.len() {
+                    out.push_str(r.glyph_text(k));
+                }
+                assert!(r.glyphs.windows(2).all(|w| w[0].cluster <= w[1].cluster), "クラスタは減らない");
+            }
+        }
+        assert_eq!(
+            by_role[&RunRole::Text],
+            "\n「吾輩」は猫である。typesetting hyphenation\n大事注 a b12\n次",
+            "{direction:?}"
+        );
+        assert_eq!(by_role[&RunRole::Ruby], "ねこ");
+        assert_eq!(by_role[&RunRole::Emphasis].chars().count(), 2);
+        let hyphen = by_role.get(&RunRole::Hyphen).map_or("", String::as_str);
+        assert!(hyphen.chars().all(|c| c == '-'), "{direction:?}");
+        hyphens += hyphen.len();
+    }
+    assert!(hyphens > 0, "語の中で改行してハイフンを足す場合を含む");
+}

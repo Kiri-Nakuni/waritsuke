@@ -8,7 +8,9 @@ use std::hash::{Hash, Hasher};
 
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
+use crate::display::{
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, RunRole,
+};
 use crate::doc::{Block, Document, Paragraph, SourceSpan};
 use crate::font::FontId;
 use crate::length::Sp;
@@ -197,9 +199,12 @@ impl Engine {
                     .enumerate()
                     .map(|(n, u)| (set.positions[n], u.inline, u.glyphs.clone()))
                     .chain(tail);
+                // 字形の並びは、行の中で、同じインライン要素の字形をまとめる。本文の並びは読む順を保つため、直前の
+                // 本文の並びにだけ続ける。ルビ・圏点などは、同じ要素の開いている並びならどれに続けてもよい。
+                let mut open: Vec<GlyphRun> = Vec::new();
+                let mut last_text: Option<usize> = None;
                 for (pos, inline, glyph_range) in boxes {
                     let source = p.inlines[inline as usize].source;
-                    let mut run: Option<GlyphRun> = None;
                     for gi in glyph_range {
                         let g = &para.glyphs[gi as usize];
                         let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
@@ -214,35 +219,47 @@ impl Engine {
                             Direction::Yoko => (inline, block),
                             Direction::Tate => (block, inline),
                         };
-                        let glyph = PositionedGlyph { id: g.gid, x, y };
-                        match &mut run {
-                            Some(r)
-                                if r.font == font
-                                    && r.size == g.size
-                                    && r.rotation == rotation
-                                    && r.x_scale == g.x_scale =>
-                            {
-                                r.glyphs.push(glyph)
-                            }
-                            _ => {
-                                if let Some(r) = run.take() {
-                                    items.push(DisplayItem::Glyphs(r));
-                                }
-                                run = Some(GlyphRun {
-                                    font,
-                                    size: g.size,
-                                    rotation,
-                                    x_scale: g.x_scale,
-                                    glyphs: vec![glyph],
-                                    source,
-                                });
-                            }
+                        let fits = |r: &GlyphRun| {
+                            r.font == font
+                                && r.size == g.size
+                                && r.rotation == rotation
+                                && r.x_scale == g.x_scale
+                                && r.role == g.role
+                                && r.source == source
+                        };
+                        let found = if g.role == RunRole::Text {
+                            last_text.filter(|&k| fits(&open[k]))
+                        } else {
+                            open.iter().rposition(fits)
+                        };
+                        let k = found.unwrap_or_else(|| {
+                            open.push(GlyphRun {
+                                font,
+                                size: g.size,
+                                rotation,
+                                x_scale: g.x_scale,
+                                glyphs: Vec::new(),
+                                text: String::new(),
+                                role: g.role,
+                                source,
+                            });
+                            open.len() - 1
+                        });
+                        if g.role == RunRole::Text {
+                            last_text = Some(k);
                         }
-                    }
-                    if let Some(r) = run {
-                        items.push(DisplayItem::Glyphs(r));
+                        let r = &mut open[k];
+                        let (a, b) = para.glyph_text[gi as usize];
+                        // 文字列のない字形（同じクラスタの二つ目以降）は、前の字形と同じクラスタ。
+                        let cluster = match r.glyphs.last() {
+                            Some(prev) if a == b => prev.cluster,
+                            _ => r.text.len() as u32,
+                        };
+                        r.text.push_str(&para.text[a as usize..b as usize]);
+                        r.glyphs.push(PositionedGlyph { id: g.gid, x, y, cluster });
                     }
                 }
+                items.extend(open.into_iter().map(DisplayItem::Glyphs));
             }
             let (width, height) = geometry.page_size(chunk.len());
             let fingerprint = fingerprint(width, height, &items);
@@ -378,6 +395,8 @@ fn fingerprint(w: Sp, hgt: Sp, items: &[DisplayItem]) -> u64 {
                 r.rotation.hash(&mut h);
                 r.x_scale.hash(&mut h);
                 r.glyphs.hash(&mut h);
+                r.text.hash(&mut h);
+                r.role.hash(&mut h);
                 r.source.hash(&mut h);
             }
         }

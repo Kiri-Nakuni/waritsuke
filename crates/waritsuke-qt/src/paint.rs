@@ -50,6 +50,16 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64);
 
+        /// 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_selection(painter: *mut QPainter, rects: &[f64]);
+
+        /// クリップボードに文字列を入れる。
+        fn set_clipboard_text(text: &str);
+
         /// 確認用：ページを白地の画像に描き、PNG に保存する。
         fn save_png(path: &str, width: i32, height: i32, runs: &[PaintRun], glyphs: &[PaintGlyph]) -> bool;
     }

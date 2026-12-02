@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::display::RunRole;
 use crate::doc::{Align, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Scaled, Sp};
@@ -91,6 +92,20 @@ pub(crate) struct Glyph {
     pub x_scale: Scaled,
     pub inline: Sp,
     pub block: Sp,
+    /// 文字列の元（`Builder::sources` の番号）と、クラスタの始まりの `Builder::text` の中の位置。`finish` で
+    /// [`Para::glyph_text`] にする。
+    pub src: u32,
+    pub cluster: u32,
+    pub role: RunRole,
+}
+
+/// 字形の文字列の元（`Builder::source`）。
+#[derive(Clone, Copy)]
+struct Src {
+    id: u32,
+    /// 整形した文字列の始まりの、`Builder::text` の中の位置（整形した文字列のクラスタに足す）。
+    offset: u32,
+    role: RunRole,
 }
 
 /// 字の箱。行分割の最小の単位（和文の字一つ、欧文の語一つ、ルビの親文字の群一つ）。
@@ -164,6 +179,11 @@ pub(crate) struct Para {
     pub hyphen_glyphs: Range<u32>,
     /// 段落の最終行の字数の下限（`Rules::widow` を長さにしたもの）。
     pub widow: Sp,
+    /// 字形の文字列をつないだもの。
+    pub text: String,
+    /// 字形ごとの、[`Para::text`] の中の文字列の範囲（[`crate::GlyphRun::glyph_text`] と同じ規則。同じクラスタの
+    /// 二つ目以降は空）。
+    pub glyph_text: Vec<(u32, u32)>,
 }
 
 /// 割注一つの、二行に分けるための値。量はすべて、割注の字の一行の中の量（箱の幅の 2 倍に当たる）。
@@ -388,6 +408,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         rubies: Vec::new(),
         group_edges: Vec::new(),
         jidori: Vec::new(),
+        text: String::new(),
+        sources: Vec::new(),
+        separator: Some('\n'),
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
@@ -395,8 +418,11 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
-            InlineKind::Space => b.pieces.push(Piece::Space),
-            InlineKind::LineBreak => b.pieces.push(Piece::Break),
+            InlineKind::Space => b.space(),
+            InlineKind::LineBreak => {
+                b.pieces.push(Piece::Break);
+                b.separator = Some('\n');
+            }
             InlineKind::TateChuYoko(parts) => b.tcy(parts, idx),
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
@@ -418,6 +444,12 @@ struct Builder<'a, 'b> {
     group_edges: Vec<PlacedSplit>,
     /// 字取りの長さ（番号順）。
     jidori: Vec<Sp>,
+    /// 字形の文字列の元をつないだもの。
+    text: String,
+    /// 字形の文字列の元の、`text` の中の範囲（`Glyph::src` の番号順。前に付けた区切りを含む）。
+    sources: Vec<(u32, u32)>,
+    /// 次の本文の字の前に付ける区切り（段落の始まりと強制改行は `'\n'`、欧文の語の間は `' '`）。
+    separator: Option<char>,
 }
 
 /// 熟語の中で改行したときの組み直しの、`finish` の中での途中の値。
@@ -450,6 +482,28 @@ struct PendingRuby {
 }
 
 impl Builder<'_, '_> {
+    /// 字形の文字列の元を足す。本文なら、待っている区切りを前に付ける。
+    fn source(&mut self, text: &str, role: RunRole) -> Src {
+        let start = self.text.len() as u32;
+        if role == RunRole::Text
+            && let Some(c) = self.separator.take()
+        {
+            self.text.push(c);
+        }
+        let offset = self.text.len() as u32;
+        self.text.push_str(text);
+        self.sources.push((start, self.text.len() as u32));
+        Src { id: self.sources.len() as u32 - 1, offset, role }
+    }
+
+    /// 空白（欧文の語の間、強制空白）。
+    fn space(&mut self) {
+        self.pieces.push(Piece::Space);
+        if self.separator.is_none() {
+            self.separator = Some(' ');
+        }
+    }
+
     fn flow_ja(&self) -> Flow {
         match self.cx.direction {
             Direction::Yoko => Flow::Horizontal,
@@ -464,7 +518,8 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// 字形を置く。`center` は字の中心線の、行の中心線からの距離。`start` は最初の字形の行の方向の位置。
+    /// 字形を置く。`at` は（`center`、`start`）：`center` は字の中心線の、行の中心線からの距離。`start` は最初の
+    /// 字形の行の方向の位置。
     /// 戻り値は（置いた字形の範囲、送り幅の合計）。
     ///
     /// - 横組：字形の基準線を、和文のフォントの字の中心からの距離で決める（欧文も和文と同じ基準線に置く）。
@@ -475,9 +530,9 @@ impl Builder<'_, '_> {
         sel: FaceSel,
         shaped: &[ShapedGlyph],
         size: Sp,
-        center: Sp,
-        start: Sp,
+        (center, start): (Sp, Sp),
         how: Placement,
+        src: Src,
     ) -> (Range<u32>, Sp) {
         let cx = self.cx;
         let face = self.face(sel);
@@ -494,7 +549,18 @@ impl Builder<'_, '_> {
                     (pen + x, center - to_baseline + y, true)
                 }
             };
-            out.push(Glyph { face: sel, size, gid: g.gid, rotated, x_scale: Scaled::ONE, inline, block });
+            out.push(Glyph {
+                face: sel,
+                size,
+                gid: g.gid,
+                rotated,
+                x_scale: Scaled::ONE,
+                inline,
+                block,
+                src: src.id,
+                cluster: g.cluster + src.offset,
+                role: src.role,
+            });
             pen += face.to_sp(g.advance, size);
         }
         self.glyphs.extend(out);
@@ -509,9 +575,9 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn place_ja(&mut self, shaped: &[ShapedGlyph], size: Sp, center: Sp, start: Sp) -> (Range<u32>, Sp) {
+    fn place_ja(&mut self, shaped: &[ShapedGlyph], size: Sp, center: Sp, start: Sp, src: Src) -> (Range<u32>, Sp) {
         let how = self.ja_placement(size);
-        self.place(FaceSel::Ja, shaped, size, center, start, how)
+        self.place(FaceSel::Ja, shaped, size, (center, start), how, src)
     }
 
     fn report_missing(&mut self, shaped: &[ShapedGlyph], text: &str, idx: u32, font: &str) {
@@ -542,7 +608,7 @@ impl Builder<'_, '_> {
         if latin {
             for (k, word) in text.split(' ').enumerate() {
                 if k > 0 {
-                    self.pieces.push(Piece::Space);
+                    self.space();
                 }
                 if !word.is_empty() {
                     self.latin_word(word, idx);
@@ -556,6 +622,7 @@ impl Builder<'_, '_> {
     fn latin_word(&mut self, word: &str, idx: u32) {
         let shaped = self.cx.latin.shape(word, Flow::Horizontal, false);
         self.report_missing(&shaped, word, idx, "欧文");
+        let src = self.source(word, RunRole::Text);
         let how = match self.cx.direction {
             Direction::Yoko => Placement::Horizontal { baseline_size: self.cx.ja_size },
             Direction::Tate => Placement::Rotated,
@@ -570,7 +637,7 @@ impl Builder<'_, '_> {
         let mut text_from = 0;
         for (k, end) in cuts.iter().copied().chain([word.len()]).enumerate() {
             let to = shaped.iter().position(|g| g.cluster as usize >= end).unwrap_or(shaped.len());
-            let (glyphs, width) = self.place(FaceSel::Latin, &shaped[from..to], size, Sp::ZERO, Sp::ZERO, how);
+            let (glyphs, width) = self.place(FaceSel::Latin, &shaped[from..to], size, (Sp::ZERO, Sp::ZERO), how, src);
             self.push_atom(
                 Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
                 class,
@@ -615,7 +682,8 @@ impl Builder<'_, '_> {
             let start = self.glyphs.len() as u32;
             self.glyphs.extend_from_slice(&old[range.start as usize - g0..range.end as usize - g0]);
             if marked {
-                let (marks, _) = self.place_ja(&shaped, rs, center, (width - adv).half());
+                let src = self.source(&mark_text, RunRole::Emphasis);
+                let (marks, _) = self.place_ja(&shaped, rs, center, (width - adv).half(), src);
                 self.center_ink(marks, width.half(), center);
             }
             let end = self.glyphs.len() as u32;
@@ -683,6 +751,7 @@ impl Builder<'_, '_> {
             if rotated { (Flow::Horizontal, Placement::Rotated) } else { (self.flow_ja(), self.ja_placement(size)) };
         let shaped = cx.ja.shape(text, flow, true);
         self.report_missing(&shaped, text, idx, "和文");
+        let src = self.source(text, RunRole::Text);
         // クラスタごとに箱を作る。
         let mut k = 0;
         while k < shaped.len() {
@@ -694,7 +763,7 @@ impl Builder<'_, '_> {
             if class == Class::CLOSING && self.after_warichu() {
                 class = Class::WARICHU_CLOSING;
             }
-            let (glyphs, advance) = self.place(FaceSel::Ja, &shaped[k..end], size, Sp::ZERO, Sp::ZERO, how);
+            let (glyphs, advance) = self.place(FaceSel::Ja, &shaped[k..end], size, (Sp::ZERO, Sp::ZERO), how, src);
             let mut width = advance;
             let mut halved = None;
             // 約物は半角の箱にし、字形の墨を箱に合わせて動かす（JLReq §2.5.3）。全角の字形のときだけ。
@@ -835,7 +904,7 @@ impl Builder<'_, '_> {
         let whole = segs.len() == 1 && segs[0].1.is_some();
         // 欧文の字は欧文のフォント、それ以外は和文のフォントで、横書きで整形する。部分ごとに、中身の中の範囲を
         // 記録する。
-        let mut runs: Vec<(FaceSel, Sp, Vec<ShapedGlyph>)> = Vec::new();
+        let mut runs: Vec<(FaceSel, Sp, Vec<ShapedGlyph>, Src)> = Vec::new();
         let mut ranges: Vec<(Sp, Sp)> = Vec::new();
         let mut pen = Sp::ZERO;
         for (text, _) in &segs {
@@ -847,7 +916,8 @@ impl Builder<'_, '_> {
                 let shaped = this.face(sel).shape(s, Flow::Horizontal, !latin);
                 this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
                 *pen += shaped.iter().map(|g| this.face(sel).to_sp(g.advance, size)).sum::<Sp>();
-                runs.push((sel, size, shaped));
+                let src = this.source(s, RunRole::Text);
+                runs.push((sel, size, shaped, src));
             };
             for (i, c) in text.char_indices() {
                 let latin = jlreq::classify(c).is_western();
@@ -882,7 +952,7 @@ impl Builder<'_, '_> {
         let baseline = cell + em.half() + cx.ja_baseline(em);
         let first = self.glyphs.len() as u32;
         let mut pen = -shw.half();
-        for (sel, size, shaped) in &runs {
+        for (sel, size, shaped, src) in &runs {
             let face = match sel {
                 FaceSel::Ja => cx.ja,
                 FaceSel::Latin => cx.latin,
@@ -896,14 +966,18 @@ impl Builder<'_, '_> {
                     x_scale,
                     inline: baseline - face.to_sp(g.y_offset, *size),
                     block: pen + sx(face.to_sp(g.x_offset, *size)),
+                    src: src.id,
+                    cluster: g.cluster + src.offset,
+                    role: src.role,
                 };
                 pen += sx(face.to_sp(g.advance, *size));
                 self.glyphs.push(glyph);
             }
         }
-        if let Some(shaped) = &ruby_shaped {
+        if let (Some(shaped), Some(text)) = (&ruby_shaped, &ruby_whole) {
             let center = shw.half().max(em.half()) + rs.half();
-            self.place_ja(shaped, rs, center, (width - rw).half());
+            let src = self.source(text, RunRole::Ruby);
+            self.place_ja(shaped, rs, center, (width - rw).half(), src);
         }
         if partial {
             let ruby_baseline = rs.half() + cx.ja_baseline(rs);
@@ -911,6 +985,7 @@ impl Builder<'_, '_> {
                 let Some(ruby) = ruby else { continue };
                 let shaped = cx.ja.shape(ruby, Flow::Horizontal, true);
                 self.report_missing(&shaped, ruby, idx, "和文");
+                let src = self.source(ruby, RunRole::Ruby);
                 let w: Sp = shaped.iter().map(|g| cx.ja.to_sp(g.advance, rs)).sum();
                 let mut pen = -shw.half() + sx(*a) + (sx(*b - *a) - w).half();
                 for g in &shaped {
@@ -922,6 +997,9 @@ impl Builder<'_, '_> {
                         x_scale: Scaled::ONE,
                         inline: ruby_baseline - cx.ja.to_sp(g.y_offset, rs),
                         block: pen + cx.ja.to_sp(g.x_offset, rs),
+                        src: src.id,
+                        cluster: g.cluster + src.offset,
+                        role: RunRole::Ruby,
                     });
                     pen += cx.ja.to_sp(g.advance, rs);
                 }
@@ -976,7 +1054,7 @@ impl Builder<'_, '_> {
             if is_latin {
                 for (k, word) in run.split(' ').enumerate() {
                     if k > 0 {
-                        self.pieces.push(Piece::Space);
+                        self.space();
                     }
                     if word.is_empty() {
                         continue;
@@ -987,7 +1065,9 @@ impl Builder<'_, '_> {
                         Direction::Yoko => Placement::Horizontal { baseline_size: size },
                         Direction::Tate => Placement::Rotated,
                     };
-                    let (glyphs, advance) = self.place(FaceSel::Latin, &shaped, latin_size, Sp::ZERO, Sp::ZERO, how);
+                    let src = self.source(word, RunRole::Text);
+                    let (glyphs, advance) =
+                        self.place(FaceSel::Latin, &shaped, latin_size, (Sp::ZERO, Sp::ZERO), how, src);
                     let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
                     let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
                     let unit = Unit {
@@ -1005,13 +1085,14 @@ impl Builder<'_, '_> {
             }
             let shaped = cx.ja.shape(run, self.flow_ja(), true);
             self.report_missing(&shaped, run, idx, "和文");
+            let src = self.source(run, RunRole::Text);
             let mut k = 0;
             while k < shaped.len() {
                 let cluster = shaped[k].cluster;
                 let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
                 let c = run[cluster as usize..].chars().next().expect("クラスタの先頭の字");
                 let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
-                let (glyphs, mut advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO);
+                let (glyphs, mut advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO, src);
                 // 割注の中の約物も、本文と同じく半角の箱にする（JLReq §3.4.2）。
                 if let Some(offset) = class.half_width_ink_offset()
                     && advance.0 * 10 >= size.0 * 9
@@ -1072,9 +1153,10 @@ impl Builder<'_, '_> {
             self.report_missing(&base, &p.base, idx, "和文");
             self.report_missing(&ruby, &p.ruby, idx, "和文");
             let first = self.glyphs.len() as u32;
-            self.place_ja(&base, cx.ja_size, Sp::ZERO, Sp::ZERO);
+            let (base_src, ruby_src) = (self.source(&p.base, RunRole::Text), self.source(&p.ruby, RunRole::Ruby));
+            self.place_ja(&base, cx.ja_size, Sp::ZERO, Sp::ZERO, base_src);
             let rc = self.ruby_center();
-            self.place_ja(&ruby, cx.ruby_size(), rc, Sp::ZERO);
+            self.place_ja(&ruby, cx.ruby_size(), rc, Sp::ZERO, ruby_src);
             let adv =
                 |g: &[ShapedGlyph], size: Sp| -> Vec<Sp> { g.iter().map(|g| cx.ja.to_sp(g.advance, size)).collect() };
             let pa = PairAdv { base: adv(&base, cx.ja_size), ruby: adv(&ruby, cx.ruby_size()) };
@@ -1120,11 +1202,12 @@ impl Builder<'_, '_> {
         let (width, full) = pens((false, false));
         let first = self.glyphs.len() as u32;
         let rc = self.ruby_center();
+        let (base_src, ruby_src) = (self.source(base_text, RunRole::Text), self.source(ruby_text, RunRole::Ruby));
         for (g, at) in base.iter().zip(&full) {
-            self.place_ja(std::slice::from_ref(g), cx.ja_size, Sp::ZERO, *at);
+            self.place_ja(std::slice::from_ref(g), cx.ja_size, Sp::ZERO, *at, base_src);
         }
         for (g, at) in ruby.iter().zip(&full[base.len()..]) {
-            self.place_ja(std::slice::from_ref(g), rs, rc, *at);
+            self.place_ja(std::slice::from_ref(g), rs, rc, *at, ruby_src);
         }
         let glyphs = first..self.glyphs.len() as u32;
         self.push_atom(
@@ -1430,12 +1513,15 @@ impl Builder<'_, '_> {
                 Direction::Tate => Placement::Rotated,
             };
             let shaped = cx.latin.shape("-", Flow::Horizontal, false);
-            self.place(FaceSel::Latin, &shaped, cx.latin_size, Sp::ZERO, Sp::ZERO, how).0
+            let src = self.source("-", RunRole::Hyphen);
+            self.place(FaceSel::Latin, &shaped, cx.latin_size, (Sp::ZERO, Sp::ZERO), how, src).0
         } else {
             0..0
         };
         let problems = std::mem::take(&mut self.problems);
         let widow = Sp(cx.ja_size.0 * i64::from(cx.rules.widow));
+        let glyph_text = glyph_texts(&self.sources, &self.glyphs);
+        let text = std::mem::take(&mut self.text);
         Para {
             units,
             seams,
@@ -1449,6 +1535,8 @@ impl Builder<'_, '_> {
             align,
             hyphen_glyphs,
             widow,
+            text,
+            glyph_text,
         }
     }
 
@@ -1817,4 +1905,36 @@ pub(crate) fn warichu_layout(
         }
     }
     out
+}
+
+/// 字形ごとの文字列の範囲を決める（[`Para::glyph_text`]）。同じ元の文字列の字形をクラスタの順に並べ、クラスタの
+/// 範囲を、次のクラスタの始まりまでとする（最初のクラスタは元の文字列の始まりから。前に付けた区切りを含む）。
+/// 同じクラスタの字形は、字形の順で最初のものだけが文字列を持つ。
+fn glyph_texts(sources: &[(u32, u32)], glyphs: &[Glyph]) -> Vec<(u32, u32)> {
+    let mut order: Vec<u32> = (0..glyphs.len() as u32).collect();
+    order.sort_unstable_by_key(|&i| {
+        let g = &glyphs[i as usize];
+        (g.src, g.cluster, i)
+    });
+    let mut ranges = vec![(0, 0); glyphs.len()];
+    let mut k = 0;
+    while k < order.len() {
+        let g = &glyphs[order[k] as usize];
+        let same = order[k..].iter().take_while(|&&i| {
+            let h = &glyphs[i as usize];
+            (h.src, h.cluster) == (g.src, g.cluster)
+        });
+        let n = same.count();
+        let (src_start, src_end) = sources[g.src as usize];
+        let first_of_src = k == 0 || glyphs[order[k - 1] as usize].src != g.src;
+        let start = if first_of_src { src_start } else { g.cluster };
+        let end =
+            order.get(k + n).map(|&i| &glyphs[i as usize]).filter(|h| h.src == g.src).map_or(src_end, |h| h.cluster);
+        ranges[order[k] as usize] = (start, end);
+        for &i in &order[k + 1..k + n] {
+            ranges[i as usize] = (g.cluster, g.cluster);
+        }
+        k += n;
+    }
+    ranges
 }

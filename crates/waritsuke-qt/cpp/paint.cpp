@@ -3,7 +3,9 @@
 
 #include <QtCore/QHash>
 #include <QtCore/QString>
+#include <QtGui/QClipboard>
 #include <QtGui/QGlyphRun>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
 #include <QtGui/QRawFont>
 
@@ -87,6 +89,19 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
 void paint_paper(QPainter* painter, double x, double y, double width, double height)
 {
     painter->fillRect(QRectF(x, y, width, height), Qt::white);
+}
+
+void paint_selection(QPainter* painter, rust::Slice<const double> rects)
+{
+    const QColor color(0x33, 0x88, 0xff, 0x50);
+    for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
+        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), color);
+    }
+}
+
+void set_clipboard_text(rust::Str text)
+{
+    QGuiApplication::clipboard()->setText(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())));
 }
 
 bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,

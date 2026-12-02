@@ -19,6 +19,12 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
 // ページの地（白い矩形）を描く。
 void paint_paper(QPainter* painter, double x, double y, double width, double height);
 
+// 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
+void paint_selection(QPainter* painter, rust::Slice<const double> rects);
+
+// クリップボードに文字列を入れる。
+void set_clipboard_text(rust::Str text);
+
 // 確認用：白地の画像に描いて PNG に保存する。
 bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,
               rust::Slice<const PaintGlyph> glyphs);

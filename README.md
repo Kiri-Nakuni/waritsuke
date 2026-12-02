@@ -29,7 +29,7 @@ use waritsuke_core::{Engine, Mode};
 let doc = waritsuke_texlike::parse(&source)?.into_document(|path| std::fs::read(path))?;
 let mut engine = Engine::new(); // 使い回すと、変わらなかった段落の結果を再利用する
 let layout = engine.layout(&doc, Mode::Preview { focus: None });
-for page in &layout.pages { /* page.items：字形の並び（フォント、大きさ、向き、位置） */ }
+for page in &layout.pages { /* page.items：字形の並び（フォント、大きさ、向き、位置、文字列、役割） */ }
 for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
 ```
 

@@ -12,6 +12,22 @@
   `waritsuke-qt` の `crate-type` に `staticlib` を足した。
 - `waritsuke::renderPage`（`cpp/widget.h`）：ページを倍率を決めて `QImage` に描く。テスト用のエディタに、今のページを
   画像でコピーする・PNG か JPEG に書き出す操作（300 dpi）を足した。
+- 表示リストの文字列：`GlyphRun::text`（並びが表す文字列）・`GlyphRun::role`（`RunRole`：本文・ルビ・圏点・行末の
+  ハイフン）・`PositionedGlyph::cluster`（字形の文字列の始まり）・`GlyphRun::glyph_text`。段落の始まりと強制改行は
+  `'\n'`、欧文の語の間は `' '` として次の本文の字の前に付く。
+- プレビューの文字の選択とコピー：`TypesetWidget`（ドラッグ、Ctrl+C、Ctrl+A。`selectedText`・`copySelection`）、
+  `TypesetDocument`（`glyphAt`・`textGlyphCount`・`selectedText`・`paintSelection`）、`TypesetView`（`selectionStart`・
+  `selectionEnd`・`glyphAt`・`selectedText`・`copySelection`。QML の例は MouseArea で選ぶ）。テスト用のエディタでも
+  使える。
+
+### 変更（互換を壊す）
+
+- `GlyphRun` に `text`・`role` を、`PositionedGlyph` に `cluster` を足した（構造体の式で作っていれば直す）。
+
+### 変更（表示リストが変わる）
+
+- 字形の並びを、箱ごとではなく、行の中で同じインライン要素・フォント・大きさ・向き・役割ごとにまとめる（並びの
+  数が減る。描いた結果は変わらない）。
 
 ## 0.5.0（2026-12-03）
 

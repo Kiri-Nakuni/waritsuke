@@ -17,6 +17,36 @@ Window {
         anchors.bottomMargin: 30
         scaleMode: "page"
         file: Qt.application.arguments.length > 1 ? Qt.application.arguments[1] : ""
+
+        // 本文の字をドラッグで選び、Ctrl+C でコピーする（Ctrl+A でページの全体）。
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.IBeamCursor
+            property int anchorGlyph: -1
+            onPressed: (mouse) => {
+                anchorGlyph = view.glyphAt(mouse.x, mouse.y)
+                view.selectionStart = -1
+                view.selectionEnd = -1
+            }
+            onPositionChanged: (mouse) => {
+                const at = view.glyphAt(mouse.x, mouse.y)
+                if (anchorGlyph < 0 || at < 0 || (at === anchorGlyph && view.selectionStart < 0))
+                    return
+                view.selectionStart = anchorGlyph
+                view.selectionEnd = at
+            }
+        }
+        Shortcut {
+            sequence: StandardKey.Copy
+            onActivated: view.copySelection()
+        }
+        Shortcut {
+            sequence: StandardKey.SelectAll
+            onActivated: {
+                view.selectionStart = 0
+                view.selectionEnd = view.textGlyphCount() - 1
+            }
+        }
     }
 
     Text {

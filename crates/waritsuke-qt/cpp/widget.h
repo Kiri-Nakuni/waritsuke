@@ -9,7 +9,8 @@
 
 namespace waritsuke {
 
-// `document` の `page` 番目のページを描く。倍率は `scaleMode`：
+// `document` の `page` 番目のページを描く。本文の字はマウスで選べ、Ctrl+C（コピー）でクリップボードに入れる
+// （Ctrl+A でページの全体を選ぶ）。倍率は `scaleMode`：
 //   "width"（幅に合わせる。高さはページの縦横比から決まる）、"page"（ページの全体を収める）、
 //   "fixed"（`zoom` px / pt。最小の大きさをページの大きさにするので、QScrollArea に入れて使う）。
 // 文書は所有しない（文書のほうが長く生きること）。
@@ -26,9 +27,20 @@ public:
 
     QSize sizeHint() const override;
 
+    // 選んだ字の文字列（選んでいなければ空）。
+    QString selectedText() const;
+    // 選んだ字の文字列をクリップボードに入れる。
+    void copySelection() const;
+    // ページの本文の字をすべて選ぶ。
+    void selectAll();
+    void clearSelection();
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     // 倍率や組版の結果が変わったら、最小の大きさを決め直して描き直す。
@@ -38,6 +50,10 @@ private:
     int m_page = 0;
     QString m_mode = QStringLiteral("width");
     double m_zoom = 1.0;
+    // 選択：押したときの字と、今の字（ページの中の本文の字の番号）。-1 は選んでいない。
+    int m_anchor = -1;
+    int m_from = -1;
+    int m_to = -1;
 };
 
 // `document` の `page` 番目のページを、倍率 `zoom`（px / pt。pt は TeX の pt で、72.27 dpi のとき 1）の画像に描く（白地）。ページがなければ

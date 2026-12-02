@@ -10,6 +10,10 @@ Waritsuke の Qt の層（cxx-qt 0.10、Qt 6）。
   - `focusBlock` はプレビューの方式で貪欲法にする段落。
 - `TypesetDocument`（表示を持たない QObject）と `cpp/widget.h` の `waritsuke::TypesetWidget`（Widgets の項目）：
   同じことを Widgets で行う。文書を一つ作り、項目に渡す。倍率は `setScaleMode`・`setZoom`。
+- 文字の選択：`TypesetWidget` はドラッグで本文の字を選び、Ctrl+C でコピーする（Ctrl+A でページの全体）。
+  `TypesetView` は `selectionStart`・`selectionEnd` と `glyphAt(x, y)`・`copySelection()` を使い、QML の側で
+  MouseArea から選ぶ（`qml/main.qml`・`examples/cpp/quick.qml`）。コピーはルビ・圏点・行末のハイフンを除き、
+  段落の区切りと強制改行を改行にする。
 - `cpp/widget.h` の `waritsuke::renderPage`：ページを倍率を決めて `QImage` に描く。
 - `cpp/paint.h`：`waritsuke::register_font`・`paint_runs`・`paint_paper`。QPainter で描く関数。
 - テスト用のエディタ（`examples/editor.rs`）：左に原稿、右にプレビュー。開く・保存・ページ送り・倍率の切り替え、今のページを

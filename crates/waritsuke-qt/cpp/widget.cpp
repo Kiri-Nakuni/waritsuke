@@ -1,6 +1,10 @@
 #include "waritsuke-qt/cpp/widget.h"
 
 #include <QtCore/QtMath>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 
 namespace waritsuke {
@@ -9,7 +13,11 @@ TypesetWidget::TypesetWidget(TypesetDocument* document, QWidget* parent)
     : QWidget(parent)
     , m_document(document)
 {
+    setFocusPolicy(Qt::ClickFocus);
+    setCursor(Qt::IBeamCursor);
     QObject::connect(m_document, &TypesetDocument::layoutChanged, this, [this] {
+        // 組版の結果が変わると、字の番号は別の字を指す。
+        clearSelection();
         if (m_page >= m_document->getPageCount()) {
             m_page = qMax(0, m_document->getPageCount() - 1);
         }
@@ -19,7 +27,11 @@ TypesetWidget::TypesetWidget(TypesetDocument* document, QWidget* parent)
 
 void TypesetWidget::setPage(int page)
 {
-    m_page = qBound(0, page, qMax(0, m_document->getPageCount() - 1));
+    const int next = qBound(0, page, qMax(0, m_document->getPageCount() - 1));
+    if (next != m_page) {
+        clearSelection();
+    }
+    m_page = next;
     relayout();
 }
 
@@ -78,6 +90,87 @@ void TypesetWidget::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing);
     painter.fillRect(rect(), QColor(0x80, 0x80, 0x80));
     m_document->paintPage(&painter, m_page, width(), height(), m_mode, m_zoom);
+    if (m_from >= 0) {
+        m_document->paintSelection(&painter, m_page, width(), height(), m_mode, m_zoom, m_from, m_to);
+    }
+}
+
+void TypesetWidget::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    m_anchor = m_document->glyphAt(m_page, event->position().x(), event->position().y(), width(), height(), m_mode,
+                                   m_zoom);
+    if (event->modifiers() & Qt::ShiftModifier && m_from >= 0) {
+        // Shift を押しながらなら、前の選択の起点から伸ばす。
+        m_anchor = m_from;
+        mouseMoveEvent(event);
+        return;
+    }
+    clearSelection();
+}
+
+void TypesetWidget::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!(event->buttons() & Qt::LeftButton) || m_anchor < 0) {
+        return;
+    }
+    const int at
+        = m_document->glyphAt(m_page, event->position().x(), event->position().y(), width(), height(), m_mode, m_zoom);
+    if (at < 0) {
+        return;
+    }
+    // 押した字から動いていなければ、まだ選ばない（クリックで選択を解く）。
+    if (at == m_anchor && m_from < 0) {
+        return;
+    }
+    m_from = m_anchor;
+    m_to = at;
+    update();
+}
+
+void TypesetWidget::keyPressEvent(QKeyEvent* event)
+{
+    if (event->matches(QKeySequence::Copy)) {
+        copySelection();
+    } else if (event->matches(QKeySequence::SelectAll)) {
+        selectAll();
+    } else {
+        QWidget::keyPressEvent(event);
+    }
+}
+
+QString TypesetWidget::selectedText() const
+{
+    return m_from < 0 ? QString() : m_document->selectedText(m_page, m_from, m_to);
+}
+
+void TypesetWidget::copySelection() const
+{
+    const QString text = selectedText();
+    if (!text.isEmpty()) {
+        QGuiApplication::clipboard()->setText(text);
+    }
+}
+
+void TypesetWidget::selectAll()
+{
+    const int count = m_document->textGlyphCount(m_page);
+    if (count > 0) {
+        m_from = 0;
+        m_to = count - 1;
+        update();
+    }
+}
+
+void TypesetWidget::clearSelection()
+{
+    if (m_from >= 0) {
+        m_from = m_to = -1;
+        update();
+    }
 }
 
 QImage renderPage(const TypesetDocument& document, int page, double zoom)

@@ -19,7 +19,9 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
-pub use display::{Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation};
+pub use display::{
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, RunRole,
+};
 pub use doc::{
     Align, Block, Document, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition,
     SourceSpan, TcyPart,
