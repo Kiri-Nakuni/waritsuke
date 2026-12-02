@@ -7,13 +7,17 @@
 
 namespace waritsuke {
 
+struct PaintRun;
 struct PaintGlyph;
 
-// フォントのバイト列を登録する。`key` はフォントの識別子。同じ `key` の二度目の登録は何もしない。
-// QRawFont はバイト列から作る（Qt のフォントの選択・フォールバックには頼らない）。
+// フォントのバイト列（単体のフォント）を登録する。`key` はフォントの識別子。二度目の登録は何もしない。
 void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data);
 
-// 字形の列を描く。座標と大きさは、呼び出し側が px に直してある。
-void paint_glyphs(QPainter* painter, rust::Slice<const PaintGlyph> glyphs);
+// 字形の並びを描く。座標と大きさは px。回転した並びは、並びごとに一度だけ座標系を回して描く。
+void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs);
+
+// 確認用：白地の画像に描いて PNG に保存する。
+bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,
+              rust::Slice<const PaintGlyph> glyphs);
 
 } // namespace waritsuke

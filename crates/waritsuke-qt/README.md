@@ -16,7 +16,17 @@ sudo apt install qt6-base-dev qt6-declarative-dev lld
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 ```
 
-## 既知の制約
+## 確認用
 
-- フォントの集合（`.ttc`）の 2 番目以降のフォントは、`QRawFont` がバイト列から読めないので描けない。
-- 字形を一つずつ描いている（同じフォント・大きさの並びをまとめていない）。
+```bash
+QT_QPA_PLATFORM=offscreen QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example snapshot -- tests/fixtures/sample-tate.tex out
+```
+
+QML のプレビューと同じ描画関数（`paint_runs`）で、各ページを PNG に描く。
+
+## 設計の前提
+
+- フォントの切り替えは稀（文書ごとに数種類）とする。字形は、同じフォント・大きさ・向きの並びごとに一つの
+  `QGlyphRun` で描き、回転した並びは並びごとに一度だけ座標系を回す。`QRawFont` は（フォント、大きさ）の組ごとに
+  キャッシュする。
+- フォントの集合（`.ttc`）は、描画の側で単体のフォントに組み直してから `QRawFont` に渡す（`sfnt.rs`）。

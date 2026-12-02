@@ -640,6 +640,7 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "read-fonts",
  "waritsuke-core",
  "waritsuke-texlike",
 ]

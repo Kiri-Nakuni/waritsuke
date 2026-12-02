@@ -1,12 +1,23 @@
-//! C++ の描画関数との橋渡し。
+//! C++ の描画関数との橋渡しと、表示リストから描画の列を作る処理。
+//!
+//! フォントの切り替えは稀（文書ごとに数種類）と仮定し、同じフォント・大きさ・向きの字形の並び（run）を
+//! 一つの `QGlyphRun` で描く。`QRawFont` はフォントと大きさの組ごとに C++ の側でキャッシュする。
+
+use waritsuke_core::{DisplayItem, Layout, Page, Rotation, Sp};
 
 #[cxx::bridge(namespace = "waritsuke")]
 pub mod ffi {
-    /// 描く字形一つ。座標と大きさは px。
-    struct PaintGlyph {
+    /// 同じフォント・大きさ・向きの字形の並び。字形は `glyphs[start..start + len]`。大きさは px。
+    struct PaintRun {
         font: u64,
         size: f64,
         rotated: bool,
+        start: usize,
+        len: usize,
+    }
+
+    /// 字形一つ。位置はページの中の px（字形の原点）。
+    struct PaintGlyph {
         id: u32,
         x: f64,
         y: f64,
@@ -18,12 +29,45 @@ pub mod ffi {
         #[namespace = ""]
         type QPainter = cxx_qt_lib::QPainter;
 
+        /// フォントを登録する（単体のフォントのバイト列）。同じ `key` の二度目は何もしない。
         fn register_font(key: u64, data: &[u8]);
-        /// 字形の列を描く。
+
+        /// 字形の並びを描く。
         ///
         /// # Safety
         ///
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
-        unsafe fn paint_glyphs(painter: *mut QPainter, glyphs: &[PaintGlyph]);
+        unsafe fn paint_runs(painter: *mut QPainter, runs: &[PaintRun], glyphs: &[PaintGlyph]);
+
+        /// 確認用：ページを白地の画像に描き、PNG に保存する。
+        fn save_png(path: &str, width: i32, height: i32, runs: &[PaintRun], glyphs: &[PaintGlyph]) -> bool;
     }
+}
+
+pub use ffi::{PaintGlyph, PaintRun};
+
+/// 組版の結果のフォントを、描画の側に登録する（フォントの集合は単体のフォントにしてから）。
+pub fn register_fonts(layout: &Layout) {
+    for f in &layout.fonts {
+        if let Some(bytes) = crate::sfnt::single_face(f.bytes(), f.index()) {
+            ffi::register_font(f.id().value() as u64, &bytes);
+        }
+    }
+}
+
+/// ページの表示リストを、`scale`（px / pt）で描画の列にする。隣り合う同じ組の並びはまとめる。
+pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let mut runs: Vec<PaintRun> = Vec::new();
+    let mut glyphs = Vec::new();
+    for item in &page.items {
+        let DisplayItem::Glyphs(run) = item else { continue };
+        let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
+        match runs.last_mut() {
+            Some(r) if r.font == font && r.size == size && r.rotated == rotated => r.len += run.glyphs.len(),
+            _ => runs.push(PaintRun { font, size, rotated, start: glyphs.len(), len: run.glyphs.len() }),
+        }
+        glyphs.extend(run.glyphs.iter().map(|g| PaintGlyph { id: g.id, x: px(g.x), y: px(g.y) }));
+    }
+    (runs, glyphs)
 }

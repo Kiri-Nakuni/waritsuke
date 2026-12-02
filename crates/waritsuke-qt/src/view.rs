@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QRect, QString};
-use waritsuke_core::{DisplayItem, Engine, Layout, Mode, Rotation};
+use waritsuke_core::{Engine, Layout, Mode};
 
-use crate::paint::ffi::{PaintGlyph, paint_glyphs, register_font};
+use crate::paint::{ffi::paint_runs, page_runs, register_fonts};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -119,9 +119,7 @@ impl qobject::TypesetView {
             }
             let _ = thread.queue(move |mut view| match result {
                 Ok(layout) => {
-                    for f in &layout.fonts {
-                        register_font(f.id().value() as u64, f.bytes());
-                    }
+                    register_fonts(&layout);
                     let message = layout.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("\n");
                     let pages = layout.pages.len() as i32;
                     view.as_mut().rust_mut().layout = Some(layout);
@@ -139,23 +137,9 @@ impl qobject::TypesetView {
         let Some(page) = usize::try_from(self.page).ok().and_then(|p| layout.pages.get(p)) else { return };
         // ページの幅を項目の幅に合わせる。
         let scale = self.width() / (page.width.0 as f64 / 65536.0);
-        let px = |sp: waritsuke_core::Sp| sp.0 as f64 / 65536.0 * scale;
-        let mut glyphs = Vec::new();
-        for item in &page.items {
-            let DisplayItem::Glyphs(run) = item else { continue };
-            for g in &run.glyphs {
-                glyphs.push(PaintGlyph {
-                    font: run.font.value() as u64,
-                    size: px(run.size),
-                    rotated: run.rotation == Rotation::Clockwise90,
-                    id: g.id,
-                    x: px(g.x),
-                    y: px(g.y),
-                });
-            }
-        }
+        let (runs, glyphs) = page_runs(page, scale);
         // SAFETY: Qt が渡す描画中の QPainter で、この呼び出しの間だけ使う。
-        unsafe { paint_glyphs(painter, &glyphs) };
+        unsafe { paint_runs(painter, &runs, &glyphs) };
     }
 }
 

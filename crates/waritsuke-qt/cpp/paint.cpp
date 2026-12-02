@@ -2,17 +2,38 @@
 #include "waritsuke-qt/src/paint.cxx.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QString>
 #include <QtGui/QGlyphRun>
+#include <QtGui/QImage>
 #include <QtGui/QRawFont>
 
 namespace waritsuke {
 
 namespace {
-// フォントの識別子 → QRawFont。FontData のバイト列から作る派生物（取得元は Rust の側）。
+// フォントの識別子 → バイト列から作った QRawFont（取得元は Rust の側の FontData。これは派生物）。
 QHash<std::uint64_t, QRawFont>& fonts()
 {
     static QHash<std::uint64_t, QRawFont> map;
     return map;
+}
+
+// （フォント、大きさ）→ 大きさを設定した QRawFont。フォントの切り替えは稀なので、組の数は少ない。
+QRawFont sized(std::uint64_t key, double size)
+{
+    static QHash<QPair<std::uint64_t, qint64>, QRawFont> cache;
+    const auto k = qMakePair(key, qRound64(size * 64));
+    auto it = cache.find(k);
+    if (it != cache.end()) {
+        return *it;
+    }
+    auto base = fonts().find(key);
+    if (base == fonts().end()) {
+        return QRawFont();
+    }
+    QRawFont raw = *base;
+    raw.setPixelSize(size);
+    cache.insert(k, raw);
+    return raw;
 }
 }
 
@@ -25,28 +46,50 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data)
     fonts().insert(key, QRawFont(bytes, 12.0));
 }
 
-void paint_glyphs(QPainter* painter, rust::Slice<const PaintGlyph> glyphs)
+void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs)
 {
     painter->setPen(Qt::black);
-    for (const PaintGlyph& g : glyphs) {
-        auto it = fonts().find(g.font);
-        if (it == fonts().end()) {
+    for (const PaintRun& r : runs) {
+        QRawFont raw = sized(r.font, r.size);
+        if (!raw.isValid()) {
             continue;
         }
-        QRawFont raw = *it;
-        raw.setPixelSize(g.size);
+        QList<quint32> ids;
+        QList<QPointF> positions;
+        ids.reserve(static_cast<qsizetype>(r.len));
+        positions.reserve(static_cast<qsizetype>(r.len));
+        for (std::size_t k = r.start; k < r.start + r.len; ++k) {
+            const PaintGlyph& g = glyphs[k];
+            ids.append(g.id);
+            // 時計回りに 90° 回した座標系では、ページの (x, y) は (y, -x) になる。
+            positions.append(r.rotated ? QPointF(g.y, -g.x) : QPointF(g.x, g.y));
+        }
         QGlyphRun run;
         run.setRawFont(raw);
-        run.setGlyphIndexes({ g.id });
-        run.setPositions({ QPointF(0, 0) });
-        painter->save();
-        painter->translate(g.x, g.y);
-        if (g.rotated) {
+        run.setGlyphIndexes(ids);
+        run.setPositions(positions);
+        if (r.rotated) {
+            painter->save();
             painter->rotate(90);
+            painter->drawGlyphRun(QPointF(0, 0), run);
+            painter->restore();
+        } else {
+            painter->drawGlyphRun(QPointF(0, 0), run);
         }
-        painter->drawGlyphRun(QPointF(0, 0), run);
-        painter->restore();
     }
+}
+
+bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,
+              rust::Slice<const PaintGlyph> glyphs)
+{
+    QImage image(width, height, QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        paint_runs(&painter, runs, glyphs);
+    }
+    return image.save(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size())), "PNG");
 }
 
 } // namespace waritsuke
