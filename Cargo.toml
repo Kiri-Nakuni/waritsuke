@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuke-svg"]
+members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuke-svg", "crates/waritsuke-qt"]
+# Qt の層は Qt 6 の開発用パッケージが要るので、既定のビルド・テストからは外す（`-p waritsuke-qt` で指定する）。
+default-members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuke-svg"]
 
 [workspace.package]
 version = "0.1.0-dev"

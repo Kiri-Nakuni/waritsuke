@@ -12,6 +12,13 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct FontId(u128);
 
+impl FontId {
+    /// 識別子の値（描画の側でフォントのキャッシュの鍵にする）。
+    pub fn value(self) -> u128 {
+        self.0
+    }
+}
+
 /// フォントのファイルの中身（OpenType / TrueType）。
 ///
 /// 数 MB のバイト列を、文書の複製・エンジン・描画の側で共有するため `Arc` で持つ。
