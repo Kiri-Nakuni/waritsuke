@@ -71,7 +71,8 @@ impl Engine {
         if !diagnostics.is_empty() {
             return Layout { pages: vec![], fonts, diagnostics };
         }
-        let geometry = Geometry::new(s);
+        let latin = &self.faces[&s.fonts.latin.id()];
+        let geometry = Geometry::new(s, latin.to_sp(latin.x_height(), s.font_size));
         if let Some(msg) = geometry.check(s) {
             diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Settings,
@@ -231,9 +232,9 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn new(s: &Settings) -> Geometry {
+    fn new(s: &Settings, latin_ex: Sp) -> Geometry {
         let ja_size = s.ja_font_size();
-        let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size);
+        let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size, latin_ex);
         let pitch = match s.page.line_spacing {
             LineSpacing::Pitch(l) => resolve(l),
             LineSpacing::Leading(l) => ja_size + resolve(l),

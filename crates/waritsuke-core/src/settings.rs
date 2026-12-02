@@ -4,7 +4,7 @@
 //! 組版の初めに行い、誤りは診断で返す。
 
 use crate::font::FontData;
-use crate::jlreq::KinsokuLevel;
+use crate::jlreq::{KinsokuLevel, Reduction};
 use crate::length::{Length, Scaled, Sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,13 +27,20 @@ pub struct Rules {
     pub kinsoku: KinsokuLevel,
     /// 段落の先頭行の字下げ。
     pub indent: Length,
+    /// 行の調整で詰める処理の方法（附属書 D の表3〜5）。
+    pub reduction: Reduction,
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
 }
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { kinsoku: KinsokuLevel::default(), indent: Length::Zw(Scaled::ONE), hanging: false }
+        Rules {
+            kinsoku: KinsokuLevel::default(),
+            indent: Length::Zw(Scaled::ONE),
+            reduction: Reduction::default(),
+            hanging: false,
+        }
     }
 }
 

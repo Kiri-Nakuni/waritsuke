@@ -77,6 +77,18 @@ pub enum KinsokuLevel {
     Level4,
 }
 
+/// 行の調整で詰める処理の方法（附属書 D）。既定は JLReq の方法（表3）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Reduction {
+    /// JLReq の方法（表3）。
+    #[default]
+    Jlreq,
+    /// JIS X 4051 の規定に従った方法（表4）。行末の終わり括弧類・読点類・中点類の後ろはベタ。
+    Jis,
+    /// 書籍などで行われている方法（表5）。
+    Books,
+}
+
 /// 字のクラスを決める（docs/jlreq-rules.md R-1.6 の手順のうち、字だけで決まる部分）。
 ///
 /// 文脈で決まるクラス（ルビの親文字、連数字）は呼び出し側が決める。禁則の段階で扱いの変わる字
@@ -171,67 +183,118 @@ pub(crate) struct Stretch {
     pub stage: u8,
 }
 
-/// `a` の後ろに `b` を置くときの空き（表1）と詰める処理（表3）。`None` はその並びが起きない（×）。
+/// `a` の後ろに `b` を置くときの空き（表1）と詰める処理（`method` の表）。`None` はその並びが起きない（×）。
 ///
 /// `a` が `Side::Head` なら `b` を行頭に置くときの前の空き、`b` が `Side::End` なら `a` を行末に置くときの
-/// 後ろの空き。
-pub(crate) fn spacing(a: Side, b: Side) -> Option<Vec<Space>> {
+/// 後ろの空き。等号類・演算記号（cl-17・cl-18）は JLReq §3.7.4 に従う（表にないので、ここで決める）。
+pub(crate) fn spacing(a: Side, b: Side, method: Reduction) -> Option<Vec<Space>> {
+    if let Some(spaces) = math_spacing(a, b) {
+        return Some(spaces);
+    }
     let t = &*TABLES;
     let (i, j) = (a.index(), b.index());
     let cell = t.spacing[i][j].as_str();
-    let red = t.reduce[i][j].as_str();
-    let stage = t.reduce_stage[i][j];
+    let (red, stage) = match method {
+        Reduction::Jlreq => (t.reduce[i][j].as_str(), t.reduce_stage[i][j]),
+        Reduction::Jis => (t.reduce_jis[i][j].as_str(), t.reduce_jis_stage[i][j]),
+        Reduction::Books => (t.reduce_books[i][j].as_str(), t.reduce_books_stage[i][j]),
+    };
     if cell == "×" {
         return None;
     }
-    let note = note_number(cell);
     let one = |amount, basis| Space { amount, basis, shrink: parse_shrink(red, stage) };
-    let spaces = match note {
-        None => match parse_space(cell) {
+    let at = |stage| Some(Shrink { min: 0, stage, discrete: false });
+    let quarter = |basis, shrink| Space { amount: 2, basis, shrink };
+    let half = |basis, shrink| Space { amount: 4, basis, shrink };
+    let spaces = match (note_number(cell), method) {
+        (None, _) => match parse_space(cell) {
             Some((amount, basis)) => vec![one(amount, basis)],
             None => vec![],
         },
-        // 注2・注6：行末の終わり括弧・句点・読点の後ろは二分（JLReq の原則）。
-        Some(2 | 6) => vec![one(4, Basis::Before)],
-        // 注4：行末の中点類の後ろは四分。表3 の注5 で、段階 3 でベタにしてよい。
-        Some(4) => {
-            vec![Space { amount: 2, basis: Basis::Before, shrink: Some(Shrink { min: 0, stage: 3, discrete: true }) }]
+        // 注2・注6：行末の終わり括弧・句点・読点の後ろ。JLReq・書籍は二分（段階 2 でベタにしてよい）。
+        // JIS X 4051 は終わり括弧・読点の後ろをベタ、句点の後ろを二分（詰めない）とする。
+        (Some(2 | 6), Reduction::Jis) => {
+            if a == Side::Char(Class::FULL_STOP) {
+                vec![half(Basis::Before, None)]
+            } else {
+                vec![]
+            }
         }
-        // 注3：中点類と中点類の間は、前の四分＋後ろの四分。表3 の注1 で、どちらも段階 4 でベタまで。
-        Some(3) => {
-            let s = Some(Shrink { min: 0, stage: 4, discrete: false });
-            vec![
-                Space { amount: 2, basis: Basis::Before, shrink: s },
-                Space { amount: 2, basis: Basis::After, shrink: s },
-            ]
+        (Some(2 | 6), _) => vec![one(4, Basis::Before)],
+        // 注4：行末の中点類の後ろ。JLReq は四分（段階 3 で、前の四分と一緒にベタにしてよい。前の四分は
+        // `line_end_middle_dot` で扱う）。書籍は四分（詰めない）。JIS X 4051 はベタ。
+        (Some(4), Reduction::Jlreq) => vec![quarter(Basis::Before, Some(Shrink { min: 0, stage: 3, discrete: true }))],
+        (Some(4), Reduction::Books) => vec![quarter(Basis::Before, None)],
+        (Some(4), Reduction::Jis) => vec![],
+        // 注3：中点類と中点類の間は、前の四分＋後ろの四分。JLReq は段階 4、JIS は段階 2 でベタまで。書籍は詰めない。
+        (Some(3), m) => {
+            let s = match m {
+                Reduction::Jlreq => at(4),
+                Reduction::Jis => at(2),
+                Reduction::Books => None,
+            };
+            vec![quarter(Basis::Before, s), quarter(Basis::After, s)]
         }
-        // 注5：句点類・読点類の後ろに中点類。前の二分＋後ろの四分。表3 の注2・注3：中点の四分は段階 4 で
-        // ベタまで、読点の二分は段階 5 でベタまで、句点の二分は詰めない。
-        Some(5) => {
-            let first = (a == Side::Char(Class::COMMA)).then_some(Shrink { min: 0, stage: 5, discrete: false });
-            vec![
-                Space { amount: 4, basis: Basis::Before, shrink: first },
-                Space { amount: 2, basis: Basis::After, shrink: Some(Shrink { min: 0, stage: 4, discrete: false }) },
-            ]
+        // 注5：句点類・読点類の後ろに中点類。前の二分＋後ろの四分。
+        // JLReq：中点の四分は段階 4 でベタまで、読点の二分は段階 5 でベタまで、句点の二分は詰めない。
+        // JIS：読点は終わり括弧類に含めるので、読点の後ろは中点の四分だけ（段階 2）。句点は二分（詰めない）＋四分（段階 2）。
+        // 書籍：読点の二分は段階 3 で四分まで。中点の四分は詰めない。
+        (Some(5), m) => {
+            let comma = a == Side::Char(Class::COMMA);
+            match m {
+                Reduction::Jlreq => {
+                    vec![half(Basis::Before, if comma { at(5) } else { None }), quarter(Basis::After, at(4))]
+                }
+                Reduction::Jis if comma => vec![quarter(Basis::After, at(2))],
+                Reduction::Jis => vec![half(Basis::Before, None), quarter(Basis::After, at(2))],
+                Reduction::Books => {
+                    let first = comma.then_some(Shrink { min: 2, stage: 3, discrete: false });
+                    vec![half(Basis::Before, first), quarter(Basis::After, None)]
+                }
+            }
         }
         // 注12：単位記号中の文字の後ろの中点類は、後ろの四分。
-        Some(12) => {
-            vec![Space { amount: 2, basis: Basis::After, shrink: Some(Shrink { min: 0, stage: 4, discrete: false }) }]
-        }
+        (Some(12), _) => vec![quarter(Basis::After, parse_shrink("1/4-0", stage.max(4)))],
         // 注13：行頭・行末の欧文間隔は 0。
-        // 注14〜16：々・ー・小書きの仮名を行頭に置くこと（禁則の段階で読み替えてから引くので、ここに来るのは
-        // 段階 4 で行頭に置くとき。分割の可否の側で禁止する）。
+        // 注14〜16：々・ー・小書きの仮名を行頭に置くこと（禁則の段階で読み替えてから引く）。
         // 注17：行頭の始め括弧の前はベタ。
         // 注1・7・8・9・10・11：ルビの掛けやルビの親文字の間の扱い。空きはベタ（掛けはルビの側で扱う）。
-        Some(_) => vec![],
+        (Some(_), _) => vec![],
     };
     Some(spaces)
+}
+
+/// 行末に中点類を置くとき、その前の四分を、後ろの四分と一緒に段階 3 でベタにしてよい（JLReq の方法の
+/// 第 3 段階）。`spaces` は中点類の前の字間（行の途中のときの空き）。中点類の前の四分（後ろの字の基準）の
+/// 詰め方を段階 3 の「ベタか元のままか」に変えたものを返す。JLReq 以外の方法では変えない。
+pub(crate) fn line_end_middle_dot(spaces: &[Space], method: Reduction) -> Vec<Space> {
+    let mut out = spaces.to_vec();
+    if method == Reduction::Jlreq {
+        for s in out.iter_mut().filter(|s| s.basis == Basis::After && s.amount == 2) {
+            s.shrink = Some(Shrink { min: 0, stage: 3, discrete: true });
+        }
+    }
+    out
+}
+
+/// 等号類・演算記号（cl-17・cl-18）の空き（JLReq §3.7.4、行の途中の式）。全角の字として、前後の連数字・
+/// 欧文・添え字付きの親文字・漢字・仮名・ほかの等号類・演算記号とはベタ。それ以外（約物など）は漢字と同じに
+/// 表を引く（`None` を返す）。演算記号の前の四分（「これは−5」）は呼び出し側が足す。
+fn math_spacing(a: Side, b: Side) -> Option<Vec<Space>> {
+    let math = |s: Side| matches!(s, Side::Char(c) if c == Class::MATH_SYMBOL || c == Class::MATH_OPERATOR);
+    let plain = |s: Side| matches!(s, Side::Char(c) if matches!(c.0, 15 | 16 | 17 | 18 | 19 | 21 | 24 | 27));
+    ((math(a) && plain(b)) || (plain(a) && math(b))).then(Vec::new)
 }
 
 /// `a` と `b` の間（行の途中）を空ける処理（表6）。`None` は空けない。
 ///
 /// `same_group` は、二つの字が同じ親文字群（ルビ）・同じ種類の分離禁止文字の並び などのとき。
 pub(crate) fn stretch(a: Class, b: Class, same_group: bool) -> Option<Stretch> {
+    // 等号類・演算記号と、連数字・欧文の間：分離禁止ではないので、段階 3 で四分まで（漢字と同じ扱い）。
+    let math = |c: Class| c == Class::MATH_SYMBOL || c == Class::MATH_OPERATOR;
+    if (math(a) || math(b)) && [a, b].iter().all(|c| matches!(c.0, 17 | 18 | 21 | 24 | 27)) {
+        return Some(Stretch { max: Some(2), stage: 3 });
+    }
     let t = &*TABLES;
     let (i, j) = (a.table_index(), b.table_index());
     let cell = t.expand[i][j].as_str();
@@ -251,11 +314,45 @@ pub(crate) fn stretch(a: Class, b: Class, same_group: bool) -> Option<Stretch> {
     }
 }
 
-/// `a` と `b` の間で改行してよいか（表2）。禁則の段階による読み替えは、クラスを決めるときに済ませておく。
-pub(crate) fn can_break(a: Class, b: Class) -> bool {
+/// 字間の片側の字。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Char {
+    pub c: char,
+    pub class: Class,
+}
+
+/// `a` と `b` の間で改行してよいか（表2 と、禁則の段階による許容。附属書 C.2・C.3）。
+///
+/// 禁則の段階 3 以下の、々・ー・小書きの仮名の読み替え（[`relax`]）は、クラスを決めるときに済ませておく。
+pub(crate) fn can_break(a: Char, b: Char, level: KinsokuLevel) -> bool {
+    // どの段階でも、始め括弧の後ろ、終わり括弧・句点・読点の前では分割しない。
+    if matches!(a.class.0, 1 | 28) || matches!(b.class.0, 2 | 6 | 7 | 29) {
+        return false;
+    }
+    // 同じ種類の分離禁止文字の並び（——、……、‥‥、〳〵、〴〵）。
+    if a.class == Class::INSEPARABLE && b.class == Class::INSEPARABLE {
+        let same = a.c == b.c && a.c != '〳' && a.c != '〴' || matches!((a.c, b.c), ('〳' | '〴', '〵'));
+        return !same || level == KinsokuLevel::Level1 || level == KinsokuLevel::Level2 && matches!(a.c, '…' | '‥');
+    }
+    table_break(a.class, b.class) || allowed_by_level(a, level) || allowed_by_level(b, level)
+}
+
+/// 禁則の段階 1・2 で、表2 で禁止でも前後での分割を許す字（附属書 C.3）。
+pub(crate) fn allowed_by_level(x: Char, level: KinsokuLevel) -> bool {
+    match level {
+        KinsokuLevel::Level1 => matches!(x.class.0, 3 | 4 | 5 | 9 | 10 | 11 | 12 | 13),
+        KinsokuLevel::Level2 => {
+            x.class == Class::HYPHEN || matches!(x.c, '・' | '々' | '%' | '％') || matches!(x.class.0, 10 | 11)
+        }
+        KinsokuLevel::Level3 | KinsokuLevel::Level4 => false,
+    }
+}
+
+/// 表2 だけによる分割の可否。
+fn table_break(a: Class, b: Class) -> bool {
     let cell = TABLES.linebreak[a.table_index()][b.table_index()].as_str();
-    // 注5（同じ種類の分離禁止文字）・注6〜8（同じ親文字群）・注13（同じ縦中横）は、群の判定とともに
-    // 呼び出し側が扱う。ここでは別の群として分割可にする。
+    // 注6〜8（同じ親文字群）・注13（同じ縦中横）は、群の判定とともに呼び出し側が扱う。ここでは別の群として
+    // 分割可にする。注5（分離禁止文字）は `can_break` で扱う。
     // 注9（連数字と後置省略記号）・注11（欧文と後置省略記号）・注12（欧文と欧文）は分割不可。
     // 注4（区切り約物と和字間隔）・注10（連数字と欧文）は分割可。
     match cell {
@@ -305,6 +402,10 @@ struct Tables {
     linebreak: Grid<String>,
     reduce: Grid<String>,
     reduce_stage: Grid<u8>,
+    reduce_jis: Grid<String>,
+    reduce_jis_stage: Grid<u8>,
+    reduce_books: Grid<String>,
+    reduce_books_stage: Grid<u8>,
     expand: Grid<String>,
     expand_stage: Grid<u8>,
 }
@@ -328,8 +429,22 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let (spacing, _) = grid(include_str!("../data/jlreq/spacing.tsv"));
     let (linebreak, _) = grid(include_str!("../data/jlreq/linebreak.tsv"));
     let (reduce, reduce_stage) = grid(include_str!("../data/jlreq/reduce-jlreq.tsv"));
+    let (reduce_jis, reduce_jis_stage) = grid(include_str!("../data/jlreq/reduce-jis.tsv"));
+    let (reduce_books, reduce_books_stage) = grid(include_str!("../data/jlreq/reduce-books.tsv"));
     let (expand, expand_stage) = grid(include_str!("../data/jlreq/expand.tsv"));
-    Tables { class_of, spacing, linebreak, reduce, reduce_stage, expand, expand_stage }
+    Tables {
+        class_of,
+        spacing,
+        linebreak,
+        reduce,
+        reduce_stage,
+        reduce_jis,
+        reduce_jis_stage,
+        reduce_books,
+        reduce_books_stage,
+        expand,
+        expand_stage,
+    }
 });
 
 fn data_lines(src: &str) -> impl Iterator<Item = &str> {
@@ -399,7 +514,7 @@ mod tests {
         let c = Side::Char;
         // 読点の後ろの平仮名：前の字の二分、段階 5 でベタまで。
         assert_eq!(
-            spacing(c(Class::COMMA), c(Class::HIRAGANA)),
+            spacing(c(Class::COMMA), c(Class::HIRAGANA), Reduction::Jlreq),
             Some(vec![Space {
                 amount: 4,
                 basis: Basis::Before,
@@ -407,10 +522,10 @@ mod tests {
             }])
         );
         // 平仮名の後ろの始め括弧：後ろの字の二分。
-        assert_eq!(spacing(c(Class::HIRAGANA), c(Class::OPENING)).unwrap()[0].amount, 4);
+        assert_eq!(spacing(c(Class::HIRAGANA), c(Class::OPENING), Reduction::Jlreq).unwrap()[0].amount, 4);
         // 行末の句点：二分、段階 2 で 0 か二分か。
         assert_eq!(
-            spacing(c(Class::FULL_STOP), Side::End),
+            spacing(c(Class::FULL_STOP), Side::End, Reduction::Jlreq),
             Some(vec![Space {
                 amount: 4,
                 basis: Basis::Before,
@@ -418,12 +533,12 @@ mod tests {
             }])
         );
         // 行頭の始め括弧の前はベタ。
-        assert_eq!(spacing(Side::Head, c(Class::OPENING)), Some(vec![]));
+        assert_eq!(spacing(Side::Head, c(Class::OPENING), Reduction::Jlreq), Some(vec![]));
         // 行頭の読点は禁則。
-        assert_eq!(spacing(Side::Head, c(Class::COMMA)), None);
+        assert_eq!(spacing(Side::Head, c(Class::COMMA), Reduction::Jlreq), None);
         // 平仮名と欧文：後ろの四分、段階 6 で八分まで。
         assert_eq!(
-            spacing(c(Class::HIRAGANA), c(Class::WESTERN)),
+            spacing(c(Class::HIRAGANA), c(Class::WESTERN), Reduction::Jlreq),
             Some(vec![Space {
                 amount: 2,
                 basis: Basis::Before,
@@ -431,15 +546,59 @@ mod tests {
             }])
         );
         // 漢字と漢字はベタ。
-        assert_eq!(spacing(c(Class::IDEOGRAPHIC), c(Class::IDEOGRAPHIC)), Some(vec![]));
+        assert_eq!(spacing(c(Class::IDEOGRAPHIC), c(Class::IDEOGRAPHIC), Reduction::Jlreq), Some(vec![]));
+    }
+
+    /// 方法ごとの、行末の空き（附属書 D の表3〜5 と注記）。
+    #[test]
+    fn reduction_methods() {
+        let c = Side::Char;
+        let end = |cl, m| spacing(c(cl), Side::End, m).unwrap();
+        // 行末の読点：JLReq・書籍は二分（段階 2 でベタか二分か）、JIS はベタ。
+        assert_eq!(end(Class::COMMA, Reduction::Jlreq)[0].shrink, Some(Shrink { min: 0, stage: 2, discrete: true }));
+        assert_eq!(end(Class::COMMA, Reduction::Books)[0].shrink, Some(Shrink { min: 0, stage: 2, discrete: true }));
+        assert_eq!(end(Class::COMMA, Reduction::Jis), vec![]);
+        // 行末の句点：JIS は二分で詰めない。
+        assert_eq!(
+            end(Class::FULL_STOP, Reduction::Jis),
+            vec![Space { amount: 4, basis: Basis::Before, shrink: None }]
+        );
+        // 行中の読点の後ろ：JLReq は段階 5 でベタまで、JIS は段階 3、書籍は段階 3 で四分まで。
+        let mid = |m| spacing(c(Class::COMMA), c(Class::HIRAGANA), m).unwrap()[0].shrink;
+        assert_eq!(mid(Reduction::Jlreq), Some(Shrink { min: 0, stage: 5, discrete: false }));
+        assert_eq!(mid(Reduction::Jis), Some(Shrink { min: 0, stage: 3, discrete: false }));
+        assert_eq!(mid(Reduction::Books), Some(Shrink { min: 2, stage: 3, discrete: false }));
+    }
+
+    /// 等号類・演算記号（JLReq §3.7.4）。
+    #[test]
+    fn math_symbols() {
+        let c = Side::Char;
+        assert_eq!(spacing(c(Class::WESTERN), c(Class::MATH_SYMBOL), Reduction::Jlreq), Some(vec![]));
+        assert_eq!(spacing(c(Class::MATH_OPERATOR), c(Class::GROUPED_NUMERAL), Reduction::Jlreq), Some(vec![]));
+        assert_eq!(spacing(c(Class::HIRAGANA), c(Class::MATH_SYMBOL), Reduction::Jlreq), Some(vec![]));
+        // 約物との間は漢字と同じ（始め括弧の前の二分）。
+        assert_eq!(spacing(c(Class::MATH_SYMBOL), c(Class::OPENING), Reduction::Jlreq).unwrap()[0].amount, 4);
     }
 
     #[test]
     fn break_and_stretch_samples() {
-        assert!(can_break(Class::HIRAGANA, Class::IDEOGRAPHIC));
-        assert!(!can_break(Class::HIRAGANA, Class::COMMA)); // 読点の前
-        assert!(!can_break(Class::OPENING, Class::HIRAGANA)); // 始め括弧の後ろ
-        assert!(!can_break(Class::WESTERN, Class::WESTERN)); // 欧文の語の中
+        let ch = |c: char| Char { c, class: classify(c) };
+        let l3 = KinsokuLevel::Level3;
+        assert!(can_break(ch('あ'), ch('漢'), l3));
+        assert!(!can_break(ch('あ'), ch('、'), l3)); // 読点の前
+        assert!(!can_break(ch('「'), ch('あ'), l3)); // 始め括弧の後ろ
+        assert!(!can_break(ch('a'), ch('b'), l3)); // 欧文の語の中
+        // 同じ種類の分離禁止文字の間は分割しない。段階 2 では三点リーダの間だけ許す。段階 1 は全部許す。
+        assert!(!can_break(ch('…'), ch('…'), l3));
+        assert!(can_break(ch('—'), ch('…'), l3));
+        assert!(can_break(ch('…'), ch('…'), KinsokuLevel::Level2));
+        assert!(!can_break(ch('—'), ch('—'), KinsokuLevel::Level2));
+        assert!(can_break(ch('—'), ch('—'), KinsokuLevel::Level1));
+        // 段階 1 は区切り約物・中点類の前でも分割してよい。読点の前はどの段階でも分割しない。
+        assert!(!can_break(ch('あ'), ch('？'), l3));
+        assert!(can_break(ch('あ'), ch('？'), KinsokuLevel::Level1));
+        assert!(!can_break(ch('あ'), ch('、'), KinsokuLevel::Level1));
         assert_eq!(stretch(Class::HIRAGANA, Class::IDEOGRAPHIC, false), Some(Stretch { max: Some(2), stage: 3 }));
         assert_eq!(stretch(Class::CLOSING, Class::OPENING, false), Some(Stretch { max: None, stage: 4 }));
         assert_eq!(stretch(Class::HIRAGANA, Class::WESTERN, false), Some(Stretch { max: Some(4), stage: 2 }));

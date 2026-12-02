@@ -4,7 +4,7 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Direction, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Rules, Scaled, SourceSpan, Sp,
+    Direction, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Reduction, Rules, Scaled, SourceSpan, Sp,
 };
 
 use crate::ParseError;
@@ -86,6 +86,7 @@ struct Raw {
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
+    reduction: Option<Reduction>,
 }
 
 impl Raw {
@@ -145,6 +146,15 @@ impl Raw {
                 put(&mut self.kinsoku, level, dup)
             }
             "indent" => put(&mut self.indent, parse_length(value).map_err(&err)?, dup),
+            "reduction" => {
+                let m = match value {
+                    "jlreq" => Reduction::Jlreq,
+                    "jis" => Reduction::Jis,
+                    "books" => Reduction::Books,
+                    _ => return Err(err(format!("`reduction` は `jlreq`・`jis`・`books` のどれか：`{value}`"))),
+                };
+                put(&mut self.reduction, m, dup)
+            }
             "hanging" => put(&mut self.hanging, choice(&[("true", true), ("false", false)])?, dup),
             "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
             "font" => put(&mut self.latin_font, value.to_owned(), dup),
@@ -201,6 +211,7 @@ impl Raw {
                 kinsoku: self.kinsoku.unwrap_or_default(),
                 indent: self.indent.unwrap_or(Rules::default().indent),
                 hanging: self.hanging.unwrap_or(false),
+                reduction: self.reduction.unwrap_or_default(),
             },
             ja_font,
             latin_font,

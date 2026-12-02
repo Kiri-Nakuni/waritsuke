@@ -88,7 +88,8 @@ fn kinsoku_and_justification() {
                     let head = jlreq::relax(cs[start], jlreq::classify(cs[start]), KinsokuLevel::Level3);
                     let tail = jlreq::relax(cs[last], jlreq::classify(cs[last]), KinsokuLevel::Level3);
                     assert!(
-                        jlreq::spacing(jlreq::Side::Head, jlreq::Side::Char(head)).is_some() || start == 0,
+                        jlreq::spacing(jlreq::Side::Head, jlreq::Side::Char(head), jlreq::Reduction::Jlreq).is_some()
+                            || start == 0,
                         "{method:?} {chars} 行 {k} の行頭：{}",
                         cs[start]
                     );
@@ -352,4 +353,47 @@ fn warichu_two_rows() {
     rows.sort();
     rows.dedup();
     assert!(rows.len() >= 2, "割注の字が二つの高さに分かれる：{rows:?}");
+}
+
+/// 行末の中点類：前後の四分を一緒にベタにしてよい（JLReq の方法の第 3 段階）。
+#[test]
+fn line_end_middle_dot() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 4);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    // 「あいう・」は自然な幅で 3 em ＋ 四分 ＋ 半角 ＋ 四分 ＝ 4 em。両方の四分を詰めれば 3.5 em に収まる。
+    let para = build(&s, &para_of(vec![text("あいう・えお")]));
+    let measure = Sp(em.0 * 7 / 2);
+    let set = line::set_line(&para, 0, 3, measure);
+    assert_eq!(set.overflow, Sp::ZERO);
+    assert_eq!(set.positions[3], Sp(em.0 * 3), "中点の前の四分がベタになる");
+}
+
+/// 演算記号の前の四分（「これは−5」）と、等号類と欧文・数字の間のベタ（JLReq §3.7.4）。
+#[test]
+fn math_operator_spacing() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let para = build(&s, &para_of(vec![text("は−5＝a")]));
+    let mid = |k: usize| para.glue(para.seams[k].mid).natural;
+    assert_eq!(mid(0), Sp(em.0 / 4)); // 「は」と「−」の間は四分
+    assert_eq!(mid(1), Sp::ZERO); // 「−」と「5」はベタ
+    assert_eq!(mid(2), Sp::ZERO); // 「5」と「＝」
+}
+
+/// `ex` は欧文のフォントの x の高さ。
+#[test]
+fn ex_is_x_height() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let latin = Face::load(&s.fonts.latin).unwrap();
+    let ex = para::resolve_length(
+        Length::Ex(Scaled::ONE),
+        s.ja_font_size(),
+        s.font_size,
+        latin.to_sp(latin.x_height(), s.font_size),
+    );
+    assert!(ex > Sp(s.font_size.0 * 4 / 10) && ex < Sp(s.font_size.0 * 5 / 10), "{ex:?}");
 }

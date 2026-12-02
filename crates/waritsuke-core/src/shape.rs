@@ -13,6 +13,8 @@ pub(crate) struct Face {
     /// 字の高さの方向の上端・下端（フォントの単位。下端は負）。OS/2 の typo、なければ hhea。
     ascender: i64,
     descender: i64,
+    /// x の高さ（フォントの単位）。OS/2 になければ em の半分。
+    x_height: i64,
 }
 
 /// 整形の方向。
@@ -45,7 +47,8 @@ impl Face {
         let line = m.typo_line.or(m.hhea_line)?;
         // 48.16 の固定小数点を、フォントの単位の整数に丸める。
         let (ascender, descender) = (line.ascender.round().to_bits() >> 16, line.descender.round().to_bits() >> 16);
-        Some(Face { font, upem, ascender, descender })
+        let x_height = m.x_height.map_or(upem / 2, |x| x.round().to_bits() >> 16);
+        Some(Face { font, upem, ascender, descender, x_height })
     }
 
     /// フォントの単位の値を、字の大きさ `size` のときの sp にする。0 の方向へ切り捨てる。
@@ -59,6 +62,10 @@ impl Face {
 
     pub fn descender(&self) -> i64 {
         self.descender
+    }
+
+    pub fn x_height(&self) -> i64 {
+        self.x_height
     }
 
     /// 文字列を整形する。`solid` なら字の間のカーニング（`kern`・`vkrn`）を切る（和文のベタ組）。

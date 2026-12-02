@@ -60,6 +60,8 @@ pub(crate) struct Gap {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Seam {
     pub mid: Gap,
+    /// 後ろの箱で行が終わるときの `mid`（行末の中点類の前の四分を詰められるようにしたもの）。それ以外は `mid` と同じ。
+    pub before_end: Gap,
     pub end: Gap,
     pub head: Gap,
     pub breakable: bool,
@@ -135,20 +137,20 @@ pub(crate) struct Ctx<'a> {
     pub rules: Rules,
 }
 
-/// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は v0.1.0 では欧文の
-/// 字の大きさの半分。
-pub(crate) fn resolve_length(l: Length, ja_size: Sp, latin_size: Sp) -> Sp {
+/// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は欧文のフォントの
+/// x の高さ（`latin_ex`）。
+pub(crate) fn resolve_length(l: Length, ja_size: Sp, latin_size: Sp, latin_ex: Sp) -> Sp {
     match l {
         Length::Abs(s) => s,
         Length::Zw(k) | Length::Zh(k) => ja_size.scale(k),
         Length::Em(k) => latin_size.scale(k),
-        Length::Ex(k) => Sp(latin_size.0 / 2).scale(k),
+        Length::Ex(k) => latin_ex.scale(k),
     }
 }
 
 impl Ctx<'_> {
     pub fn resolve(&self, l: Length) -> Sp {
-        resolve_length(l, self.ja_size, self.latin_size)
+        resolve_length(l, self.ja_size, self.latin_size, self.latin.to_sp(self.latin.x_height(), self.latin_size))
     }
 
     fn ruby_size(&self) -> Sp {
@@ -186,6 +188,9 @@ struct Atom {
     group_breakable: bool,
     /// ルビが親文字からはみ出した量（前・後ろ）。隣の字に掛けてよい分だけ字間を詰める。
     overhang: (Sp, Sp),
+    /// 最初・最後の字（禁則の段階による許容、分離禁止文字の並びの判定のため）。字のない箱は `'\0'`。
+    first: char,
+    last: char,
 }
 
 /// 字形の置き方（`Builder::place`）。
@@ -354,6 +359,7 @@ impl Builder<'_, '_> {
             false,
             (Sp::ZERO, Sp::ZERO),
         );
+        self.mark_chars(word);
     }
 
     fn ja_run(&mut self, text: &str, idx: u32) {
@@ -416,6 +422,7 @@ impl Builder<'_, '_> {
                 false,
                 (Sp::ZERO, Sp::ZERO),
             );
+            self.mark_chars(&text[cluster as usize..cluster as usize + c.len_utf8()]);
             k = end;
         }
     }
@@ -440,7 +447,17 @@ impl Builder<'_, '_> {
             group,
             group_breakable,
             overhang,
+            first: '\0',
+            last: '\0',
         }));
+    }
+
+    /// 直前に置いた箱の、最初と最後の字を記録する。
+    fn mark_chars(&mut self, text: &str) {
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+            a.first = text.chars().next().unwrap_or('\0');
+            a.last = text.chars().last().unwrap_or('\0');
+        }
     }
 
     fn ruby(&mut self, ruby: &Ruby, idx: u32) {
@@ -586,6 +603,7 @@ impl Builder<'_, '_> {
             let unit = Unit { width: advance.half(), glyphs, inline: idx, hang: Sp::ZERO, warichu: Some(group) };
             // 割注の中の字の間は、表2 の禁則に従って改行できる（同じ群でも改行してよい）。
             self.push_atom(unit, class, class, size, Some(group), true, (Sp::ZERO, Sp::ZERO));
+            self.mark_chars(&text[cluster as usize..cluster as usize + c.len_utf8()]);
             k = end;
         }
     }
@@ -636,6 +654,7 @@ impl Builder<'_, '_> {
         let ext = base_start;
         let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None };
         self.push_atom(unit, class, class, cx.ja_size, Some(group), true, (ext, width - bw - ext));
+        self.mark_chars(&p.base);
     }
 
     /// グループルビ（と、まとめて組む熟語ルビ）。短い方の字の間を 1:2:1 で空ける（R-5.4、R-5.6）。
@@ -684,6 +703,7 @@ impl Builder<'_, '_> {
             false,
             (Sp::ZERO, Sp::ZERO),
         );
+        self.mark_chars(base_text);
     }
 
     fn finish(mut self) -> Para {
@@ -753,20 +773,43 @@ impl Builder<'_, '_> {
         glues: &mut Interner,
     ) -> Seam {
         let cx = self.cx;
+        let method = cx.rules.reduction;
+        let level = cx.rules.kinsoku;
         let same_group = a.group.is_some() && a.group == b.group;
         let (ra, lb) = (a.right, b.left);
-        let mut mid = spacing_glue(Side::Char(ra), Side::Char(lb), cx, a.right_size, b.left_size);
-        if !same_group && let Some(s) = jlreq::stretch(ra, lb, false) {
-            let em = a.right_size;
-            if let Some(max) = s.max {
-                let room = (em.eighths(max) - mid.natural).max(Sp::ZERO);
-                mid.stretch[(s.stage - 1) as usize] += room;
+        let mut spaces_mid = jlreq::spacing(Side::Char(ra), Side::Char(lb), method).unwrap_or_default();
+        // 「これは−5」：漢字・仮名の後ろの演算記号に連数字・欧文が続くときは、演算記号の前を四分にする
+        // （JLReq §3.7.4 の注）。和欧間と同じく、段階 6 で八分まで詰める。
+        if lb == Class::MATH_OPERATOR
+            && matches!(ra, Class::HIRAGANA | Class::KATAKANA | Class::IDEOGRAPHIC)
+            && next.is_some_and(|n| matches!(n.left, Class::GROUPED_NUMERAL | Class::WESTERN))
+        {
+            spaces_mid.push(jlreq::Space {
+                amount: 2,
+                basis: Basis::After,
+                shrink: Some(jlreq::Shrink { min: 1, stage: 6, discrete: false }),
+            });
+        }
+        // 行の途中の字間：空き、空ける処理、欧文間隔。
+        let finish_mid = |parts: &[jlreq::Space]| {
+            let mut g = spaces_to_glue(parts, a.right_size, b.left_size);
+            if !same_group && let Some(st) = jlreq::stretch(ra, lb, false) {
+                let em = a.right_size;
+                if let Some(max) = st.max {
+                    let room = (em.eighths(max) - g.natural).max(Sp::ZERO);
+                    g.stretch[(st.stage - 1) as usize] += room;
+                }
+                g.stretch_weight += em;
             }
-            mid.stretch_weight += em;
-        }
-        for _ in 0..spaces {
-            mid.add(space);
-        }
+            for _ in 0..spaces {
+                g.add(space);
+            }
+            g
+        };
+        let mid = finish_mid(&spaces_mid);
+        // 後ろの箱が行末の中点類になるときの字間（JLReq の方法の第 3 段階：中点の前後の四分を一緒にベタに）。
+        let before_end =
+            if lb == Class::MIDDLE_DOT { finish_mid(&jlreq::line_end_middle_dot(&spaces_mid, method)) } else { mid };
         // ルビの掛け：はみ出した分を、掛けてよい量まで字間から引く。
         let ruby_size = cx.ruby_size();
         let sandwiched_b = next.is_some_and(|n| n.overhang.0 > Sp::ZERO) && b.overhang.0 == Sp::ZERO;
@@ -774,22 +817,26 @@ impl Builder<'_, '_> {
         let onto_b = a.overhang.1.min(hang_allowance(lb, ruby_size, sandwiched_b, false));
         let onto_a = b.overhang.0.min(hang_allowance(ra, ruby_size, sandwiched_a, true));
         let overhang = if spaces == 0 && kern == Sp::ZERO { onto_a + onto_b } else { Sp::ZERO };
+        let ca = jlreq::Char { c: a.last, class: ra };
+        let cb = jlreq::Char { c: b.first, class: lb };
+        let space_char = jlreq::Char { c: ' ', class: Class::WESTERN_SPACE };
+        let end_spaces = jlreq::spacing(Side::Char(ra), Side::End, method);
+        let head_spaces = jlreq::spacing(Side::Head, Side::Char(lb), method);
         let breakable = kern == Sp::ZERO
             && if spaces > 0 {
-                jlreq::can_break(Class::WESTERN_SPACE, lb)
-            } else if same_group && a.unit.warichu.is_some() {
-                jlreq::can_break(ra, lb)
-            } else if same_group {
+                jlreq::can_break(space_char, cb, level)
+            } else if same_group && a.unit.warichu.is_none() {
                 a.group_breakable
             } else {
-                jlreq::can_break(ra, lb)
+                jlreq::can_break(ca, cb, level)
             }
-            && jlreq::spacing(Side::Char(ra), Side::End).is_some()
-            && jlreq::spacing(Side::Head, Side::Char(lb)).is_some();
-        let end = spacing_glue(Side::Char(ra), Side::End, cx, a.right_size, a.right_size);
-        let head = spacing_glue(Side::Head, Side::Char(lb), cx, b.left_size, b.left_size);
+            && (end_spaces.is_some() || jlreq::allowed_by_level(ca, level))
+            && (head_spaces.is_some() || jlreq::allowed_by_level(cb, level));
+        let end = spaces_to_glue(&end_spaces.unwrap_or_default(), a.right_size, a.right_size);
+        let head = spaces_to_glue(&head_spaces.unwrap_or_default(), b.left_size, b.left_size);
         Seam {
             mid: Gap { glue: glues.id(mid), kern: kern - overhang },
+            before_end: Gap { glue: glues.id(before_end), kern: kern - overhang },
             end: glues.gap(end),
             head: glues.gap(head),
             breakable,
@@ -824,9 +871,14 @@ fn hang_allowance(neighbor: Class, ruby_size: Sp, sandwiched: bool, before_ruby:
 }
 
 /// 表1・表3 から、二つの位置の間の空き（と詰める量）を作る。
-fn spacing_glue(a: Side, b: Side, _cx: &Ctx<'_>, a_size: Sp, b_size: Sp) -> GlueSpec {
+fn spacing_glue(a: Side, b: Side, cx: &Ctx<'_>, a_size: Sp, b_size: Sp) -> GlueSpec {
+    spaces_to_glue(&jlreq::spacing(a, b, cx.rules.reduction).unwrap_or_default(), a_size, b_size)
+}
+
+/// 空きの成分の列をグルーにする。
+fn spaces_to_glue(spaces: &[jlreq::Space], a_size: Sp, b_size: Sp) -> GlueSpec {
     let mut g = GlueSpec::default();
-    for s in jlreq::spacing(a, b).unwrap_or_default() {
+    for s in spaces {
         let size = match s.basis {
             Basis::Before => a_size,
             Basis::After => b_size,

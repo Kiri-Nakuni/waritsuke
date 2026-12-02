@@ -105,6 +105,14 @@ impl Prefix {
             out.add_glue(p.glue(seam.mid), seam.mid.kern);
             s = s.sub(&out);
         }
+        // 最後の箱の前の字間は、行末の形（`before_end`）にする。
+        if last > start {
+            let seam = &p.seams[last - 1];
+            let mut out = Sum::default();
+            out.add_glue(p.glue(seam.mid), seam.mid.kern);
+            s = s.sub(&out);
+            s.add_glue(p.glue(seam.before_end), seam.before_end.kern);
+        }
         let (head, end) = edges(p, start, last);
         s.add_glue(p.glue(head), head.kern);
         s.add_glue(p.glue(end), end.kern);
@@ -301,7 +309,9 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
     let hang = hangs(p, &Prefix::new(p), start, last, measure);
     let mut gaps: Vec<Gap> = Vec::with_capacity(last - start + 2);
     gaps.push(head);
-    gaps.extend(p.seams[start..last].iter().map(|s| s.mid));
+    gaps.extend(
+        p.seams[start..last].iter().enumerate().map(|(k, s)| if start + k + 1 == last { s.before_end } else { s.mid }),
+    );
     gaps.push(if hang { Gap { glue: p.zero_glue(), kern: Sp::ZERO } } else { end });
     let mut widths: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).natural + g.kern).collect();
     let hanged = if hang { p.units[last].hang } else { Sp::ZERO };

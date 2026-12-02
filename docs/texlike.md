@@ -23,6 +23,7 @@
 | `indent` | 長さ | `1zw` | 段落の字下げ |
 | `kinsoku` | `1`〜`4` | `3` | 禁則の段階（JLReq 附属書 C.3） |
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
+| `reduction` | `jlreq`・`jis`・`books` | `jlreq` | 詰める処理の方法（附属書 D の表3・表4・表5） |
 | `jafont` / `font` | パス | （必須） | 和文 / 欧文のフォント（原稿からの相対パスも可） |
 
 長さの単位は TeX82 の `pt pc in bp cm mm dd cc sp`、pTeX の `Q H`、相対単位の `zw zh em ex`。換算と丸めは
