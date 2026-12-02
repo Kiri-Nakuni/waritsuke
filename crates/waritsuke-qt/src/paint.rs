@@ -5,6 +5,8 @@
 
 use waritsuke_core::{DisplayItem, Layout, Page, Rotation, Sp};
 
+// cxx が生成する関数には、上の `# Safety` の説明が付かない。
+#[allow(clippy::missing_safety_doc)]
 #[cxx::bridge(namespace = "waritsuke")]
 pub mod ffi {
     /// 同じフォント・大きさ・向きの字形の並び。字形は `glyphs[start..start + len]`。大きさは px。
