@@ -5,6 +5,31 @@
 
 ## 未公開
 
+### 追加
+
+- 強制改行（`InlineKind::LineBreak`）。前の行は空けずに組む。
+- `waritsuke-texlike`：`\par`（段落を終える）、`\newline`（強制改行）、`\noindent`（先頭行を字下げしない）。
+- JLReq が挙げる別の方法を選ぶ設定（LIMITATIONS.md §4 の解消。記法はフロントマターのキー）：
+  - ルビの掛け：`RubyRules::overhang`（`RubyOverhang`、`rubyoverhang`）、前の始め括弧類への掛け
+    `RubyRules::opening_bracket`（`BracketOverhang`、`rubyopeningbracket`）。
+  - 方式 (b) の熟語ルビで、熟語の中の他の親文字に 1.5 字まで掛ける：`RubyRules::jukugo_reach`（`RubyReach`、
+    `jukugoreach`）。
+  - グループルビの、両端を揃えて字間だけを空ける方法：`RubyRules::group`（`GroupRubySpacing`、`groupruby`）。
+    短いルビの前後の空きの上限（1.5 倍）：`RubyRules::group_end_limit`（`grouprubyends`）。
+  - 行頭・行末に親文字の端を揃える方法：`RubyRules::line_edge`（`RubyLineEdge`、`rubylineedge`）。
+  - 割注を括弧で囲まずに決まった空きで分ける方法：`Rules::warichu_gap`（`warichugap`）。
+
+### 変更（互換を壊す）
+
+- `RubyRules` に `overhang`・`opening_bracket`・`jukugo_reach`・`group`・`group_end_limit`・`line_edge` を、
+  `Rules` に `warichu_gap` を足した（構造体の式で作っていれば `..Default::default()` が要る）。
+
+### 変更（組版の結果が変わる）
+
+- 熟語ルビを熟語の中で改行したとき（方式 (b)、または肩付きの長いルビ）、分けた側の行頭・行末で、ルビを親文字の
+  外へ出してよくした（JLReq の原則の、ルビの端を行頭・行末に揃える方法。以前は分けた側でルビを親文字の中に
+  収め、収まらなければ親文字の字間を空けていた）。
+
 ## 0.4.0（2026-12-03）
 
 版の番号を付けた最初の版（それまでの作業の版は `0.1.0-dev`）。v0.1.0〜v0.4.0 の範囲をまとめて含む。

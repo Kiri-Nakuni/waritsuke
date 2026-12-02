@@ -13,7 +13,7 @@ use crate::doc::{Align, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPos
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Scaled, Sp};
 use crate::ruby::{self, PairAdv};
-use crate::settings::{Direction, Rules, TcyFit};
+use crate::settings::{BracketOverhang, Direction, RubyLineEdge, RubyOverhang, Rules, TcyFit};
 use crate::shape::{Face, Flow, ShapedGlyph};
 
 /// 詰める処理の段階の数（第 1 段階は欧文間隔、第 2〜6 段階は表3）。
@@ -68,6 +68,8 @@ pub(crate) struct Seam {
     pub breakable: bool,
     /// ハイフネーションの位置（ここで改行したら、前の行の末尾にハイフンを置く。`end` はハイフンの幅を含む）。
     pub hyphen: bool,
+    /// 強制改行（必ずここで改行する。`breakable` も真）。
+    pub forced: bool,
 }
 
 /// 字形の選択。
@@ -117,14 +119,21 @@ pub(crate) struct Split {
     pub glyph_start: u32,
     /// 字形ごとの、熟語の全体を一行に組んだときの、その字形の箱の始まりからの位置。
     pub full: Vec<Sp>,
-    /// 熟語の一部（親文字 `a..b`）を一行に組むときの配置。全体（`0..n`）は含まない。
+    /// 熟語の一部（親文字 `a..b`）を一行に組むときの配置。全体（`0..n`）は、行頭・行末に親文字の端を揃える
+    /// とき（[`RubyLineEdge::Base`]）の、行頭・行末の形だけを含む。
     pub parts: Vec<SplitPart>,
+    /// 部分を、行頭・行末にあるか（`SplitPart::head`・`tail`）でも分けるか（[`RubyLineEdge::Base`]）。
+    /// 分けないときは、熟語の中で分けた側だけが行頭・行末。
+    pub edges: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct SplitPart {
     pub a: usize,
     pub b: usize,
+    /// 部分の先頭が行頭か、末尾が行末か。
+    pub head: bool,
+    pub tail: bool,
     /// 部分の始まりの、親文字 `a` の箱の位置からのずれ。
     pub start: Sp,
     /// 字形ごとの、部分の始まりからの位置。
@@ -364,6 +373,8 @@ enum Piece {
     Atom(Atom),
     Kern(Sp),
     Space,
+    /// 強制改行。
+    Break,
 }
 
 /// 段落の中間表現を作る。
@@ -375,6 +386,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         problems: Vec::new(),
         next_group: 0,
         rubies: Vec::new(),
+        group_edges: Vec::new(),
         jidori: Vec::new(),
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
@@ -384,6 +396,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.pieces.push(Piece::Space),
+            InlineKind::LineBreak => b.pieces.push(Piece::Break),
             InlineKind::TateChuYoko(parts) => b.tcy(parts, idx),
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
@@ -401,6 +414,8 @@ struct Builder<'a, 'b> {
     problems: Vec<(u32, String)>,
     next_group: u32,
     rubies: Vec<PendingRuby>,
+    /// グループルビの、行頭・行末の形（[`RubyLineEdge::Base`] のとき）。
+    group_edges: Vec<PlacedSplit>,
     /// 字取りの長さ（番号順）。
     jidori: Vec<Sp>,
 }
@@ -414,7 +429,10 @@ struct PlacedSplit {
     /// 熟語の中の字間 k（親文字 k と k+1 の間）で改行したときの、行末・行頭の空きに足す量。
     end_kern: Vec<Sp>,
     head_kern: Vec<Sp>,
+    /// 並びの全体が行頭・行末に来たときの、その前・後ろの行頭・行末の空きに足す量（[`RubyLineEdge::Base`]）。
+    ext: (Sp, Sp),
     parts: Vec<SplitPart>,
+    edges: bool,
 }
 
 /// 行の方向の配置がまだ決まっていないルビの並び（モノルビの一字、または熟語ルビ）。
@@ -1083,7 +1101,8 @@ impl Builder<'_, '_> {
         self.rubies.push(pending);
     }
 
-    /// グループルビ。短い方の字の間を 1:2:1 で空ける（JLReq §3.3.6）。隣の字には掛けない。
+    /// グループルビ。短い方の字の間を 1:2:1 で空けるか、両端を揃えて字間だけを空ける（JLReq §3.3.6）。隣の字
+    /// には掛けない。行頭・行末に親文字の端を揃えるときは、行頭・行末の形も作る（幅は変わらない）。
     fn ruby_group(&mut self, base_text: &str, ruby_text: &str, group: u32, idx: u32) {
         let cx = self.cx;
         let rs = cx.ruby_size();
@@ -1092,14 +1111,20 @@ impl Builder<'_, '_> {
         self.report_missing(&base, base_text, idx, "和文");
         self.report_missing(&ruby, ruby_text, idx, "和文");
         let adv = |g: &[ShapedGlyph], size: Sp| -> Vec<Sp> { g.iter().map(|g| cx.ja.to_sp(g.advance, size)).collect() };
-        let (width, base_at, ruby_at) = ruby::group(&adv(&base, cx.ja_size), &adv(&ruby, rs), rs);
+        let (ba, ra) = (adv(&base, cx.ja_size), adv(&ruby, rs));
+        let gs = self.ruby_style(RubyPosition::Naka).group;
+        let pens = |edges: (bool, bool)| {
+            let (width, base_at, ruby_at) = ruby::group(&ba, &ra, gs, edges);
+            (width, base_at.into_iter().chain(ruby_at).collect::<Vec<Sp>>())
+        };
+        let (width, full) = pens((false, false));
         let first = self.glyphs.len() as u32;
         let rc = self.ruby_center();
-        for (g, at) in base.iter().zip(base_at) {
-            self.place_ja(std::slice::from_ref(g), cx.ja_size, Sp::ZERO, at);
+        for (g, at) in base.iter().zip(&full) {
+            self.place_ja(std::slice::from_ref(g), cx.ja_size, Sp::ZERO, *at);
         }
-        for (g, at) in ruby.iter().zip(ruby_at) {
-            self.place_ja(std::slice::from_ref(g), rs, rc, at);
+        for (g, at) in ruby.iter().zip(&full[base.len()..]) {
+            self.place_ja(std::slice::from_ref(g), rs, rc, *at);
         }
         let glyphs = first..self.glyphs.len() as u32;
         self.push_atom(
@@ -1112,6 +1137,22 @@ impl Builder<'_, '_> {
             (Sp::ZERO, Sp::ZERO),
         );
         self.mark_chars(base_text);
+        if cx.rules.ruby.line_edge == RubyLineEdge::Base {
+            let parts = [(true, false), (false, true), (true, true)]
+                .into_iter()
+                .map(|(head, tail)| SplitPart { a: 0, b: 1, head, tail, start: Sp::ZERO, pens: pens((head, tail)).1 })
+                .collect();
+            self.group_edges.push(PlacedSplit {
+                pieces: vec![self.pieces.len() - 1],
+                glyph_start: first,
+                unit_pens: full,
+                end_kern: Vec::new(),
+                head_kern: Vec::new(),
+                ext: (Sp::ZERO, Sp::ZERO),
+                parts,
+                edges: true,
+            });
+        }
     }
 
     /// `pieces[k]` の隣（`step` が -1 なら前、1 なら後ろ）の箱。間に明示的な空き・強制空白があれば `None`。
@@ -1119,7 +1160,21 @@ impl Builder<'_, '_> {
         let j = k.checked_add_signed(step)?;
         match self.pieces.get(j)? {
             Piece::Atom(a) => Some((j, a)),
-            Piece::Kern(_) | Piece::Space => None,
+            Piece::Kern(_) | Piece::Space | Piece::Break => None,
+        }
+    }
+
+    /// ルビの組み方の選択（位置は解決済みのもの）。
+    fn ruby_style(&self, position: RubyPosition) -> ruby::Style {
+        let rules = &self.cx.rules.ruby;
+        let rs = self.cx.ruby_size();
+        ruby::Style {
+            position,
+            jukugo: rules.jukugo,
+            ruby_size: rs,
+            reach: rules.jukugo_reach.of(rs),
+            group: ruby::GroupStyle { spacing: rules.group, end_limit: rules.group_end_limit.of(rs) },
+            line_edge: rules.line_edge,
         }
     }
 
@@ -1134,13 +1189,13 @@ impl Builder<'_, '_> {
         for r in std::mem::take(&mut self.rubies) {
             let (first, last) = (r.pieces[0], *r.pieces.last().expect("親文字がある"));
             let before = self.neighbor(first, -1).map_or(Sp::ZERO, |(k, a)| {
-                let full = allowance(a.right, a.last, rules, rs);
+                let full = allowance(a.right, a.last, rules, rs, true);
                 (full - covered.get(&k).copied().unwrap_or_default()).max(Sp::ZERO)
             });
             let after_atom = self.neighbor(last, 1).map(|(k, a)| (k, a.left));
-            let after = self.neighbor(last, 1).map_or(Sp::ZERO, |(_, a)| allowance(a.left, a.first, rules, rs));
-            let st = ruby::Style { position: r.position, jukugo: rules.ruby.jukugo, ruby_size: rs };
-            let piece = ruby::layout(&r.pairs, st, (before, after));
+            let after = self.neighbor(last, 1).map_or(Sp::ZERO, |(_, a)| allowance(a.left, a.first, rules, rs, false));
+            let st = self.ruby_style(r.position);
+            let piece = ruby::layout(&r.pairs, st, (before, after), (false, false));
             if let Some((k, class)) = after_atom
                 && is_kana(class)
             {
@@ -1167,34 +1222,60 @@ impl Builder<'_, '_> {
                 );
                 cell_start += piece.cells[i];
             }
-            // 熟語の一部を一行に組むときの配置（熟語の中で改行したとき）。
+            // 熟語の一部を一行に組むときの配置（熟語の中で改行したとき）と、行頭・行末に親文字の端を揃えるときの
+            // 行頭・行末の形。
             let mut parts = Vec::new();
             let n = r.pairs.len();
-            if r.jukugo && n > 1 {
+            let edges = rules.ruby.line_edge == RubyLineEdge::Base;
+            if (r.jukugo && n > 1) || edges {
                 let sum = |a: usize, b: usize| piece.cells[a..b].iter().copied().sum::<Sp>();
                 let mut end_kern = vec![Sp::ZERO; n - 1];
                 let mut head_kern = vec![Sp::ZERO; n - 1];
+                let mut ext = (Sp::ZERO, Sp::ZERO);
                 let mut layouts = Vec::new();
                 for a in 0..n {
                     for b in a + 1..=n {
-                        if (a, b) == (0, n) {
-                            continue;
+                        let heads: &[bool] = if a > 0 {
+                            &[true]
+                        } else if edges {
+                            &[false, true]
+                        } else {
+                            &[false]
+                        };
+                        let tails: &[bool] = if b < n {
+                            &[true]
+                        } else if edges {
+                            &[false, true]
+                        } else {
+                            &[false]
+                        };
+                        for (&head, &tail) in heads.iter().flat_map(|h| tails.iter().map(move |t| (h, t))) {
+                            if (a, b) == (0, n) && !head && !tail {
+                                continue;
+                            }
+                            let allow = (if a == 0 { before } else { Sp::ZERO }, if b == n { after } else { Sp::ZERO });
+                            let sub = ruby::layout(&r.pairs[a..b], st, allow, (head, tail));
+                            // 行末の部分：行の幅が、部分を組んだ幅になるように、行末の空きで差を埋める。
+                            if a == 0 && tail && !head {
+                                let d = (sub.width - sub.overhang.0) - (sum(0, b) - piece.overhang.0);
+                                if b < n { end_kern[b - 1] = d } else { ext.1 = d }
+                            }
+                            // 行頭の部分：行頭の空きで差を埋める。
+                            if b == n && head && !tail {
+                                let d = (sub.width - sub.overhang.1) - (sum(a, n) - piece.overhang.1);
+                                if a > 0 { head_kern[a - 1] = d } else { ext.0 = d }
+                            }
+                            layouts.push((a, b, head, tail, sub));
                         }
-                        let allow = (if a == 0 { before } else { Sp::ZERO }, if b == n { after } else { Sp::ZERO });
-                        let sub = ruby::layout(&r.pairs[a..b], st, allow);
-                        // 行末で分けた前の部分：行の幅が、部分を組んだ幅になるように、行末の空きで差を埋める。
-                        if a == 0 {
-                            end_kern[b - 1] = (sub.width - sub.overhang.0) - (sum(0, b) - piece.overhang.0);
-                        }
-                        if b == n {
-                            head_kern[a - 1] = (sub.width - sub.overhang.1) - (sum(a, n) - piece.overhang.1);
-                        }
-                        layouts.push((a, b, sub));
                     }
                 }
-                for (a, b, sub) in layouts {
-                    let start = if a == 0 { piece.overhang.0 - sub.overhang.0 } else { -head_kern[a - 1] };
-                    parts.push(SplitPart { a, b, start, pens: sub.pens });
+                for (a, b, head, tail, sub) in layouts {
+                    let start = if head {
+                        -(if a > 0 { head_kern[a - 1] } else { ext.0 })
+                    } else {
+                        piece.overhang.0 - sub.overhang.0
+                    };
+                    parts.push(SplitPart { a, b, head, tail, start, pens: sub.pens });
                 }
                 out.push(PlacedSplit {
                     pieces: r.pieces,
@@ -1202,7 +1283,9 @@ impl Builder<'_, '_> {
                     unit_pens,
                     end_kern,
                     head_kern,
+                    ext,
                     parts,
+                    edges,
                 });
             }
         }
@@ -1211,7 +1294,8 @@ impl Builder<'_, '_> {
 
     fn finish(mut self, first_indent: Sp, align: Align) -> Para {
         let cx = self.cx;
-        let placed = self.place_rubies();
+        let mut placed = self.place_rubies();
+        placed.append(&mut self.group_edges);
         let mut glues = Interner::default();
         glues.id(GlueSpec::default()); // 番号 0 は 0 の空き（Para::zero_glue）
         let mut units = Vec::new();
@@ -1224,16 +1308,19 @@ impl Builder<'_, '_> {
             .collect();
         let space = self.space_glue(cx.latin_size);
         let warichu_space = self.space_glue(Sp(cx.latin_size.0 / 2));
+        let warichu_gap = cx.rules.warichu_gap.map(|l| cx.resolve(l));
         let mut groups: Vec<(u32, WarichuGroup)> = Vec::new();
         for (n, &(k, a)) in atoms.iter().enumerate() {
             units.push(a.unit.clone());
             let Some(&(k2, b)) = atoms.get(n + 1) else { break };
             let mut kern = Sp::ZERO;
             let mut spaces = 0;
+            let mut forced = false;
             for p in &self.pieces[k + 1..k2] {
                 match p {
                     Piece::Kern(s) => kern += *s,
                     Piece::Space => spaces += 1,
+                    Piece::Break => forced = true,
                     Piece::Atom(_) => unreachable!(),
                 }
             }
@@ -1241,6 +1328,21 @@ impl Builder<'_, '_> {
             let in_warichu = a.unit.warichu.is_some() && a.unit.warichu == b.unit.warichu;
             let sp = if in_warichu { &warichu_space } else { &space };
             let mut seam = self.seam(a, b, kern, spaces, sp, next, &mut glues);
+            // 割注と本文の間の決まった空き（括弧で囲まないとき）。行の途中だけに取る。
+            if let Some(gap) = warichu_gap
+                && a.unit.warichu != b.unit.warichu
+                && a.right != Class::WARICHU_OPENING
+                && b.left != Class::WARICHU_CLOSING
+                && !(a.unit.warichu.is_some() && b.unit.warichu.is_some())
+            {
+                seam.mid.kern += gap;
+                seam.before_end.kern += gap;
+            }
+            if forced {
+                seam.breakable = true;
+                seam.forced = true;
+                seam.hyphen = false;
+            }
             if in_warichu {
                 // 割注の中の字間：一行の中の量を記録し、行分割には半分（二行で分け合う）を数える。
                 let id = a.unit.warichu.expect("割注");
@@ -1280,7 +1382,7 @@ impl Builder<'_, '_> {
             u.warichu = u.warichu.map(|id| ids[&id]);
         }
         let warichu: Vec<WarichuGroup> = groups.into_iter().map(|(_, g)| g.finish()).collect();
-        let (start, finish) = match (atoms.first(), atoms.last()) {
+        let (mut start, mut finish) = match (atoms.first(), atoms.last()) {
             (Some(&(_, first)), Some(&(_, last))) => {
                 let indent = first_indent;
                 let head = glues.gap(spacing_glue(Side::Head, first_side(first), cx, first.left_size, first.left_size));
@@ -1302,12 +1404,22 @@ impl Builder<'_, '_> {
                 seams[first + k].end.kern += p.end_kern[k];
                 seams[first + k].head.kern += p.head_kern[k];
             }
+            let last = first + p.pieces.len() - 1;
+            match first.checked_sub(1) {
+                Some(u) => seams[u].head.kern += p.ext.0,
+                None => start.kern += p.ext.0,
+            }
+            match seams.get_mut(last) {
+                Some(seam) => seam.end.kern += p.ext.1,
+                None => finish.kern += p.ext.1,
+            }
             splits.push(Split {
                 first,
                 n: p.pieces.len(),
                 glyph_start: p.glyph_start,
                 full: p.unit_pens,
                 parts: p.parts,
+                edges: p.edges,
             });
         }
         self.fit_jidori(&atoms, &mut units, &mut seams, &mut glues);
@@ -1423,6 +1535,7 @@ impl Builder<'_, '_> {
                 head: zero,
                 breakable: true,
                 hyphen: true,
+                forced: false,
             };
         }
         let method = cx.rules.reduction;
@@ -1492,6 +1605,7 @@ impl Builder<'_, '_> {
             head: glues.gap(head),
             breakable,
             hyphen: false,
+            forced: false,
         }
     }
 }
@@ -1505,11 +1619,24 @@ fn last_side(a: &Atom) -> Side {
 }
 
 /// ルビを隣の字に掛けてよい量（JLReq §3.3.8）。隣の字との間の空き（約物の二分・四分）に掛ける分を含む。
-fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp) -> Sp {
+/// `before` は、隣の字がルビの前にあるか。
+fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp, before: bool) -> Sp {
     let katakana = neighbor == Class::KATAKANA || (neighbor == Class::SMALL_KANA && is_katakana(c));
+    let letters = |kana: Sp| match rules.ruby.overhang {
+        RubyOverhang::Jlreq => kana,
+        RubyOverhang::Half => rs.half(),
+        _ => Sp::ZERO,
+    };
     match neighbor {
         _ if katakana && !rules.ruby.overhang_katakana => Sp::ZERO,
-        Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA => rs,
+        Class::HIRAGANA | Class::KATAKANA | Class::PROLONGED | Class::SMALL_KANA => letters(rs),
+        Class::IDEOGRAPHIC => letters(Sp::ZERO),
+        // 前の始め括弧類の字面（後ろの始め括弧類の前の二分は、どの設定でも全角まで）。
+        Class::OPENING if before => match rules.ruby.opening_bracket {
+            BracketOverhang::Full => rs,
+            BracketOverhang::Half => rs.half(),
+            _ => Sp::ZERO,
+        },
         // 中点類：前後の四分と、字面の半分（ルビの字の半分）。
         Class::INSEPARABLE | Class::MIDDLE_DOT | Class::IDEOGRAPHIC_SPACE => rs,
         // 前の始め括弧・後ろの終わり括弧類は字面に、後ろの始め括弧・前の終わり括弧類はその二分の空きに。
@@ -1625,7 +1752,8 @@ pub(crate) fn split_shifts(para: &Para, units: std::ops::RangeInclusive<usize>, 
         let sp = &para.splits[id as usize];
         let a = sp.first.max(start) - sp.first;
         let b = (sp.first + sp.n).min(last + 1) - sp.first;
-        let Some(part) = sp.parts.iter().find(|p| p.a == a && p.b == b) else { continue };
+        let (head, tail) = if sp.edges { (sp.first + a == start, sp.first + b - 1 == last) } else { (a > 0, b < sp.n) };
+        let Some(part) = sp.parts.iter().find(|p| (p.a, p.b, p.head, p.tail) == (a, b, head, tail)) else { continue };
         let origin = positions[sp.first + a - start] + part.start;
         let first_glyph = para.units[sp.first + a].glyphs.start;
         for k in a..b {

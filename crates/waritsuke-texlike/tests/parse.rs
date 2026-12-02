@@ -289,3 +289,49 @@ fn v040_commands() {
     let r = doc(&format!("{src}本文")).settings.rules;
     assert_eq!((r.widow, r.hyphenate), (2, false));
 }
+
+#[test]
+fn par_newline_noindent() {
+    use waritsuke_core::ParagraphStyle;
+    // `\par` は空行と同じ。命令の後ろの空白は捨てる。
+    assert_eq!(body("一\\par 二"), vec![vec![t("一")], vec![t("二")]]);
+    assert_eq!(body("A\\newline B"), vec![vec![t("A"), InlineKind::LineBreak, t("B")]]);
+    let d = doc(&format!("{FRONT}\\noindent 字下げなし\n\n次"));
+    let styles: Vec<ParagraphStyle> = d.blocks.iter().map(|Block::Paragraph(p)| p.style).collect();
+    assert_eq!(styles[0].first_indent, Some(Length::default()));
+    assert_eq!(styles[1].first_indent, None);
+    // `\para` と一緒に書ける（`first` だけは重ねられない）。
+    let d = doc(&format!("{FRONT}\\para{{align=center}}\\noindent 見出し"));
+    let Block::Paragraph(p) = &d.blocks[0];
+    assert_eq!((p.style.align, p.style.first_indent), (waritsuke_core::Align::Center, Some(Length::default())));
+    for src in [r"\noindent\para{first=1zw}", r"\para{first=1zw}\noindent"] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+}
+
+#[test]
+fn v04x_options() {
+    use waritsuke_core::{BracketOverhang, GroupRubySpacing, RubyLineEdge, RubyOverhang, RubyReach};
+    let keys = "rubyoverhang = half\nrubyopeningbracket = none\njukugoreach = 1.5\ngroupruby = justify\n\
+                grouprubyends = 1.5\nrubylineedge = base\nwarichugap = 0.5zw\n";
+    let src = FRONT.replace("---\nchars", &format!("---\n{keys}chars"));
+    let r = doc(&format!("{src}本文")).settings.rules;
+    let ruby = r.ruby;
+    assert_eq!(
+        (ruby.overhang, ruby.opening_bracket, ruby.jukugo_reach, ruby.group, ruby.group_end_limit, ruby.line_edge),
+        (
+            RubyOverhang::Half,
+            BracketOverhang::None,
+            RubyReach::OneAndHalf,
+            GroupRubySpacing::Justify,
+            RubyReach::OneAndHalf,
+            RubyLineEdge::Base
+        )
+    );
+    assert_eq!(r.warichu_gap, Some(Length::Zw(Scaled(32768))));
+    let src = FRONT.replace("---\nchars", "---\nwarichugap = none\nchars");
+    assert_eq!(doc(&format!("{src}本文")).settings.rules.warichu_gap, None);
+    // 既定は JLReq の原則。
+    let r = doc(&format!("{FRONT}本文")).settings.rules;
+    assert_eq!(r.ruby, waritsuke_core::RubyRules::default());
+}

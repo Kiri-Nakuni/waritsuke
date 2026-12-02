@@ -254,6 +254,7 @@ fn incremental_equals_full() {
             },
             2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source },
             3 => Inline { kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]), source },
+            4 => Inline { kind: InlineKind::LineBreak, source },
             k => Inline { kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()), source },
         }
     };
@@ -265,7 +266,7 @@ fn incremental_equals_full() {
             match next(3) {
                 0 => {
                     let n = 1 + next(6);
-                    let inlines = (0..n).map(|_| make_inline(next(12), step)).collect();
+                    let inlines = (0..n).map(|_| make_inline(next(13), step)).collect();
                     let at = next(doc.blocks.len() as u64 + 1) as usize;
                     doc.blocks.insert(at, Block::Paragraph(Paragraph { inlines, ..Paragraph::default() }));
                 }
@@ -277,7 +278,7 @@ fn incremental_equals_full() {
                     let at = next(doc.blocks.len() as u64) as usize;
                     let Block::Paragraph(p) = &mut doc.blocks[at];
                     let pos = next(p.inlines.len() as u64 + 1) as usize;
-                    p.inlines.insert(pos, make_inline(next(12), step));
+                    p.inlines.insert(pos, make_inline(next(13), step));
                 }
                 _ => {}
             }
@@ -817,4 +818,123 @@ fn hyphenation() {
         .sum();
     // 和文六字＋欧文 11 字＋ハイフン一つ。
     assert_eq!(glyphs, 6 + 11 + 1);
+}
+
+/// 強制改行：必ずそこで改行し、前の行は空けない。段落の先頭・末尾と、続けて書いた二つ目以降は無視する。
+#[test]
+fn forced_line_break() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    let measure = Sp(em.0 * 10);
+    let br = || inline(InlineKind::LineBreak);
+    let para = build(&s, &para_of(vec![br(), text("あいう"), br(), br(), text("えおかきくけこさしすせそ"), br()]));
+    assert_eq!(para.units.len(), 15);
+    assert!(para.seams[2].forced && para.seams.iter().filter(|s| s.forced).count() == 1);
+    for method in [Method::Greedy, Method::Optimal] {
+        assert_eq!(line::break_lines(&para, measure, method), vec![2, 12, 14], "{method:?}");
+    }
+    // 強制改行の前の行は空けない（ベタのまま）。
+    let set = line::set_line(&para, 0, 2, measure);
+    assert_eq!(set.positions, vec![Sp::ZERO, em, Sp(em.0 * 2)]);
+}
+
+/// ルビの掛けの別の処理法（JLReq §3.3.8 の注）：漢字・仮名のどれにも二分まで・掛けない、前の始め括弧類への掛け。
+#[test]
+fn ruby_overhang_options() {
+    use crate::settings::{BracketOverhang, RubyOverhang};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let q = Sp(em.0 / 4);
+    // 一字の親文字に四字のルビ（2 em）：前後に 0.5 em ずつはみ出す。
+    let kerns = |s: &Settings, before: &str| {
+        let p = build(s, &para_of(vec![text(before), mono_ruby("頁", "ぺえじい", None), text("の")]));
+        (p.seams[0].mid.kern, p.seams[1].mid.kern)
+    };
+    assert_eq!(kerns(&s, "漢"), (Sp::ZERO, -q - q));
+    assert_eq!(kerns(&s, "「"), (-q - q, -q - q));
+    s.rules.ruby.overhang = RubyOverhang::Half;
+    assert_eq!(kerns(&s, "漢"), (-q, -q));
+    s.rules.ruby.overhang = RubyOverhang::None;
+    assert_eq!(kerns(&s, "漢"), (Sp::ZERO, Sp::ZERO));
+    s.rules.ruby.overhang = RubyOverhang::Jlreq;
+    s.rules.ruby.opening_bracket = BracketOverhang::Half;
+    assert_eq!(kerns(&s, "「").0, -q);
+    s.rules.ruby.opening_bracket = BracketOverhang::None;
+    assert_eq!(kerns(&s, "「").0, Sp::ZERO);
+}
+
+/// 行頭・行末に親文字の端を揃える方法（JLReq §3.3.8）：行頭ではルビの先頭を、行末では末尾を親文字に揃える。
+#[test]
+fn ruby_base_line_edges() {
+    use crate::settings::RubyLineEdge;
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    let measure = Sp(em.0 * 20);
+    // 行の字形の位置（行頭から）。
+    let place = |para: &Para| -> Vec<Sp> {
+        let set = line::set_line(para, 0, para.units.len() - 1, measure);
+        let shifts: std::collections::HashMap<u32, Sp> =
+            para::split_shifts(para, set.start..=set.last, &set.positions).into_iter().collect();
+        (set.start..=set.last)
+            .flat_map(|u| para.units[u].glyphs.clone().map(move |g| (u, g)))
+            .map(|(u, g)| {
+                set.positions[u] + para.glyphs[g as usize].inline + shifts.get(&g).copied().unwrap_or_default()
+            })
+            .collect()
+    };
+    let head = || para_of(vec![mono_ruby("頁", "ぺえじい", None), text("の")]);
+    let tail = || para_of(vec![text("の"), mono_ruby("頁", "ぺえじい", None)]);
+    let group = || {
+        let kind = RubyKind::Group { base: "頁頁".into(), ruby: "ぺえじぺえじ".into() };
+        para_of(vec![Inline { kind: InlineKind::Ruby(Ruby::new(kind)), source: SourceSpan::default() }])
+    };
+    let h = Sp(em.0 / 2);
+    // 原則：ルビの端を行頭・行末に揃える（親文字はルビの中央）。
+    assert_eq!(place(&build(&s, &head()))[..2], [h, Sp::ZERO]);
+    assert_eq!(place(&build(&s, &tail()))[1..3], [em, h]);
+    assert_eq!(place(&build(&s, &group()))[..2], [Sp(em.0 / 4), Sp(em.0 * 7 / 4)]);
+    s.rules.ruby.line_edge = RubyLineEdge::Base;
+    let p = place(&build(&s, &head()));
+    assert_eq!((p[0], p[1], p[5]), (Sp::ZERO, Sp::ZERO, em + h));
+    let p = place(&build(&s, &tail()));
+    assert_eq!((p[1], p[2]), (em + h, h));
+    // グループルビ：行頭（段落の先頭）なら先頭を揃え、親文字の字間と残りの空きを 1 : 1。
+    assert_eq!(place(&build(&s, &group()))[..2], [Sp::ZERO, Sp(em.0 * 3 / 2)]);
+    // 段落の途中の行頭：「あいう」で一行（3 em）、次の行の頭のルビの親文字を行頭に揃える。
+    let para = build(&s, &para_of(vec![text("あいう"), mono_ruby("頁", "ぺえじい", None), text("の")]));
+    let m = Sp(em.0 * 3);
+    assert_eq!(line::break_lines(&para, m, Method::Greedy), vec![2, 4]);
+    let set = line::set_line(&para, 3, 4, m);
+    let shifts: std::collections::HashMap<u32, Sp> =
+        para::split_shifts(&para, 3..=4, &set.positions).into_iter().collect();
+    let g = para.units[3].glyphs.start;
+    let at = |g: u32| set.positions[0] + para.glyphs[g as usize].inline + shifts.get(&g).copied().unwrap_or_default();
+    assert_eq!((at(g), at(g + 1)), (Sp::ZERO, Sp::ZERO));
+}
+
+/// 割注を括弧で囲まずに、決まった空きで本文と分ける方法（JLReq §3.4.2 の注）。
+#[test]
+fn warichu_fixed_gap() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    s.rules.warichu_gap = Some(Length::Zw(Scaled(32768)));
+    let p = build(&s, &para_of(vec![text("本"), warichu_of("注記"), text("文")]));
+    let (n, h) = (p.units.len(), Sp(em.0 / 2));
+    assert_eq!(n, 4);
+    assert_eq!((p.seams[0].mid.kern, p.seams[2].mid.kern), (h, h));
+    // 行末・行頭には残らない。
+    assert_eq!((p.seams[0].end.kern, p.seams[2].head.kern), (Sp::ZERO, Sp::ZERO));
+    // 割注括弧のある側は空けない。
+    let p = build(&s, &para_of(vec![text("本（"), warichu_of("注記"), text("）文")]));
+    assert!(
+        p.seams.iter().all(|seam| seam.mid.kern <= Sp::ZERO),
+        "{:?}",
+        p.seams.iter().map(|s| s.mid.kern).collect::<Vec<_>>()
+    );
 }

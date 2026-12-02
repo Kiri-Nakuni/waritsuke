@@ -63,7 +63,7 @@ cargo test --release  # 速い
 | v0.2.0 | 縦中横、ぶら下げ組 | 済 |
 | v0.3.0 | 割注 | 済 |
 | v0.4.0 | 圏点、そろえ、字下げ・字上げ、字取り、段落末尾処理、欧文のハイフネーション | 済 |
-| v0.4.x | JLReq が挙げる別の方法を選べるようにする（[LIMITATIONS.md §4](LIMITATIONS.md)） | 未着手 |
+| v0.4.x | JLReq が挙げる別の方法を選べるようにする（[LIMITATIONS.md §4](LIMITATIONS.md)）、強制改行 | 実装済み・未公開 |
 | 〜v1.0.0 | JLReq の残り、文書全体最適化、浮動体、PDF/UA の出力 など | 未着手 |
 
 今の制限（JLReq との違い、近似、解釈を決めた所、まだない機能）は [LIMITATIONS.md](LIMITATIONS.md) にまとめてある。

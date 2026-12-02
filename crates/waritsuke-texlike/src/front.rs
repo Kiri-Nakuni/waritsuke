@@ -4,8 +4,9 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Direction, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Reduction, RubyPosition,
-    RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
+    BracketOverhang, Direction, GroupRubySpacing, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, PageMode,
+    PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan,
+    Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -94,6 +95,14 @@ struct Raw {
     tcy: Option<TcyFit>,
     widow: Option<u32>,
     hyphenate: Option<bool>,
+    ruby_overhang: Option<RubyOverhang>,
+    ruby_bracket: Option<BracketOverhang>,
+    jukugo_reach: Option<RubyReach>,
+    group_ruby: Option<GroupRubySpacing>,
+    group_ruby_ends: Option<RubyReach>,
+    ruby_line_edge: Option<RubyLineEdge>,
+    /// `Some(None)` は `none`（空けない）。
+    warichu_gap: Option<Option<Length>>,
 }
 
 impl Raw {
@@ -189,6 +198,55 @@ impl Raw {
                 choose(key, value, &[("jis", JukugoMethod::Jis), ("jlreq", JukugoMethod::Jlreq)]).map_err(&err)?,
                 dup,
             ),
+            "rubyoverhang" => put(
+                &mut self.ruby_overhang,
+                choose(
+                    key,
+                    value,
+                    &[("jlreq", RubyOverhang::Jlreq), ("half", RubyOverhang::Half), ("none", RubyOverhang::None)],
+                )
+                .map_err(&err)?,
+                dup,
+            ),
+            "rubyopeningbracket" => put(
+                &mut self.ruby_bracket,
+                choose(
+                    key,
+                    value,
+                    &[
+                        ("full", BracketOverhang::Full),
+                        ("half", BracketOverhang::Half),
+                        ("none", BracketOverhang::None),
+                    ],
+                )
+                .map_err(&err)?,
+                dup,
+            ),
+            "jukugoreach" => put(
+                &mut self.jukugo_reach,
+                choose(key, value, &[("1", RubyReach::Full), ("1.5", RubyReach::OneAndHalf)]).map_err(&err)?,
+                dup,
+            ),
+            "groupruby" => put(
+                &mut self.group_ruby,
+                choose(key, value, &[("121", GroupRubySpacing::Ratio121), ("justify", GroupRubySpacing::Justify)])
+                    .map_err(&err)?,
+                dup,
+            ),
+            "grouprubyends" => put(
+                &mut self.group_ruby_ends,
+                choose(key, value, &[("1", RubyReach::Full), ("1.5", RubyReach::OneAndHalf)]).map_err(&err)?,
+                dup,
+            ),
+            "rubylineedge" => put(
+                &mut self.ruby_line_edge,
+                choose(key, value, &[("ruby", RubyLineEdge::Ruby), ("base", RubyLineEdge::Base)]).map_err(&err)?,
+                dup,
+            ),
+            "warichugap" => {
+                let v = if value == "none" { None } else { Some(parse_length(value).map_err(&err)?) };
+                put(&mut self.warichu_gap, v, dup)
+            }
             "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
             "font" => put(&mut self.latin_font, value.to_owned(), dup),
             _ => Err(err(format!("知らない設定：`{key}`"))),
@@ -249,10 +307,17 @@ impl Raw {
                     position: self.ruby_position.unwrap_or_default(),
                     overhang_katakana: self.ruby_katakana.unwrap_or(true),
                     jukugo: self.jukugo.unwrap_or_default(),
+                    overhang: self.ruby_overhang.unwrap_or_default(),
+                    opening_bracket: self.ruby_bracket.unwrap_or_default(),
+                    jukugo_reach: self.jukugo_reach.unwrap_or_default(),
+                    group: self.group_ruby.unwrap_or_default(),
+                    group_end_limit: self.group_ruby_ends.unwrap_or_default(),
+                    line_edge: self.ruby_line_edge.unwrap_or_default(),
                 },
                 tatechuyoko: self.tcy.unwrap_or_default(),
                 widow: self.widow.unwrap_or(0),
                 hyphenate: self.hyphenate.unwrap_or(true),
+                warichu_gap: self.warichu_gap.flatten(),
             },
             ja_font,
             latin_font,

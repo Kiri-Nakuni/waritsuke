@@ -7,6 +7,7 @@
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
 //! - 命令：`\kenten{文字}`（記号の指定は `\kenten[•]{文字}`）、`\jidori{長さ}{文字}`、`\para{align=center, …}`
 //!   （その段落の整形。段落の中のどこに書いてもよいが、一つの段落に一度だけ）。
+//! - 命令：`\par`（段落を終える。空行と同じ）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
@@ -159,9 +160,27 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
         "para" => {
             let arg = read_arg(sc, false)?;
             let style = paragraph_style(&arg.pieces.concat()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.noindent && style.first_indent.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\noindent` のある段落に `\\para{first=…}` は書けない"));
+            }
             if b.style.replace(style).is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\para` が一つの段落に二度ある"));
             }
+            Ok(())
+        }
+        "par" => {
+            b.end_paragraph();
+            Ok(())
+        }
+        "newline" => {
+            b.push_inline(InlineKind::LineBreak, span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "noindent" => {
+            if b.style.is_some_and(|s| s.first_indent.is_some()) {
+                return Err(ParseError::new(at, sc.pos, "`\\para{first=…}` のある段落に `\\noindent` は書けない"));
+            }
+            b.noindent = true;
             Ok(())
         }
         "warichu" => {
@@ -462,6 +481,8 @@ struct Builder {
     pending_ws: Option<SourceSpan>,
     /// 段落の整形（`\para`）。
     style: Option<ParagraphStyle>,
+    /// `\noindent`（先頭行の字下げを 0 にする）。
+    noindent: bool,
 }
 
 impl Builder {
@@ -517,7 +538,10 @@ impl Builder {
         self.flush_text();
         self.pending_ws = None;
         self.last_char = None;
-        let style = self.style.take().unwrap_or_default();
+        let mut style = self.style.take().unwrap_or_default();
+        if std::mem::take(&mut self.noindent) {
+            style.first_indent = Some(waritsuke_core::Length::default());
+        }
         if !self.inlines.is_empty() {
             let inlines = std::mem::take(&mut self.inlines);
             self.blocks.push(Block::Paragraph(Paragraph { inlines, style }));

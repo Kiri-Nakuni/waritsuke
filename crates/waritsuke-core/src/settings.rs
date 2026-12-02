@@ -41,6 +41,10 @@ pub struct Rules {
     pub widow: u32,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
+    /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
+    /// 書くのは原稿の側）。割注のすぐ前・後ろに割注始め・終わり括弧類があれば、その側は空けない。空きは伸び
+    /// 縮みせず、そこで改行すれば行頭・行末には残らない。
+    pub warichu_gap: Option<Length>,
 }
 
 /// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
@@ -63,12 +67,105 @@ pub struct RubyRules {
     pub overhang_katakana: bool,
     /// 熟語ルビの組み方（O-6）。
     pub jukugo: JukugoMethod,
+    /// 前後の漢字・仮名にルビを掛ける量（JLReq §3.3.8 の注の、別の処理法）。
+    pub overhang: RubyOverhang,
+    /// ルビの前にある始め括弧類に掛ける量（§3.3.8 の注：始め括弧類に掛けるのは体裁がよくないという考え方）。
+    pub opening_bracket: BracketOverhang,
+    /// 熟語ルビの方式 (b) で、熟語の中の他の親文字にルビを掛けてよい量（§3.3.7：全角、または 1.5 倍）。
+    pub jukugo_reach: RubyReach,
+    /// グループルビの、短い方の字間の空け方（§3.3.6）。
+    pub group: GroupRubySpacing,
+    /// ルビの短いグループルビで、ルビの先頭・末尾の空きの上限（§3.3.6 の注：全角、または 1.5 倍）。
+    pub group_end_limit: RubyReach,
+    /// 行頭・行末に来たルビの付いた親文字の、行頭・行末への揃え方（§3.3.8）。
+    pub line_edge: RubyLineEdge,
 }
 
 impl Default for RubyRules {
     fn default() -> RubyRules {
-        RubyRules { position: RubyPosition::Naka, overhang_katakana: true, jukugo: JukugoMethod::default() }
+        RubyRules {
+            position: RubyPosition::Naka,
+            overhang_katakana: true,
+            jukugo: JukugoMethod::default(),
+            overhang: RubyOverhang::default(),
+            opening_bracket: BracketOverhang::default(),
+            jukugo_reach: RubyReach::default(),
+            group: GroupRubySpacing::default(),
+            group_end_limit: RubyReach::default(),
+            line_edge: RubyLineEdge::default(),
+        }
     }
+}
+
+/// 前後の漢字等（cl-19）・平仮名・片仮名などにルビを掛ける量（JLReq §3.3.8）。約物の空きへの掛けは、どれでも
+/// JLReq の原則のとおり。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum RubyOverhang {
+    /// JLReq の原則：漢字には掛けず、仮名（平仮名・片仮名・長音記号・小書きの仮名）にルビの全角まで掛ける。
+    #[default]
+    Jlreq,
+    /// 漢字・仮名のどれにも、ルビの二分まで掛ける（§3.3.8 の注、図 139）。
+    Half,
+    /// 漢字・仮名のどれにも掛けない（§3.3.8 の注、図 140）。
+    None,
+}
+
+/// ルビの前にある始め括弧類（cl-01）の字面に掛ける量（JLReq §3.3.8）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum BracketOverhang {
+    /// JLReq の原則：ルビの全角まで。
+    #[default]
+    Full,
+    /// ルビの二分まで。
+    Half,
+    /// 掛けない。
+    None,
+}
+
+/// ルビの字の大きさに対する量：全角か 1.5 倍か（JLReq §3.3.6 の注、§3.3.7）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum RubyReach {
+    /// 全角（ルビの字一字分）。
+    #[default]
+    Full,
+    /// 1.5 倍。
+    OneAndHalf,
+}
+
+impl RubyReach {
+    /// ルビの字の大きさ `rs` のときの量。
+    pub fn of(self, rs: crate::Sp) -> crate::Sp {
+        match self {
+            RubyReach::Full => rs,
+            RubyReach::OneAndHalf => crate::Sp(rs.0 + rs.0 / 2),
+        }
+    }
+}
+
+/// グループルビの、短い方（ルビか親文字）の字間の空け方（JLReq §3.3.6）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum GroupRubySpacing {
+    /// JIS X 4051 の方法：短い方の先頭・字間・末尾の空きを 1 : 2 : 1 にする。
+    #[default]
+    Ratio121,
+    /// 親文字とルビの先頭・末尾を揃え、短い方の字間だけを空ける（短い方が一字なら中央に置く）。
+    Justify,
+}
+
+/// 行頭・行末に来たルビの付いた親文字の揃え方（JLReq §3.3.8）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum RubyLineEdge {
+    /// JLReq の原則：親文字よりはみ出したルビの先頭・末尾を行頭・行末に揃える。
+    #[default]
+    Ruby,
+    /// 親文字の先頭・末尾を行頭・行末に揃える。ルビは版面の外に出さないので、行頭ではルビの先頭を親文字の先頭に、
+    /// 行末ではルビの末尾を親文字の末尾に揃える（グループルビは、親文字の字間と残りの空きを 1 : 1 にする）。
+    Base,
 }
 
 /// 熟語ルビの、ルビが親文字より長い字があるときの組み方（JLReq §3.3.7）。
@@ -93,6 +190,7 @@ impl Default for Rules {
             tatechuyoko: TcyFit::default(),
             widow: 0,
             hyphenate: true,
+            warichu_gap: None,
         }
     }
 }

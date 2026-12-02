@@ -152,10 +152,15 @@ fn can_end(p: &Para, last: usize) -> bool {
     last + 1 == p.units.len() || p.seams[last].breakable
 }
 
-/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と、行頭・中央・行末そろえの行は揃えない。
+/// 箱 `last` の後ろが強制改行か。
+fn forced(p: &Para, last: usize) -> bool {
+    p.seams.get(last).is_some_and(|s| s.forced)
+}
+
+/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と強制改行の前の行、行頭・中央・行末そろえの行は揃えない。
 fn stretches(p: &Para, last: usize) -> bool {
     match p.align {
-        Align::Justify => last + 1 < p.units.len(),
+        Align::Justify => last + 1 < p.units.len() && !forced(p, last),
         Align::Distribute => true,
         _ => false,
     }
@@ -283,6 +288,10 @@ fn greedy(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
             } else if best.is_some() {
                 break;
             }
+            // 強制改行を越えて行を延ばさない。
+            if forced(p, last) {
+                break;
+            }
         }
         let last = best.or(first).expect("段落の最後の箱では常に改行できる");
         ends.push(last);
@@ -292,7 +301,7 @@ fn greedy(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
     if p.widow > Sp::ZERO && k >= 2 {
         let prev_start = if k >= 3 { ends[k - 3] + 1 } else { 0 };
         let short = |from: usize| pre.boxes[n] - pre.boxes[from] < p.widow;
-        if short(ends[k - 2] + 1) {
+        if short(ends[k - 2] + 1) && !forced(p, ends[k - 2]) {
             // 前の行の終わりを前へずらす（前の行が空けて収まり、最終行も収まる、最も遠い位置）。
             let found = (prev_start..ends[k - 2]).rev().find(|&e| {
                 can_end(p, e)
@@ -326,7 +335,7 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
             }
             first.get_or_insert(last);
             let Some((d, fitness, hyphen)) = line_cost(p, pre, start, last, measure) else {
-                if pre.line(p, start, last, measure).min_width() > measure {
+                if pre.line(p, start, last, measure).min_width() > measure || forced(p, last) {
                     break;
                 }
                 continue;
@@ -349,6 +358,9 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
                 if slot.is_none_or(|(b, _, _)| total < b) {
                     *slot = Some((total, last, me));
                 }
+            }
+            if forced(p, last) {
+                break;
             }
         }
         // 収まる行がなければ、最初の改行の位置で切る（はみ出す行）。
@@ -375,7 +387,7 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
 /// 行は `None`。試験で、段落最適化の結果を全数探索と比べるのに使う。
 #[cfg(test)]
 pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, u8, bool)> {
-    if !can_end(p, last) {
+    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) {
         return None;
     }
     line_cost(p, &Prefix::new(p), start, last, measure)

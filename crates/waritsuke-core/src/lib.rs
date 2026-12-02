@@ -29,6 +29,6 @@ pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    Direction, FontSet, JukugoMethod, Lang, LineSpacing, PageMode, PageSpec, PaperSize, RubyRules, Rules, Settings,
-    TcyFit,
+    BracketOverhang, Direction, FontSet, GroupRubySpacing, JukugoMethod, Lang, LineSpacing, PageMode, PageSpec,
+    PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
 };
