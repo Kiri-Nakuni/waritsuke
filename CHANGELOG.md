@@ -19,11 +19,17 @@
 - ルビ：肩付き（`RubyRules::position` と、ルビごとの `Ruby::position`）、片仮名に掛けるかの選択
   （`RubyRules::overhang_katakana`）、熟語ルビの JLReq 附属書 F の方式（`JukugoMethod::Jlreq`）。
   テスト用の記法では `rubyposition`・`rubyonkatakana`・`jukugo` と `\ruby[kata]{…}{…}`。
+- 縦中横を一字分に縮める設定（`Rules::tatechuyoko`、`TcyFit`）。表示リストの `GlyphRun::x_scale`。
+- Qt の層：Widgets の項目（`TypesetDocument` と `waritsuke::TypesetWidget`）、原稿の文字列（`text`）と
+  変更をまとめる待ち時間（`debounceMs`）、倍率の切り替え（`scaleMode`・`zoom`）、テスト用のエディタ
+  （`examples/editor.rs`）。
 
 ### 変更（互換を壊す）
 
 - `Ruby` を構造体（`kind: RubyKind` と `position`）にした。以前の `Ruby` の列挙は `RubyKind`。
-- `Rules` に `ruby` を足した。
+- `Rules` に `ruby`・`tatechuyoko` を、`GlyphRun` に `x_scale` を足した。
+- Qt の層：QML のプロパティの名前を camelCase にした（`pageCount`・`focusBlock` など。以前は snake_case で
+  出ていて、`main.qml` の `pageCount` は効いていなかった）。
 
 ### 変更（組版の結果が変わる）
 
@@ -35,4 +41,11 @@
   （以前は両方を半分にしていた）。
 - 前の終わり括弧類の後ろの二分、後ろの始め括弧類の前の二分にもルビを掛ける（以前は掛けなかった）。その二分を
   行の調整で詰めたら、掛けの量も詰めた後の空きまでにする。中点類は、四分の空きに掛けた残りを字面に掛ける。
+- 縦中横の中身が一字分より広ければ、横に縮めて一字分に収める（既定。`tatechuyoko = overflow` で以前と同じ）。
+- 縦中横の一部に付くルビを、その部分の上に横書きで置く（以前は縦中横の右に、全体の中央に置いていた）。
+- 割注のすぐ前・後ろの括弧を、割注始め・終わり括弧類（cl-28・cl-29、全角の箱、前・後ろの字とベタ）として組む。
+- 割注の二行の分け方：分けてよい位置（本文と同じ禁則）のうち、二行目が一行目より長くならない、半分に最も
+  近い所で分ける。割注の幅は一行目の長さ（以前は字の数で半分に分け、字の数が奇数なら一行目を詰めていた）。
+- 割注の中の約物を半角の箱にする（以前は全角の箱に表1 の空きを足していた）。割注の中の欧文を欧文のフォントで
+  組む。
 - 親文字が一字のグループルビ（`\ruby{頁}{ぺえじ}`）をモノルビと同じに組む（隣の字に掛けるようになった）。

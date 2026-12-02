@@ -116,6 +116,11 @@ impl Prefix {
         let (head, end) = edges(p, start, last);
         s.add_glue(p.glue(head), head.kern);
         s.add_glue(p.glue(end), end.kern);
+        // 割注の部分は、二行に分けた幅で数える。
+        for (id, a, b) in p.warichu_segments(start, last) {
+            let ends_line = p.warichu[id].first + b - 1 == last;
+            s.natural += p.warichu_extra(id, a, b, ends_line);
+        }
         s
     }
 }
@@ -314,6 +319,11 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
     );
     gaps.push(if hang { Gap { glue: p.zero_glue(), kern: Sp::ZERO } } else { end });
     let mut widths: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).natural + g.kern).collect();
+    // 割注の部分は、二行に分けた幅との差を、部分の後ろの字間に足す（`para::warichu_layout` と同じ値）。
+    for (id, a, b) in p.warichu_segments(start, last) {
+        let end_unit = p.warichu[id].first + b - 1;
+        widths[end_unit - start + 1] += p.warichu_extra(id, a, b, end_unit == last);
+    }
     let hanged = if hang { p.units[last].hang } else { Sp::ZERO };
     let natural: Sp =
         widths.iter().copied().sum::<Sp>() + p.units[start..=last].iter().map(|u| u.width).sum::<Sp>() - hanged;

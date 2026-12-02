@@ -29,4 +29,5 @@ pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
     Direction, FontSet, JukugoMethod, Lang, LineSpacing, PageMode, PageSpec, PaperSize, RubyRules, Rules, Settings,
+    TcyFit,
 };

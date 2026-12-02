@@ -529,3 +529,119 @@ fn jukugo_split() {
     assert_eq!(pens[0], Sp(em.0 / 2));
     assert_eq!(pens[1..], [Sp(0), Sp(em.0 / 2), Sp(em.0), Sp(em.0 * 3 / 2)]);
 }
+
+fn tcy_of(parts: Vec<crate::doc::TcyPart>) -> Inline {
+    Inline { kind: InlineKind::TateChuYoko(parts), source: SourceSpan::default() }
+}
+
+/// 縦中横の中身が一字分より広いとき：縮める設定なら一字分に収め、縮めない設定なら箱は一字分のまま中身が
+/// はみ出す。
+#[test]
+fn tatechuyoko_fit() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Tate, 20);
+    let em = s.ja_font_size();
+    let t = || para_of(vec![tcy_of(vec![crate::doc::TcyPart::Text("2026".into())])]);
+    let extent = |p: &Para| {
+        let g = &p.glyphs;
+        let last = g.last().unwrap();
+        // 最後の字形の送り幅は、最初の字形との距離から推す（字形はすべて同じ数字の幅）。
+        let step = (last.block - g[0].block).0 / (g.len() as i64 - 1);
+        (g[0].block, Sp(last.block.0 + step))
+    };
+    let p = build(&s, &t());
+    assert_eq!(p.units[0].width, em);
+    assert!(p.glyphs.iter().all(|g| g.x_scale < Scaled::ONE));
+    let (a, b) = extent(&p);
+    assert!((b - a - em).0.abs() <= 4 && (a + b).0.abs() <= 4, "{a:?} {b:?}");
+    s.rules.tatechuyoko = crate::settings::TcyFit::Overflow;
+    let p = build(&s, &t());
+    assert_eq!(p.units[0].width, em);
+    assert!(p.glyphs.iter().all(|g| g.x_scale == Scaled::ONE));
+    let (a, b) = extent(&p);
+    assert!(b - a > em);
+}
+
+/// 縦中横の一部に付くルビは、その部分の上に横書きで、部分の中央に揃える。箱はルビの字の大きさだけ延びる。
+#[test]
+fn tatechuyoko_partial_ruby() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Tate, 20);
+    let em = s.ja_font_size();
+    let ruby = Ruby::new(RubyKind::Group { base: "2".into(), ruby: "に".into() });
+    let parts = vec![crate::doc::TcyPart::Text("1".into()), crate::doc::TcyPart::Ruby(ruby)];
+    let p = build(&s, &para_of(vec![tcy_of(parts)]));
+    assert_eq!(p.units[0].width, em + Sp(em.0 / 2));
+    let base: Vec<_> = p.glyphs.iter().filter(|g| g.size != Sp(em.0 / 2)).collect();
+    let r = p.glyphs.iter().find(|g| g.size == Sp(em.0 / 2)).unwrap();
+    // ルビは「2」の上：「2」の幅の中央に、ルビの字の中央が来る。
+    let two = (base[1].block, -base[0].block); // 「2」の範囲（中身は中心線に対して対称）
+    assert_eq!(r.block + Sp(em.0 / 4), Sp((two.0 + two.1).0 / 2));
+    assert!(r.inline < base[0].inline);
+}
+
+fn warichu_of(s: &str) -> Inline {
+    Inline { kind: InlineKind::Warichu(s.into()), source: SourceSpan::default() }
+}
+
+/// 割注の前後の括弧は割注始め・終わり括弧類（cl-28・cl-29）：全角の箱で、前・後ろの漢字・仮名とベタ。
+#[test]
+fn warichu_brackets() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let para = build(&s, &para_of(vec![text("本（"), warichu_of("割注"), text("）文")]));
+    assert_eq!(para.units[1].width, em);
+    assert_eq!(para.units[4].width, em);
+    assert_eq!(para.glue(para.seams[0].mid).natural, Sp::ZERO);
+    assert_eq!(para.glue(para.seams[4].mid).natural, Sp::ZERO);
+    // 割注始め括弧の後ろ・割注終わり括弧の前では改行しない。
+    assert!(!para.seams[1].breakable && !para.seams[3].breakable);
+    // 割注でない括弧は、今までどおり半角の箱。
+    let para = build(&s, &para_of(vec![text("本（文）")]));
+    assert_eq!(para.units[1].width, Sp(em.0 / 2));
+}
+
+/// 割注の二行（JLReq §3.4.2）：分けてよい位置のうち、二行目が一行目より長くならない、半分に最も近い所で
+/// 分ける。字の数が奇数なら一行目が一字多く、割注の幅は一行目の長さ（二行目は短いまま）。
+#[test]
+fn warichu_rows() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let em = s.ja_font_size();
+    let w = Sp(em.0 / 2); // 割注の字の大きさ
+    // 五字：一行目三字、二行目二字。割注の幅は三字分。
+    let para = build(&s, &para_of(vec![warichu_of("あいうえお"), text("本")]));
+    let g = &para.warichu[0];
+    assert_eq!(g.rows(0, 5), (3, Sp(w.0 * 3), Sp(w.0 * 2)));
+    let set = line::set_line(&para, 0, 5, Sp(em.0 * 20));
+    assert_eq!(set.positions[5], Sp(w.0 * 3));
+    let shifts: std::collections::HashMap<u32, (Sp, Sp)> =
+        para::warichu_layout(&para, 0, 5, &set.positions, Direction::Yoko, em).into_iter().collect();
+    let at = |u: usize| {
+        let gi = para.units[u].glyphs.start;
+        (set.positions[u] + para.glyphs[gi as usize].inline + shifts[&gi].0, shifts[&gi].1)
+    };
+    // 一行目は上、二行目は下。二行とも割注の始まりから字の大きさの間隔で並ぶ（詰まらない）。
+    assert_eq!(at(0), (Sp::ZERO, Sp(-em.0 / 4)));
+    assert_eq!(at(2), (Sp(w.0 * 2), Sp(-em.0 / 4)));
+    assert_eq!(at(3), (Sp::ZERO, Sp(em.0 / 4)));
+    assert_eq!(at(4), (w, Sp(em.0 / 4)));
+    // 読点の前では分けない（二行目を読点で始めない）。
+    let para = build(&s, &para_of(vec![warichu_of("ああ、いい")]));
+    assert_eq!(para.warichu[0].rows(0, 5).0, 3);
+}
+
+/// 割注の中の欧文は、欧文のフォントで、割注の大きさ（欧文の字の大きさの半分）で組む。
+#[test]
+fn warichu_latin() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Tate, 20);
+    let para = build(&s, &para_of(vec![warichu_of("和文 and Latin")]));
+    let latin: Vec<_> = para.glyphs.iter().filter(|g| g.face == para::FaceSel::Latin).collect();
+    assert_eq!(latin.len(), "andLatin".len());
+    assert!(latin.iter().all(|g| g.size == Sp(s.font_size.0 / 2) && g.rotated));
+    // 和文二字＋欧文二語。
+    assert_eq!(para.units.len(), 4);
+}

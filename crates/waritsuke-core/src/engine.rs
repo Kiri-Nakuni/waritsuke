@@ -162,21 +162,14 @@ impl Engine {
                 let (origin, center) = geometry.line_origin(page_no, k);
                 // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
                 let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
-                let mut n = 0;
-                while n <= set.last - set.start {
-                    let Some(group) = para.units[set.start + n].warichu else {
-                        n += 1;
-                        continue;
-                    };
-                    let len =
-                        para.units[set.start + n..=set.last].iter().take_while(|u| u.warichu == Some(group)).count();
-                    let units: Vec<usize> = (set.start + n..set.start + n + len).collect();
-                    let sh =
-                        para::warichu_layout(para, &units, &set.positions[n..n + len], s.direction, s.ja_font_size());
-                    let glyph_ids = units.iter().flat_map(|&u| para.units[u].glyphs.clone());
-                    shifts.extend(glyph_ids.zip(sh));
-                    n += len;
-                }
+                shifts.extend(para::warichu_layout(
+                    para,
+                    set.start,
+                    set.last,
+                    &set.positions,
+                    s.direction,
+                    s.ja_font_size(),
+                ));
                 // 熟語の中で改行した熟語ルビを、この行の部分だけで組み直す。
                 for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
                     shifts.entry(gi).or_default().0 += d;
@@ -201,14 +194,26 @@ impl Engine {
                         };
                         let glyph = PositionedGlyph { id: g.gid, x, y };
                         match &mut run {
-                            Some(r) if r.font == font && r.size == g.size && r.rotation == rotation => {
+                            Some(r)
+                                if r.font == font
+                                    && r.size == g.size
+                                    && r.rotation == rotation
+                                    && r.x_scale == g.x_scale =>
+                            {
                                 r.glyphs.push(glyph)
                             }
                             _ => {
                                 if let Some(r) = run.take() {
                                     items.push(DisplayItem::Glyphs(r));
                                 }
-                                run = Some(GlyphRun { font, size: g.size, rotation, glyphs: vec![glyph], source });
+                                run = Some(GlyphRun {
+                                    font,
+                                    size: g.size,
+                                    rotation,
+                                    x_scale: g.x_scale,
+                                    glyphs: vec![glyph],
+                                    source,
+                                });
                             }
                         }
                     }
@@ -348,6 +353,7 @@ fn fingerprint(w: Sp, hgt: Sp, items: &[DisplayItem]) -> u64 {
                 r.font.hash(&mut h);
                 r.size.hash(&mut h);
                 r.rotation.hash(&mut h);
+                r.x_scale.hash(&mut h);
                 r.glyphs.hash(&mut h);
                 r.source.hash(&mut h);
             }

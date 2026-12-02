@@ -239,8 +239,10 @@ fn ruby_position_option() {
 fn ruby_front_matter() {
     let s = doc(&format!("{FRONT}本文")).settings;
     assert_eq!(s.rules.ruby, waritsuke_core::RubyRules::default());
-    let src = FRONT.replace("---\nchars", "---\nrubyposition = kata\nrubyonkatakana = false\njukugo = jlreq\nchars");
-    let r = doc(&format!("{src}本文")).settings.rules.ruby;
+    let src = FRONT.replace("---\nchars", "---\nrubyposition = kata\nrubyonkatakana = false\njukugo = jlreq\ntatechuyoko = overflow\nchars");
+    let rules = doc(&format!("{src}本文")).settings.rules;
+    assert_eq!(rules.tatechuyoko, waritsuke_core::TcyFit::Overflow);
+    let r = rules.ruby;
     assert_eq!(r.position, RubyPosition::Kata);
     assert!(!r.overhang_katakana);
     assert_eq!(r.jukugo, waritsuke_core::JukugoMethod::Jlreq);

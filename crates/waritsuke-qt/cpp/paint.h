@@ -16,6 +16,9 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data);
 // 字形の並びを描く。座標と大きさは px。回転した並びは、並びごとに一度だけ座標系を回して描く。
 void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs);
 
+// ページの地（白い矩形）を描く。
+void paint_paper(QPainter* painter, double x, double y, double width, double height);
+
 // 確認用：白地の画像に描いて PNG に保存する。
 bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,
               rust::Slice<const PaintGlyph> glyphs);

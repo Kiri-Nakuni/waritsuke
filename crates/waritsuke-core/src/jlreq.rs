@@ -35,6 +35,8 @@ impl Class {
     pub const GROUPED_NUMERAL: Class = Class(24);
     pub const WESTERN_SPACE: Class = Class(26);
     pub const WESTERN: Class = Class(27);
+    pub const WARICHU_OPENING: Class = Class(28);
+    pub const WARICHU_CLOSING: Class = Class(29);
     pub const TATECHUYOKO: Class = Class(30);
 
     /// 附属書 B〜E の表の行・列として使うクラス。cl-17・cl-18 は表にないので cl-19 として引く

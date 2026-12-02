@@ -2,9 +2,16 @@
 
 Waritsuke の Qt の層（cxx-qt 0.10、Qt 6）。
 
-- `TypesetView`（QML、`import Waritsuke`）：テスト用の記法の原稿（`file`）を組版スレッドで組み、`page` 番目の
-  ページを項目の幅に合わせて描く。`focusBlock` はプレビューの方式で貪欲法にする段落。
-- `cpp/paint.h`：`waritsuke::register_font` と `waritsuke::paint_glyphs`。QPainter で描くので、Widgets からも使える。
+- `TypesetView`（QML、`import Waritsuke`）：テスト用の記法の原稿を組版スレッドで組み、`page` 番目のページを描く。
+  - 原稿：`text`（空でなければ。フォントのパスは `baseDir` から）か `file`。
+  - `text` の変更は `debounceMs`（既定 300 ms）の間に次の変更がなければ組む（打鍵のたびには組まない）。
+  - 倍率：`scaleMode` が `"width"`（項目の幅に合わせる）・`"page"`（ページの全体を収める）・`"fixed"`
+    （`zoom` px / pt）。`contentWidth`・`contentHeight` はその倍率でのページの大きさで、`Flickable` に入れるときに使う。
+  - `focusBlock` はプレビューの方式で貪欲法にする段落。
+- `TypesetDocument`（表示を持たない QObject）と `cpp/widget.h` の `waritsuke::TypesetWidget`（Widgets の項目）：
+  同じことを Widgets で行う。文書を一つ作り、項目に渡す。倍率は `setScaleMode`・`setZoom`。
+- `cpp/paint.h`：`waritsuke::register_font`・`paint_runs`・`paint_paper`。QPainter で描く関数。
+- テスト用のエディタ（`examples/editor.rs`）：左に原稿、右にプレビュー。開く・保存・ページ送り・倍率の切り替え。
 
 ## ビルド
 
@@ -16,6 +23,15 @@ sudo apt install qt6-base-dev qt6-declarative-dev lld \
   qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 ```
+
+## テスト用のエディタ
+
+```bash
+QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
+```
+
+原稿の中のフォントのパスは、原稿のフォルダからの相対で読む（無題のときは今のフォルダから）。
+`WARITSUKE_EDITOR_SNAPSHOT=<PNG のパス>` を付けると、3 秒後にウィンドウを画像に保存して閉じる（確認用）。
 
 ## 確認用
 

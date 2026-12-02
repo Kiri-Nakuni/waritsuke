@@ -14,6 +14,8 @@ pub mod ffi {
         font: u64,
         size: f64,
         rotated: bool,
+        /// 字形の横（字形自身の x 方向）の倍率。
+        x_scale: f64,
         start: usize,
         len: usize,
     }
@@ -41,6 +43,13 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_runs(painter: *mut QPainter, runs: &[PaintRun], glyphs: &[PaintGlyph]);
 
+        /// ページの地（白い矩形）を描く。座標は px。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64);
+
         /// 確認用：ページを白地の画像に描き、PNG に保存する。
         fn save_png(path: &str, width: i32, height: i32, runs: &[PaintRun], glyphs: &[PaintGlyph]) -> bool;
     }
@@ -65,9 +74,12 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
     for item in &page.items {
         let DisplayItem::Glyphs(run) = item else { continue };
         let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
+        let x_scale = f64::from(run.x_scale.0) / 65536.0;
         match runs.last_mut() {
-            Some(r) if r.font == font && r.size == size && r.rotated == rotated => r.len += run.glyphs.len(),
-            _ => runs.push(PaintRun { font, size, rotated, start: glyphs.len(), len: run.glyphs.len() }),
+            Some(r) if r.font == font && r.size == size && r.rotated == rotated && r.x_scale == x_scale => {
+                r.len += run.glyphs.len()
+            }
+            _ => runs.push(PaintRun { font, size, rotated, x_scale, start: glyphs.len(), len: run.glyphs.len() }),
         }
         glyphs.extend(run.glyphs.iter().map(|g| PaintGlyph { id: g.id, x: px(g.x), y: px(g.y) }));
     }

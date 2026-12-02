@@ -11,9 +11,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::doc::{InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
-use crate::length::{Length, Sp};
+use crate::length::{Length, Scaled, Sp};
 use crate::ruby::{self, PairAdv};
-use crate::settings::{Direction, Rules};
+use crate::settings::{Direction, Rules, TcyFit};
 use crate::shape::{Face, Flow, ShapedGlyph};
 
 /// 詰める処理の段階の数（第 1 段階は欧文間隔、第 2〜6 段階は表3）。
@@ -83,6 +83,8 @@ pub(crate) struct Glyph {
     pub gid: u32,
     /// 90° 回転して置く（縦組の欧文）。
     pub rotated: bool,
+    /// 字形の横（字形自身の x 方向）の倍率。縦中横を一字分に縮めるときだけ 1 でない。
+    pub x_scale: Scaled,
     pub inline: Sp,
     pub block: Sp,
 }
@@ -142,6 +144,117 @@ pub(crate) struct Para {
     /// 組版の前提を満たさない入力など（インライン要素の番号と説明）。
     pub problems: Vec<(u32, String)>,
     pub splits: Vec<Split>,
+    /// 割注（[`Unit::warichu`] の番号）。
+    pub warichu: Vec<WarichuGroup>,
+}
+
+/// 割注一つの、二行に分けるための値。量はすべて、割注の字の一行の中の量（箱の幅の 2 倍に当たる）。
+#[derive(Debug)]
+pub(crate) struct WarichuGroup {
+    /// 最初の字の箱の番号。
+    pub first: usize,
+    /// 字ごとの送り幅。
+    pub adv: Vec<Sp>,
+    /// 字間 i（字 i と i+1 の間）の、行の途中・行末・行頭の空き。
+    pub mid: Vec<Sp>,
+    pub end: Vec<Sp>,
+    pub head: Vec<Sp>,
+    pub breakable: Vec<bool>,
+    /// `pre[i]`：字 0..i の送り幅と、その後ろの字間（行の途中）の和。
+    pre: Vec<Sp>,
+}
+
+impl WarichuGroup {
+    fn start(first: usize) -> WarichuGroup {
+        WarichuGroup {
+            first,
+            adv: Vec::new(),
+            mid: Vec::new(),
+            end: Vec::new(),
+            head: Vec::new(),
+            breakable: Vec::new(),
+            pre: Vec::new(),
+        }
+    }
+
+    fn finish(mut self) -> WarichuGroup {
+        let mut acc = Sp::ZERO;
+        self.pre = vec![acc];
+        for (i, a) in self.adv.iter().enumerate() {
+            acc += *a + self.mid.get(i).copied().unwrap_or_default();
+            self.pre.push(acc);
+        }
+        self
+    }
+
+    /// 字 `x..y` を一行に並べた長さ（両端の空きを除く）。
+    fn len(&self, x: usize, y: usize) -> Sp {
+        self.pre[y] - self.pre[x] - self.mid.get(y - 1).copied().unwrap_or_default()
+    }
+
+    /// 字 `a..b` を二行に分ける（JLReq §3.4.2）。二行目の始まりの字 k と、一行目・二行目の長さを返す。
+    /// 分けてよい位置（本文と同じ禁則）のうち、二行目が一行目より長くならず、一行目が最も短い所で分ける。
+    /// そういう位置がなければ、字の数の半分（一行目を一字多く）で分ける。
+    pub fn rows(&self, a: usize, b: usize) -> (usize, Sp, Sp) {
+        if b - a == 1 {
+            return (b, self.adv[a], Sp::ZERO);
+        }
+        let row = |k: usize| (self.len(a, k) + self.end[k - 1], self.head[k - 1] + self.len(k, b));
+        for k in a + 1..b {
+            let (r1, r2) = row(k);
+            if self.breakable[k - 1] && r2 <= r1 {
+                return (k, r1, r2);
+            }
+        }
+        let k = a + (b - a).div_ceil(2);
+        let (r1, r2) = row(k);
+        (k, r1, r2)
+    }
+
+    /// 字 `a..b` の二行の、行の方向の長さ（長い方の行）。
+    pub fn width(&self, a: usize, b: usize) -> Sp {
+        let (_, r1, r2) = self.rows(a, b);
+        r1.max(r2)
+    }
+}
+
+impl Para {
+    /// 行 `start..=last` の中の割注の部分：（割注の番号、割注の中の字の範囲 a..b）。
+    pub fn warichu_segments(&self, start: usize, last: usize) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        if self.warichu.is_empty() {
+            return out;
+        }
+        let mut u = start;
+        while u <= last {
+            let Some(id) = self.units[u].warichu else {
+                u += 1;
+                continue;
+            };
+            let g = &self.warichu[id as usize];
+            let a = u - g.first;
+            let b = (g.first + g.adv.len()).min(last + 1) - g.first;
+            out.push((id as usize, a, b));
+            u = g.first + b;
+        }
+        out
+    }
+
+    /// 割注の部分の、二行に組んだ幅と、行分割が数える幅（箱と字間の和）との差。`ends_line` は、部分の最後の字が
+    /// 行の最後の箱であること（最後の字間を行末の形 `before_end` で数える）。
+    pub fn warichu_extra(&self, id: usize, a: usize, b: usize, ends_line: bool) -> Sp {
+        let g = &self.warichu[id];
+        let mut counted = Sp::ZERO;
+        for i in a..b {
+            counted += self.units[g.first + i].width;
+            if i + 1 < b {
+                let seam = &self.seams[g.first + i];
+                let gap = if ends_line && i + 2 == b { seam.before_end } else { seam.mid };
+                counted += self.glue(gap).natural + gap.kern;
+            }
+        }
+        g.width(a, b) - counted
+    }
 }
 
 impl Para {
@@ -219,6 +332,8 @@ struct Atom {
     /// 最初・最後の字（禁則の段階による許容、分離禁止文字の並びの判定のため）。字のない箱は `'\0'`。
     first: char,
     last: char,
+    /// 約物を半角の箱にしたときの、元の箱の幅と字形を動かした量（割注の括弧にするとき元に戻すため）。
+    halved: Option<(Sp, Sp)>,
 }
 
 /// 字形の置き方（`Builder::place`）。
@@ -336,7 +451,7 @@ impl Builder<'_, '_> {
                     (pen + x, center - to_baseline + y, true)
                 }
             };
-            out.push(Glyph { face: sel, size, gid: g.gid, rotated, inline, block });
+            out.push(Glyph { face: sel, size, gid: g.gid, rotated, x_scale: Scaled::ONE, inline, block });
             pen += face.to_sp(g.advance, size);
         }
         self.glyphs.extend(out);
@@ -453,9 +568,14 @@ impl Builder<'_, '_> {
             let cluster = shaped[k].cluster;
             let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
             let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
-            let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+            let mut class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+            // 割注のすぐ後ろの終わり括弧類は、割注終わり括弧類（JLReq §3.4.2）。全角の箱のまま組む。
+            if class == Class::CLOSING && self.after_warichu() {
+                class = Class::WARICHU_CLOSING;
+            }
             let (glyphs, advance) = self.place(FaceSel::Ja, &shaped[k..end], size, Sp::ZERO, Sp::ZERO, how);
             let mut width = advance;
+            let mut halved = None;
             // 約物は半角の箱にし、字形の墨を箱に合わせて動かす（JLReq §2.5.3）。全角の字形のときだけ。
             if let Some(offset) = class.half_width_ink_offset()
                 && !rotated
@@ -463,6 +583,7 @@ impl Builder<'_, '_> {
             {
                 width = size.half();
                 let shift = size.eighths(offset);
+                halved = Some((advance, shift));
                 for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
                     g.inline -= shift;
                 }
@@ -478,9 +599,17 @@ impl Builder<'_, '_> {
                 false,
                 (Sp::ZERO, Sp::ZERO),
             );
+            if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+                a.halved = halved;
+            }
             self.mark_chars(&text[cluster as usize..cluster as usize + c.len_utf8()]);
             k = end;
         }
+    }
+
+    /// 直前の箱が割注の字か（間に空き・強制空白があれば違う）。
+    fn after_warichu(&self) -> bool {
+        matches!(self.pieces.last(), Some(Piece::Atom(a)) if a.unit.warichu.is_some())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -505,6 +634,7 @@ impl Builder<'_, '_> {
             overhang,
             first: '\0',
             last: '\0',
+            halved: None,
         }));
     }
 
@@ -546,8 +676,13 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// 縦中横。縦組では中身を横書きで整形し、一字分の高さに置く（字の幅の中央を行の中心線に合わせる）。
-    /// 中身のルビは、縦中横の右に、縦中横の中央に揃えて置く。横組では普通の文字列とルビとして組む。
+    /// 縦中横（JLReq §3.2.5）。縦組では中身を横書きで整形し、一字分の高さに置く（中身の幅の中央を行の中心線に
+    /// 合わせる）。中身が一字分より広ければ、設定により横に縮めるか、そのまま前後の行に重ねる。
+    ///
+    /// ルビ：中身の全体に付くルビは、縦中横の右に縦書きで、縦中横の中央に揃えて置く（親文字一字と同じ）。
+    /// 中身の一部に付くルビは、右に置くとどの部分に付くかが分からないので、その部分の上に横書きで、部分の
+    /// 中央に揃えて置く（JLReq に定めがない。縦中横の箱をルビの字の大きさだけ上に延ばす）。
+    /// 横組では普通の文字列とルビとして組む。
     fn tcy(&mut self, parts: &[TcyPart], idx: u32) {
         if self.cx.direction == Direction::Yoko {
             for p in parts {
@@ -560,56 +695,70 @@ impl Builder<'_, '_> {
         }
         let cx = self.cx;
         let em = cx.ja_size;
-        let mut base = String::new();
-        let mut ruby = String::new();
+        let rs = cx.ruby_size();
+        // 部分の列（文字列と、付くルビ）。モノルビ・熟語ルビは親文字一字ずつの部分にする。
+        let mut segs: Vec<(String, Option<String>)> = Vec::new();
         for p in parts {
             match p {
-                TcyPart::Text(t) => base.push_str(t),
-                TcyPart::Ruby(Ruby { kind: RubyKind::Group { base: b, ruby: r }, .. }) => {
-                    base.push_str(b);
-                    ruby.push_str(r);
+                TcyPart::Text(t) => segs.push((t.clone(), None)),
+                TcyPart::Ruby(Ruby { kind: RubyKind::Group { base, ruby }, .. }) => {
+                    segs.push((base.clone(), Some(ruby.clone())))
                 }
                 TcyPart::Ruby(Ruby { kind: RubyKind::Mono(pairs) | RubyKind::Jukugo(pairs), .. }) => {
-                    for pr in pairs {
-                        base.push_str(&pr.base);
-                        ruby.push_str(&pr.ruby);
-                    }
+                    segs.extend(pairs.iter().map(|p| (p.base.clone(), Some(p.ruby.clone()))))
                 }
             }
         }
-        // 欧文の字は欧文のフォント、それ以外は和文のフォントで、横書きで整形する。
+        let whole = segs.len() == 1 && segs[0].1.is_some();
+        // 欧文の字は欧文のフォント、それ以外は和文のフォントで、横書きで整形する。部分ごとに、中身の中の範囲を
+        // 記録する。
         let mut runs: Vec<(FaceSel, Sp, Vec<ShapedGlyph>)> = Vec::new();
-        let mut start = 0;
-        let mut cur = None;
-        let mut flush = |this: &mut Self, s: &str, latin: bool| {
-            let (sel, size) = if latin { (FaceSel::Latin, cx.latin_size) } else { (FaceSel::Ja, em) };
-            let shaped = this.face(sel).shape(s, Flow::Horizontal, !latin);
-            this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
-            runs.push((sel, size, shaped));
-        };
-        for (i, c) in base.char_indices() {
-            let latin = jlreq::classify(c).is_western();
-            if cur.is_some_and(|l| l != latin) {
-                flush(self, &base[start..i], cur.unwrap());
-                start = i;
+        let mut ranges: Vec<(Sp, Sp)> = Vec::new();
+        let mut pen = Sp::ZERO;
+        for (text, _) in &segs {
+            let from = pen;
+            let mut start = 0;
+            let mut cur = None;
+            let mut flush = |this: &mut Self, s: &str, latin: bool, pen: &mut Sp| {
+                let (sel, size) = if latin { (FaceSel::Latin, cx.latin_size) } else { (FaceSel::Ja, em) };
+                let shaped = this.face(sel).shape(s, Flow::Horizontal, !latin);
+                this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
+                *pen += shaped.iter().map(|g| this.face(sel).to_sp(g.advance, size)).sum::<Sp>();
+                runs.push((sel, size, shaped));
+            };
+            for (i, c) in text.char_indices() {
+                let latin = jlreq::classify(c).is_western();
+                if cur.is_some_and(|l| l != latin) {
+                    flush(self, &text[start..i], cur.unwrap(), &mut pen);
+                    start = i;
+                }
+                cur = Some(latin);
             }
-            cur = Some(latin);
+            if let Some(l) = cur {
+                flush(self, &text[start..], l, &mut pen);
+            }
+            ranges.push((from, pen));
         }
-        if let Some(l) = cur {
-            flush(self, &base[start..], l);
-        }
-        let hw: Sp = runs
-            .iter()
-            .flat_map(|(sel, size, g)| g.iter().map(move |g| (*sel, *size, g.advance)))
-            .map(|(sel, size, a)| self.face(sel).to_sp(a, size))
-            .sum();
-        let ruby_shaped = cx.ja.shape(&ruby, Flow::Vertical, true);
-        let rw: Sp = ruby_shaped.iter().map(|g| cx.ja.to_sp(g.advance, cx.ruby_size())).sum();
-        let width = em.max(rw);
-        let cell = (width - em).half();
+        let hw = pen;
+        // 一字分より広ければ縮める（設定による）。
+        let x_scale = if cx.rules.tatechuyoko == TcyFit::Compress && hw > em {
+            Scaled(((i128::from(em.0) << 16) / i128::from(hw.0)) as i32)
+        } else {
+            Scaled::ONE
+        };
+        let sx = |v: Sp| v.scale(x_scale);
+        let shw = sx(hw);
+        let ruby_whole = if whole { segs[0].1.clone() } else { None };
+        let ruby_shaped = ruby_whole.as_deref().map(|r| cx.ja.shape(r, Flow::Vertical, true));
+        let rw: Sp = ruby_shaped.iter().flatten().map(|g| cx.ja.to_sp(g.advance, rs)).sum();
+        let partial = !whole && segs.iter().any(|s| s.1.is_some());
+        // 一部に付くルビの分だけ、箱を上に延ばす。
+        let top = if partial { rs } else { Sp::ZERO };
+        let width = em.max(rw) + top;
+        let cell = (em.max(rw) - em).half() + top;
         let baseline = cell + em.half() + cx.ja_baseline(em);
         let first = self.glyphs.len() as u32;
-        let mut pen = -hw.half();
+        let mut pen = -shw.half();
         for (sel, size, shaped) in &runs {
             let face = match sel {
                 FaceSel::Ja => cx.ja,
@@ -621,45 +770,148 @@ impl Builder<'_, '_> {
                     size: *size,
                     gid: g.gid,
                     rotated: false,
+                    x_scale,
                     inline: baseline - face.to_sp(g.y_offset, *size),
-                    block: pen + face.to_sp(g.x_offset, *size),
+                    block: pen + sx(face.to_sp(g.x_offset, *size)),
                 };
-                pen += face.to_sp(g.advance, *size);
+                pen += sx(face.to_sp(g.advance, *size));
                 self.glyphs.push(glyph);
             }
         }
-        if !ruby.is_empty() {
-            let center = hw.half().max(em.half()) + cx.ruby_size().half();
-            self.place_ja(&ruby_shaped, cx.ruby_size(), center, (width - rw).half());
+        if let Some(shaped) = &ruby_shaped {
+            let center = shw.half().max(em.half()) + rs.half();
+            self.place_ja(shaped, rs, center, (width - rw).half());
+        }
+        if partial {
+            let ruby_baseline = rs.half() + cx.ja_baseline(rs);
+            for ((_, ruby), (a, b)) in segs.iter().zip(&ranges) {
+                let Some(ruby) = ruby else { continue };
+                let shaped = cx.ja.shape(ruby, Flow::Horizontal, true);
+                self.report_missing(&shaped, ruby, idx, "和文");
+                let w: Sp = shaped.iter().map(|g| cx.ja.to_sp(g.advance, rs)).sum();
+                let mut pen = -shw.half() + sx(*a) + (sx(*b - *a) - w).half();
+                for g in &shaped {
+                    self.glyphs.push(Glyph {
+                        face: FaceSel::Ja,
+                        size: rs,
+                        gid: g.gid,
+                        rotated: false,
+                        x_scale: Scaled::ONE,
+                        inline: ruby_baseline - cx.ja.to_sp(g.y_offset, rs),
+                        block: pen + cx.ja.to_sp(g.x_offset, rs),
+                    });
+                    pen += cx.ja.to_sp(g.advance, rs);
+                }
+            }
         }
         let glyphs = first..self.glyphs.len() as u32;
         let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
         self.push_atom(unit, Class::TATECHUYOKO, Class::TATECHUYOKO, em, None, false, (Sp::ZERO, Sp::ZERO));
     }
 
-    /// 割注。字は本文の半分の大きさで、字ごとに箱を作る。二行に組むので、箱の幅は字の送り幅の半分にする。
+    /// 割注（JLReq §3.4）。字は本文の半分の大きさで、和文は字ごと、欧文は語ごとに箱を作る。二行に組むので、
+    /// 箱の幅は送り幅の半分にする（行の幅の正しい値は、行ごとに二行に分けて行分割が求める。`WarichuGroup`）。
     /// 字の置き場所（どちらの行か、行の方向の位置）は行が決まるまで決まらないので、ここでは行の中心線に
     /// 置いておき、行の確定の後で [`warichu_layout`] が組み直す。
+    ///
+    /// 直前の始め括弧類は割注始め括弧類（cl-28）にし、全角の箱に戻す（表1 で前の字とベタになる）。
     fn warichu(&mut self, text: &str, idx: u32) {
         let cx = self.cx;
         let size = cx.ruby_size();
+        let latin_size = Sp(cx.latin_size.0 / 2);
         let group = self.next_group;
         self.next_group += 1;
-        let shaped = cx.ja.shape(text, self.flow_ja(), true);
-        self.report_missing(&shaped, text, idx, "和文");
-        let mut k = 0;
-        while k < shaped.len() {
-            let cluster = shaped[k].cluster;
-            let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
-            let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
-            let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
-            let (glyphs, advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO);
-            let unit =
-                Unit { width: advance.half(), glyphs, inline: idx, hang: Sp::ZERO, warichu: Some(group), split: None };
-            // 割注の中の字の間は、表2 の禁則に従って改行できる（同じ群でも改行してよい）。
-            self.push_atom(unit, class, class, size, Some(group), true, (Sp::ZERO, Sp::ZERO));
-            self.mark_chars(&text[cluster as usize..cluster as usize + c.len_utf8()]);
-            k = end;
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut()
+            && a.right == Class::OPENING
+            && a.unit.warichu.is_none()
+        {
+            a.left = Class::WARICHU_OPENING;
+            a.right = Class::WARICHU_OPENING;
+            if let Some((width, shift)) = a.halved.take() {
+                a.unit.width = width;
+                for g in &mut self.glyphs[a.unit.glyphs.start as usize..a.unit.glyphs.end as usize] {
+                    g.inline += shift;
+                }
+            }
+        }
+        // 和文の部分と欧文の部分に分ける。
+        let mut start = 0;
+        let mut latin = None;
+        let mut runs = Vec::new();
+        for (i, c) in text.char_indices() {
+            let l = jlreq::classify(c).is_western();
+            if latin.is_some_and(|x| x != l) {
+                runs.push((&text[start..i], latin.unwrap()));
+                start = i;
+            }
+            latin = Some(l);
+        }
+        if let Some(l) = latin {
+            runs.push((&text[start..], l));
+        }
+        for (run, is_latin) in runs {
+            if is_latin {
+                for (k, word) in run.split(' ').enumerate() {
+                    if k > 0 {
+                        self.pieces.push(Piece::Space);
+                    }
+                    if word.is_empty() {
+                        continue;
+                    }
+                    let shaped = cx.latin.shape(word, Flow::Horizontal, false);
+                    self.report_missing(&shaped, word, idx, "欧文");
+                    let how = match cx.direction {
+                        Direction::Yoko => Placement::Horizontal { baseline_size: size },
+                        Direction::Tate => Placement::Rotated,
+                    };
+                    let (glyphs, advance) = self.place(FaceSel::Latin, &shaped, latin_size, Sp::ZERO, Sp::ZERO, how);
+                    let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
+                    let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
+                    let unit = Unit {
+                        width: advance.half(),
+                        glyphs,
+                        inline: idx,
+                        hang: Sp::ZERO,
+                        warichu: Some(group),
+                        split: None,
+                    };
+                    self.push_atom(unit, class, class, latin_size, Some(group), true, (Sp::ZERO, Sp::ZERO));
+                    self.mark_chars(word);
+                }
+                continue;
+            }
+            let shaped = cx.ja.shape(run, self.flow_ja(), true);
+            self.report_missing(&shaped, run, idx, "和文");
+            let mut k = 0;
+            while k < shaped.len() {
+                let cluster = shaped[k].cluster;
+                let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
+                let c = run[cluster as usize..].chars().next().expect("クラスタの先頭の字");
+                let class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+                let (glyphs, mut advance) = self.place_ja(&shaped[k..end], size, Sp::ZERO, Sp::ZERO);
+                // 割注の中の約物も、本文と同じく半角の箱にする（JLReq §3.4.2）。
+                if let Some(offset) = class.half_width_ink_offset()
+                    && advance.0 * 10 >= size.0 * 9
+                {
+                    advance = size.half();
+                    let shift = size.eighths(offset);
+                    for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+                        g.inline -= shift;
+                    }
+                }
+                let unit = Unit {
+                    width: advance.half(),
+                    glyphs,
+                    inline: idx,
+                    hang: Sp::ZERO,
+                    warichu: Some(group),
+                    split: None,
+                };
+                // 割注の中の字の間は、表2 の禁則に従って改行できる（同じ群でも改行してよい）。
+                self.push_atom(unit, class, class, size, Some(group), true, (Sp::ZERO, Sp::ZERO));
+                self.mark_chars(&run[cluster as usize..cluster as usize + c.len_utf8()]);
+                k = end;
+            }
         }
     }
 
@@ -865,7 +1117,9 @@ impl Builder<'_, '_> {
             .enumerate()
             .filter_map(|(k, p)| if let Piece::Atom(a) = p { Some((k, a)) } else { None })
             .collect();
-        let space = self.space_glue();
+        let space = self.space_glue(cx.latin_size);
+        let warichu_space = self.space_glue(Sp(cx.latin_size.0 / 2));
+        let mut groups: Vec<(u32, WarichuGroup)> = Vec::new();
         for (n, &(k, a)) in atoms.iter().enumerate() {
             units.push(a.unit.clone());
             let Some(&(k2, b)) = atoms.get(n + 1) else { break };
@@ -879,8 +1133,48 @@ impl Builder<'_, '_> {
                 }
             }
             let next = atoms.get(n + 2).map(|x| x.1);
-            seams.push(self.seam(a, b, kern, spaces, &space, next, &mut glues));
+            let in_warichu = a.unit.warichu.is_some() && a.unit.warichu == b.unit.warichu;
+            let sp = if in_warichu { &warichu_space } else { &space };
+            let mut seam = self.seam(a, b, kern, spaces, sp, next, &mut glues);
+            if in_warichu {
+                // 割注の中の字間：一行の中の量を記録し、行分割には半分（二行で分け合う）を数える。
+                let id = a.unit.warichu.expect("割注");
+                if groups.last().is_none_or(|g| g.0 != id) {
+                    groups.push((id, WarichuGroup::start(units.len() - 1)));
+                }
+                let g = &mut groups.last_mut().expect("入れた").1;
+                let nat = |gap: Gap| glues.list[gap.glue as usize].natural + gap.kern;
+                g.adv.push(a.unit.width + a.unit.width);
+                g.mid.push(nat(seam.mid));
+                g.end.push(nat(seam.end));
+                g.head.push(nat(seam.head));
+                g.breakable.push(seam.breakable);
+                seam.mid = glues.halve(seam.mid);
+                seam.before_end = glues.halve(seam.before_end);
+            } else if let Some(id) = a.unit.warichu {
+                // 割注の最後の字。
+                if groups.last().is_none_or(|g| g.0 != id) {
+                    groups.push((id, WarichuGroup::start(units.len() - 1)));
+                }
+                groups.last_mut().expect("入れた").1.adv.push(a.unit.width + a.unit.width);
+            }
+            seams.push(seam);
         }
+        // 段落の最後の箱が割注の字なら、その送り幅を足す。
+        if let Some(&(_, last)) = atoms.last()
+            && let Some(id) = last.unit.warichu
+        {
+            if groups.last().is_none_or(|g| g.0 != id) {
+                groups.push((id, WarichuGroup::start(units.len() - 1)));
+            }
+            groups.last_mut().expect("入れた").1.adv.push(last.unit.width + last.unit.width);
+        }
+        // 割注の番号を、`Para::warichu` の番号に付け直す。
+        let ids: HashMap<u32, u32> = groups.iter().enumerate().map(|(k, g)| (g.0, k as u32)).collect();
+        for u in &mut units {
+            u.warichu = u.warichu.map(|id| ids[&id]);
+        }
+        let warichu: Vec<WarichuGroup> = groups.into_iter().map(|(_, g)| g.finish()).collect();
         let (start, finish) = match (atoms.first(), atoms.last()) {
             (Some(&(_, first)), Some(&(_, last))) => {
                 let indent = cx.resolve(cx.rules.indent);
@@ -912,13 +1206,12 @@ impl Builder<'_, '_> {
             });
         }
         let problems = std::mem::take(&mut self.problems);
-        Para { units, seams, start, finish, glues: glues.list, glyphs: self.glyphs, problems, splits }
+        Para { units, seams, start, finish, glues: glues.list, glyphs: self.glyphs, problems, splits, warichu }
     }
 
     /// 欧文間隔（cl-26）のグルー：欧文のフォントの空白の幅。第 1 段階で四分まで詰め、二分まで空ける。
-    fn space_glue(&self) -> GlueSpec {
+    fn space_glue(&self, size: Sp) -> GlueSpec {
         let cx = self.cx;
-        let size = cx.latin_size;
         let natural: Sp =
             cx.latin.shape(" ", Flow::Horizontal, false).iter().map(|g| cx.latin.to_sp(g.advance, size)).sum();
         let mut g = GlueSpec { natural, stretch_weight: size, ..GlueSpec::default() };
@@ -1093,6 +1386,17 @@ impl Interner {
     fn gap(&mut self, g: GlueSpec) -> Gap {
         Gap { glue: self.id(g), kern: Sp::ZERO }
     }
+
+    /// 空きを半分にする（伸び縮みの量も）。
+    fn halve(&mut self, gap: Gap) -> Gap {
+        let mut g = self.list[gap.glue as usize];
+        g.natural = g.natural.half();
+        for v in g.shrink.iter_mut().chain(g.stretch.iter_mut()) {
+            *v = v.half();
+        }
+        g.stretch_weight = g.stretch_weight.half();
+        Gap { glue: self.id(g), kern: gap.kern.half() }
+    }
 }
 
 /// 熟語の中で改行した熟語ルビを、行ごとに組み直す（行の確定の後に呼ぶ）。`units` は行の箱の範囲、
@@ -1128,34 +1432,49 @@ pub(crate) fn split_shifts(para: &Para, units: std::ops::RangeInclusive<usize>, 
 
 /// 割注の字の、行の中での置き場所（行の確定の後に呼ぶ）。
 ///
-/// `units` は一つの行の中の、同じ割注の続いた箱（`positions` はその行頭からの位置）。字を前半と後半に分け、
-/// 前半を一行目（横組は上、縦組は右）、後半を二行目に置く。字の数が奇数なら一行目を一字多くする。
-/// 二行はどちらも、箱の並びの始まりから終わりまでに均等に並べる。戻り値は字形ごとの
-/// （行の方向のずれ、行送りの方向のずれ）で、箱の中の字形の位置に足す。
+/// 行 `start..=last`（`positions` はその行頭からの位置）の中の割注の部分ごとに、字を二行に分け
+/// （[`WarichuGroup::rows`]）、一行目（横組は上、縦組は右）と二行目に置く。二行は部分の始まりから並べ、
+/// 行の調整で部分の幅が変わったら、同じ比で字間を伸び縮みさせる（二行目は一行目より短いまま）。戻り値は
+/// 字形ごとの（行の方向のずれ、行送りの方向のずれ）で、箱の中の字形の位置に足す。
 pub(crate) fn warichu_layout(
     para: &Para,
-    units: &[usize],
+    start: usize,
+    last: usize,
     positions: &[Sp],
     direction: Direction,
     ja_size: Sp,
-) -> Vec<(Sp, Sp)> {
-    let n = units.len();
-    let start = positions[0];
-    let end = positions[n - 1] + para.units[units[n - 1]].width;
-    let rows = n.div_ceil(2);
-    let pitch = Sp((end - start).0 / rows as i64);
+) -> Vec<(u32, (Sp, Sp))> {
     let half = Sp(ja_size.0 / 4); // 割注の字の大きさ（本文の半分）の半分
     let mut out = Vec::new();
-    for (k, &u) in units.iter().enumerate() {
-        let (row, col) = if k < rows { (0, k) } else { (1, k - rows) };
-        let target = start + Sp(pitch.0 * col as i64);
-        let block = match (row, direction) {
-            (0, Direction::Yoko) | (1, Direction::Tate) => -half,
-            _ => half,
+    for (id, a, b) in para.warichu_segments(start, last) {
+        let g = &para.warichu[id];
+        let (k, r1, r2) = g.rows(a, b);
+        let natural = r1.max(r2);
+        let first = g.first + a;
+        let end_unit = g.first + b - 1;
+        let from = positions[first - start];
+        let to =
+            positions[end_unit - start] + para.units[end_unit].width + para.warichu_extra(id, a, b, end_unit == last);
+        let span = to - from;
+        let scaled = |v: Sp| {
+            if natural.0 == 0 { v } else { Sp((i128::from(v.0) * i128::from(span.0) / i128::from(natural.0)) as i64) }
         };
-        let shift = target - positions[k];
-        for _ in para.units[u].glyphs.clone() {
-            out.push((shift, block));
+        let mut pen = Sp::ZERO;
+        for i in a..b {
+            if i == k {
+                pen = g.head[k - 1];
+            }
+            let row = usize::from(i >= k);
+            let block = match (row, direction) {
+                (0, Direction::Yoko) | (1, Direction::Tate) => -half,
+                _ => half,
+            };
+            let u = g.first + i;
+            let shift = from + scaled(pen) - positions[u - start];
+            for gi in para.units[u].glyphs.clone() {
+                out.push((gi, (shift, block)));
+            }
+            pen += g.adv[i] + g.mid.get(i).copied().unwrap_or_default();
         }
     }
     out

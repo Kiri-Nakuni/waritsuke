@@ -9,13 +9,14 @@ Window {
     title: "Waritsuke プレビュー"
     color: "#808080"
 
+    // ページの全体を窓に収める（scaleMode: "width" は幅に合わせる、"fixed" は zoom px / pt）。
     TypesetView {
         id: view
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, (parent.height - 40) * 105 / 148)
-        height: width * 148 / 105
+        anchors.fill: parent
+        anchors.margins: 20
+        anchors.bottomMargin: 30
+        scaleMode: "page"
         file: Qt.application.arguments.length > 1 ? Qt.application.arguments[1] : ""
-        fillColor: "white"
     }
 
     Text {

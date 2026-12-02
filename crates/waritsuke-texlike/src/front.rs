@@ -5,7 +5,7 @@
 
 use waritsuke_core::{
     Direction, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, PageMode, PaperSize, Reduction, RubyPosition,
-    RubyRules, Rules, Scaled, SourceSpan, Sp,
+    RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -91,6 +91,7 @@ struct Raw {
     ruby_position: Option<RubyPosition>,
     ruby_katakana: Option<bool>,
     jukugo: Option<JukugoMethod>,
+    tcy: Option<TcyFit>,
 }
 
 impl Raw {
@@ -168,6 +169,11 @@ impl Raw {
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
+            "tatechuyoko" => put(
+                &mut self.tcy,
+                choose(key, value, &[("compress", TcyFit::Compress), ("overflow", TcyFit::Overflow)]).map_err(&err)?,
+                dup,
+            ),
             "jukugo" => put(
                 &mut self.jukugo,
                 choose(key, value, &[("jis", JukugoMethod::Jis), ("jlreq", JukugoMethod::Jlreq)]).map_err(&err)?,
@@ -234,6 +240,7 @@ impl Raw {
                     overhang_katakana: self.ruby_katakana.unwrap_or(true),
                     jukugo: self.jukugo.unwrap_or_default(),
                 },
+                tatechuyoko: self.tcy.unwrap_or_default(),
             },
             ja_font,
             latin_font,

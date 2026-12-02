@@ -1,0 +1,132 @@
+//! QML の項目と Widgets の項目が共有する、組版の依頼と描画の倍率の処理。
+//!
+//! 組版はエンジンを持つ組版スレッドで行い、結果（`Arc<Layout>`）を GUI スレッドへ送る。依頼が重なったら、
+//! 最後の依頼の結果だけを使う（世代の番号で古い結果を捨てる）。原稿の文字列の変更は、待ち時間（`delay`）の間
+//! 次の変更がなければ組む（打鍵のたびには組まない）。
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use waritsuke_core::{Engine, Layout, Mode, Page};
+
+use crate::paint::{PaintGlyph, PaintRun, page_runs};
+
+/// 原稿の在りか。
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// ファイル。フォントのパスはファイルのフォルダから。
+    File(String),
+    /// 文字列。フォントのパスは `base` のフォルダから。
+    Text { text: String, base: String },
+}
+
+/// 組版の依頼の状態。
+#[derive(Default)]
+pub struct Preview {
+    /// 組版スレッドと共有するエンジン（段落のキャッシュを持つので、組み直しの間で使い回す）。
+    engine: Arc<Mutex<Engine>>,
+    /// 最後に受け取った組版の結果。
+    pub layout: Option<Arc<Layout>>,
+    /// 依頼の世代。
+    request: Arc<AtomicU64>,
+}
+
+impl Preview {
+    /// 組版を依頼する。`delay` だけ待って次の依頼がなければ組み、結果を `deliver` に渡す（組版スレッドから
+    /// 呼ぶので、GUI スレッドへ送るのは `deliver` の役目）。新しい依頼が来ていれば、何も渡さない。
+    pub fn request<F>(&self, source: Source, focus: Option<usize>, delay: Duration, deliver: F)
+    where
+        F: FnOnce(Result<Arc<Layout>, String>) + Send + 'static,
+    {
+        let engine = self.engine.clone();
+        let request = self.request.clone();
+        let generation = request.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let current = || request.load(Ordering::SeqCst) == generation;
+            if !current() {
+                return;
+            }
+            let result = typeset(&source, focus, &engine);
+            if current() {
+                deliver(result);
+            }
+        });
+    }
+}
+
+/// 描画の倍率の決め方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleMode {
+    /// ページの幅を描画の領域の幅に合わせる。
+    FitWidth,
+    /// ページの全体を描画の領域に収める（中央に置く）。
+    FitPage,
+    /// 決まった倍率（px / pt）。領域より小さければ中央に置く。
+    Fixed,
+}
+
+impl ScaleMode {
+    /// `"width"`・`"page"`・`"fixed"`。知らない名前は `FitWidth`。
+    pub fn parse(name: &str) -> ScaleMode {
+        match name {
+            "page" => ScaleMode::FitPage,
+            "fixed" => ScaleMode::Fixed,
+            _ => ScaleMode::FitWidth,
+        }
+    }
+}
+
+fn pt(sp: waritsuke_core::Sp) -> f64 {
+    sp.0 as f64 / 65536.0
+}
+
+/// ページを幅 `w`・高さ `h`（px）の領域に描くときの、倍率（px / pt）とページの左上の位置。
+pub fn placement(page: &Page, mode: ScaleMode, zoom: f64, w: f64, h: f64) -> (f64, f64, f64) {
+    let (pw, ph) = (pt(page.width), pt(page.height));
+    let scale = match mode {
+        ScaleMode::FitWidth => w / pw,
+        ScaleMode::FitPage => (w / pw).min(h / ph),
+        ScaleMode::Fixed => zoom,
+    };
+    let x = ((w - pw * scale) / 2.0).max(0.0);
+    let y = if mode == ScaleMode::FitWidth { 0.0 } else { ((h - ph * scale) / 2.0).max(0.0) };
+    (scale, x, y)
+}
+
+/// ページを描画の列にする（`placement` の倍率と位置で）。戻り値の最後はページの矩形（px）。
+pub fn page_paint(
+    page: &Page,
+    mode: ScaleMode,
+    zoom: f64,
+    w: f64,
+    h: f64,
+) -> (Vec<PaintRun>, Vec<PaintGlyph>, [f64; 4]) {
+    let (scale, x, y) = placement(page, mode, zoom, w, h);
+    let (runs, mut glyphs) = page_runs(page, scale);
+    for g in &mut glyphs {
+        g.x += x;
+        g.y += y;
+    }
+    (runs, glyphs, [x, y, pt(page.width) * scale, pt(page.height) * scale])
+}
+
+/// 原稿を読み、組む（組版スレッドで呼ぶ）。
+fn typeset(source: &Source, focus: Option<usize>, engine: &Mutex<Engine>) -> Result<Arc<Layout>, String> {
+    let (text, base) = match source {
+        Source::File(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            (text, Path::new(path).parent().unwrap_or(Path::new(".")).to_path_buf())
+        }
+        Source::Text { text, base } => (text.clone(), Path::new(base).to_path_buf()),
+    };
+    let manuscript = waritsuke_texlike::parse(&text)
+        .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
+    let doc = manuscript.into_document(|p| std::fs::read(base.join(p))).map_err(|e| format!("フォント：{e}"))?;
+    let mut engine = engine.lock().map_err(|_| "エンジンが使えない".to_owned())?;
+    Ok(Arc::new(engine.layout(&doc, Mode::Preview { focus })))
+}

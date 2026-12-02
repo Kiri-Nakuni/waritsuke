@@ -61,22 +61,32 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
         for (std::size_t k = r.start; k < r.start + r.len; ++k) {
             const PaintGlyph& g = glyphs[k];
             ids.append(g.id);
-            // 時計回りに 90° 回した座標系では、ページの (x, y) は (y, -x) になる。
-            positions.append(r.rotated ? QPointF(g.y, -g.x) : QPointF(g.x, g.y));
+            // 時計回りに 90° 回した座標系では、ページの (x, y) は (y, -x) になる。横に縮めた座標系では x を倍率で割る。
+            QPointF p = r.rotated ? QPointF(g.y, -g.x) : QPointF(g.x, g.y);
+            positions.append(QPointF(p.x() / r.x_scale, p.y()));
         }
         QGlyphRun run;
         run.setRawFont(raw);
         run.setGlyphIndexes(ids);
         run.setPositions(positions);
-        if (r.rotated) {
+        const bool transformed = r.rotated || r.x_scale != 1.0;
+        if (transformed) {
             painter->save();
-            painter->rotate(90);
-            painter->drawGlyphRun(QPointF(0, 0), run);
+            if (r.rotated) {
+                painter->rotate(90);
+            }
+            painter->scale(r.x_scale, 1.0);
+        }
+        painter->drawGlyphRun(QPointF(0, 0), run);
+        if (transformed) {
             painter->restore();
-        } else {
-            painter->drawGlyphRun(QPointF(0, 0), run);
         }
     }
+}
+
+void paint_paper(QPainter* painter, double x, double y, double width, double height)
+{
+    painter->fillRect(QRectF(x, y, width, height), Qt::white);
 }
 
 bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,

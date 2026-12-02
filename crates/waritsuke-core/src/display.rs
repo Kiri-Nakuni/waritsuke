@@ -4,7 +4,7 @@
 
 use crate::doc::SourceSpan;
 use crate::font::{FontData, FontId};
-use crate::length::Sp;
+use crate::length::{Scaled, Sp};
 
 /// 組版の結果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +46,8 @@ pub struct GlyphRun {
     /// 字の大きさ（em の大きさ）。
     pub size: Sp,
     pub rotation: Rotation,
+    /// 字形の横（字形自身の x 方向）の倍率。1 は `Scaled::ONE`。縦中横を一字分に縮めるときに使う。
+    pub x_scale: Scaled,
     pub glyphs: Vec<PositionedGlyph>,
     /// この字形の並びを作った原稿の範囲。
     pub source: SourceSpan,

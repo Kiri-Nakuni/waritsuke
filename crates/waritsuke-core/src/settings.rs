@@ -33,6 +33,18 @@ pub struct Rules {
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
     pub ruby: RubyRules,
+    /// 縦中横の中身が一字分より広いときの扱い。
+    pub tatechuyoko: TcyFit,
+}
+
+/// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TcyFit {
+    /// 中身を横に縮めて一字分に収める。
+    #[default]
+    Compress,
+    /// 縮めない。字の箱は一字分のままで、中身は前後の行に重なって描かれる（行の配置は変えない）。
+    Overflow,
 }
 
 /// ルビの組み方の選択（docs/jlreq-rules.md §6 の O-4〜O-6）。
@@ -72,6 +84,7 @@ impl Default for Rules {
             reduction: Reduction::default(),
             hanging: false,
             ruby: RubyRules::default(),
+            tatechuyoko: TcyFit::default(),
         }
     }
 }
