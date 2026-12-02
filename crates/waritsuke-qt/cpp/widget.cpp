@@ -1,5 +1,6 @@
 #include "waritsuke-qt/cpp/widget.h"
 
+#include <QtCore/QtMath>
 #include <QtGui/QPainter>
 
 namespace waritsuke {
@@ -77,6 +78,25 @@ void TypesetWidget::paintEvent(QPaintEvent*)
     painter.setRenderHint(QPainter::Antialiasing);
     painter.fillRect(rect(), QColor(0x80, 0x80, 0x80));
     m_document->paintPage(&painter, m_page, width(), height(), m_mode, m_zoom);
+}
+
+QImage renderPage(const TypesetDocument& document, int page, double zoom)
+{
+    const double w = document.pageWidthPt(page);
+    const double h = document.pageHeightPt(page);
+    if (w <= 0 || h <= 0 || zoom <= 0) {
+        return QImage();
+    }
+    QImage image(qCeil(w * zoom), qCeil(h * zoom), QImage::Format_RGB32);
+    image.fill(Qt::white);
+    // pt は TeX の pt（1/72.27 in）。dots per meter = zoom × 72.27 / 0.0254。
+    const int dpm = qRound(zoom * 72.27 / 0.0254);
+    image.setDotsPerMeterX(dpm);
+    image.setDotsPerMeterY(dpm);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    document.paintPage(&painter, page, image.width(), image.height(), QStringLiteral("fixed"), zoom);
+    return image;
 }
 
 } // namespace waritsuke

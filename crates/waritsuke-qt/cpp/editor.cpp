@@ -7,6 +7,7 @@
 #include <QtCore/QTextStream>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
+#include <QtGui/QClipboard>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QFontDatabase>
 #include <QtGui/QKeySequence>
@@ -44,6 +45,9 @@ font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyre
 ---
 ここに本文を書く。\ruby{割注}{わり/ちゅう}や\tatechuyoko{12}も使える。
 )";
+
+// 画像に描くときの解像度（dpi）。
+constexpr double IMAGE_DPI = 300.0;
 
 // 原稿の `line` 行目（0 始まり）が、本文の何番目の段落か。空行・フロントマターなら -1。
 // 段落は空行で区切る（テスト用の記法と同じ）。
@@ -127,6 +131,11 @@ public:
             m_view->setScaleMode(m);
         });
         QObject::connect(zoom, &QDoubleSpinBox::valueChanged, this, [this](double v) { m_view->setZoom(v / 100.0); });
+        bar->addSeparator();
+        bar->addAction(QStringLiteral("画像をコピー"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), this,
+                       [this] { copyImage(); });
+        bar->addAction(QStringLiteral("画像に書き出す"), QKeySequence(Qt::CTRL | Qt::Key_E), this,
+                       [this] { exportImage(); });
 
         m_pageLabel = new QLabel;
         statusBar()->addPermanentWidget(m_pageLabel);
@@ -158,6 +167,16 @@ public:
             load(path);
         }
         setWindowModified(false);
+    }
+
+    // 確認用：ウィンドウを `path` に、今のページの画像（書き出しと同じもの）を `path` の名前に `-page` を足した
+    // ファイルに保存する。
+    void saveSnapshot(const QString& path)
+    {
+        grab().save(path);
+        const QFileInfo info(path);
+        pageImage().save(info.absolutePath() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral("-page.")
+                         + info.suffix());
     }
 
 protected:
@@ -224,6 +243,47 @@ private:
         return true;
     }
 
+    // 今のページの画像（IMAGE_DPI）。ページがなければ知らせて空の画像。
+    QImage pageImage()
+    {
+        const QImage image = renderPage(*m_document, m_view->page(), IMAGE_DPI / 72.27);
+        if (image.isNull()) {
+            statusBar()->showMessage(QStringLiteral("描くページがない"), 3000);
+        }
+        return image;
+    }
+
+    void copyImage()
+    {
+        const QImage image = pageImage();
+        if (!image.isNull()) {
+            QApplication::clipboard()->setImage(image);
+            statusBar()->showMessage(QStringLiteral("%1 ページ目を画像でコピーした").arg(m_view->page() + 1), 3000);
+        }
+    }
+
+    void exportImage()
+    {
+        const QImage image = pageImage();
+        if (image.isNull()) {
+            return;
+        }
+        const QFileInfo info(m_path);
+        const QString base = m_path.isEmpty() ? QDir::current().filePath(QStringLiteral("無題"))
+                                              : info.absolutePath() + QLatin1Char('/') + info.completeBaseName();
+        const QString suggested = QStringLiteral("%1-%2.png").arg(base).arg(m_view->page() + 1);
+        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("ページを画像に書き出す"), suggested,
+                                                          QStringLiteral("PNG (*.png);;JPEG (*.jpg *.jpeg)"));
+        if (path.isEmpty()) {
+            return;
+        }
+        if (!image.save(path)) {
+            QMessageBox::warning(this, QStringLiteral("書き出せない"), path);
+            return;
+        }
+        statusBar()->showMessage(path + QStringLiteral(" に書き出した"), 3000);
+    }
+
     // 保存していない変更を捨ててよいか。
     bool confirmDiscard()
     {
@@ -266,11 +326,12 @@ std::int32_t run_editor(rust::Str path)
     QApplication app(argc, argv);
     EditorWindow window(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size())));
     window.show();
-    // 確認用：WARITSUKE_EDITOR_SNAPSHOT に PNG のパスがあれば、組版を待ってからウィンドウを保存して閉じる。
+    // 確認用：WARITSUKE_EDITOR_SNAPSHOT に PNG のパスがあれば、組版を待ってからウィンドウと今のページの画像を
+    // 保存して閉じる。
     const QString snapshot = qEnvironmentVariable("WARITSUKE_EDITOR_SNAPSHOT");
     if (!snapshot.isEmpty()) {
         QTimer::singleShot(3000, &window, [&] {
-            window.grab().save(snapshot);
+            window.saveSnapshot(snapshot);
             app.quit();
         });
     }

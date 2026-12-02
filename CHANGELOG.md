@@ -10,6 +10,8 @@
 - C++（Qt 6・CMake）から Qt の層を使う入口：`crates/waritsuke-qt/CMakeLists.txt`（`Waritsuke::Qt`。cxx-qt-cmake と
   Corrosion で静的ライブラリとしてビルドする）と、例 `crates/waritsuke-qt/examples/cpp`（Widgets・QML）。
   `waritsuke-qt` の `crate-type` に `staticlib` を足した。
+- `waritsuke::renderPage`（`cpp/widget.h`）：ページを倍率を決めて `QImage` に描く。テスト用のエディタに、今のページを
+  画像でコピーする・PNG か JPEG に書き出す操作（300 dpi）を足した。
 
 ## 0.5.0（2026-12-03）
 

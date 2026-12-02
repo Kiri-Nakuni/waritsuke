@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QtCore/QString>
+#include <QtGui/QImage>
 #include <QtWidgets/QWidget>
 
 #include "waritsuke-qt/src/document.cxxqt.h"
@@ -38,5 +39,9 @@ private:
     QString m_mode = QStringLiteral("width");
     double m_zoom = 1.0;
 };
+
+// `document` の `page` 番目のページを、倍率 `zoom`（px / pt。pt は TeX の pt で、72.27 dpi のとき 1）の画像に描く（白地）。ページがなければ
+// 空の画像。画像の解像度（dots per meter）は倍率に合わせる。
+QImage renderPage(const TypesetDocument& document, int page, double zoom);
 
 } // namespace waritsuke

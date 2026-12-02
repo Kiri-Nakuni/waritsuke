@@ -10,8 +10,10 @@ Waritsuke の Qt の層（cxx-qt 0.10、Qt 6）。
   - `focusBlock` はプレビューの方式で貪欲法にする段落。
 - `TypesetDocument`（表示を持たない QObject）と `cpp/widget.h` の `waritsuke::TypesetWidget`（Widgets の項目）：
   同じことを Widgets で行う。文書を一つ作り、項目に渡す。倍率は `setScaleMode`・`setZoom`。
+- `cpp/widget.h` の `waritsuke::renderPage`：ページを倍率を決めて `QImage` に描く。
 - `cpp/paint.h`：`waritsuke::register_font`・`paint_runs`・`paint_paper`。QPainter で描く関数。
-- テスト用のエディタ（`examples/editor.rs`）：左に原稿、右にプレビュー。開く・保存・ページ送り・倍率の切り替え。
+- テスト用のエディタ（`examples/editor.rs`）：左に原稿、右にプレビュー。開く・保存・ページ送り・倍率の切り替え、今のページを
+  300 dpi の画像でコピー（Ctrl+Shift+C）・PNG か JPEG に書き出す（Ctrl+E）。
 
 ## ビルド
 
@@ -65,7 +67,8 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtur
 ```
 
 原稿の中のフォントのパスは、原稿のフォルダからの相対で読む（無題のときは今のフォルダから）。
-`WARITSUKE_EDITOR_SNAPSHOT=<PNG のパス>` を付けると、3 秒後にウィンドウを画像に保存して閉じる（確認用）。
+`WARITSUKE_EDITOR_SNAPSHOT=<PNG のパス>` を付けると、3 秒後にウィンドウと今のページの画像（名前に `-page` を
+足したファイル）を保存して閉じる（確認用）。
 
 ## 確認用
 
