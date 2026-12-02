@@ -42,6 +42,8 @@ for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
 cargo run -p waritsuke-svg --bin waritsuke-render -- tests/fixtures/sample-tate.tex out
 # Qt のプレビュー（要件は crates/waritsuke-qt/README.md）
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
+# テスト用のエディタ（左に原稿、右にプレビュー。保存もできる）
+QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
 ```
 
 試験の一部は実際のフォント（既定は TeX Live の原ノ味明朝と TeX Gyre Termes）を使う。別のフォントを使うときは
@@ -61,7 +63,8 @@ cargo test --release  # 速い
 | v0.3.0 | 割注 | 済 |
 | 〜v1.0.0 | JLReq の残り、文書全体最適化、浮動体、PDF/UA の出力 など | 未着手 |
 
-JLReq を簡略化している点は [docs/design-v0.1.0.md §11.1](docs/design-v0.1.0.md) にあり、v1.0.0 までに解消する。
+今の制限（JLReq との違い、近似、解釈を決めた所、まだない機能）は [LIMITATIONS.md](LIMITATIONS.md) にまとめてある。
+JLReq との違いは v1.0.0 までに解消する。
 
 ## 文書
 
@@ -71,4 +74,5 @@ JLReq を簡略化している点は [docs/design-v0.1.0.md §11.1](docs/design-
 | [docs/design-v0.1.0.md](docs/design-v0.1.0.md) | 設計（型、処理の流れ、差分組版、実装の状況） |
 | [docs/jlreq-rules.md](docs/jlreq-rules.md) | JLReq の規則の書き出し（試験の期待値の出典） |
 | [docs/texlike.md](docs/texlike.md) | テスト用の記法 |
+| [LIMITATIONS.md](LIMITATIONS.md) | 今の制限 |
 | [CHANGELOG.md](CHANGELOG.md) | 変更の記録 |
