@@ -90,6 +90,8 @@ struct Raw {
     folio_size: Option<Scaled>,
     folio_distance: Option<Length>,
     folio_indent: Option<Length>,
+    rev_folio_positions: Option<Vec<FolioPosition>>,
+    rev_folio_start: Option<u32>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -184,7 +186,7 @@ impl Raw {
                     .map_err(&err)?,
                 dup,
             ),
-            "foliopos" => {
+            "foliopos" | "revfoliopos" => {
                 const NAMES: [(&str, FolioPosition); 8] = [
                     ("foreedge-top", FolioPosition::ForeEdgeTop),
                     ("foreedge-bottom", FolioPosition::ForeEdgeBottom),
@@ -200,8 +202,10 @@ impl Raw {
                     .map(|v| choose(key, v.trim(), &NAMES))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(&err)?;
-                put(&mut self.folio_positions, list, dup)
+                let slot = if key == "foliopos" { &mut self.folio_positions } else { &mut self.rev_folio_positions };
+                put(slot, list, dup)
             }
+            "revfoliostart" => put(&mut self.rev_folio_start, uint()?, dup),
             "foliosize" => match parse_scaled(value).map_err(&err)? {
                 k if k.0 <= 0 => Err(err(format!("`foliosize` は正の数：`{value}`"))),
                 k => put(&mut self.folio_size, k, dup),
@@ -354,6 +358,36 @@ impl Raw {
         let mode = if self.paged.unwrap_or(true) {
             let default = Pagination::for_direction(direction);
             let first_page = self.first_page.unwrap_or(default.first_page);
+            let folio = Numbering {
+                start: self.folio_start.unwrap_or(first_page),
+                style: self.folio_style.unwrap_or(default.folio.style),
+                order: self.folio_order.unwrap_or_default(),
+            };
+            // 逆ノンブル：書き方は同じで、増え方を逆にする。
+            let reverse = Numbering {
+                start: self.rev_folio_start.unwrap_or(0),
+                order: match folio.order {
+                    FolioOrder::Ascending => FolioOrder::Descending,
+                    FolioOrder::Descending => FolioOrder::Ascending,
+                },
+                ..folio
+            };
+            if self.rev_folio_positions.is_some() != self.rev_folio_start.is_some() {
+                report("`revfoliopos` と `revfoliostart` は両方を指定する".into());
+            }
+            let mark = |position, numbering| {
+                let d = FolioMark::new(position);
+                FolioMark {
+                    size: self.folio_size.unwrap_or(d.size),
+                    distance: self.folio_distance.or(d.distance),
+                    indent: self.folio_indent.unwrap_or(d.indent),
+                    numbering,
+                    ..d
+                }
+            };
+            let folio_marks = (self.folio_positions.iter().flatten().map(|&p| mark(p, None)))
+                .chain(self.rev_folio_positions.iter().flatten().map(|&p| mark(p, Some(reverse))))
+                .collect();
             PageMode::Paged {
                 paper: required(self.paper, "paper", &mut report),
                 lines_per_page: required(self.lines, "lines", &mut report),
@@ -362,25 +396,8 @@ impl Raw {
                 pagination: Pagination {
                     binding: self.binding.unwrap_or(default.binding),
                     first_page,
-                    folio: Numbering {
-                        start: self.folio_start.unwrap_or(first_page),
-                        style: self.folio_style.unwrap_or(default.folio.style),
-                        order: self.folio_order.unwrap_or_default(),
-                    },
-                    folio_marks: self
-                        .folio_positions
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|position| {
-                            let d = FolioMark::new(position);
-                            FolioMark {
-                                size: self.folio_size.unwrap_or(d.size),
-                                distance: self.folio_distance.or(d.distance),
-                                indent: self.folio_indent.unwrap_or(d.indent),
-                                ..d
-                            }
-                        })
-                        .collect(),
+                    folio,
+                    folio_marks,
                 },
             }
         } else {
@@ -398,6 +415,8 @@ impl Raw {
                 (self.folio_size.is_some(), "foliosize"),
                 (self.folio_distance.is_some(), "foliodistance"),
                 (self.folio_indent.is_some(), "folioindent"),
+                (self.rev_folio_positions.is_some(), "revfoliopos"),
+                (self.rev_folio_start.is_some(), "revfoliostart"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));

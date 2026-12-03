@@ -23,6 +23,11 @@
   `put`。組方向は文書と別に選べる）と、塗りつぶした矩形（`rule`）を描くことを与える。飾りは
   `Page::decorations` に本文と分けて入る（`Page::all_items` は両方）。Qt のプレビューと SVG は飾りも描き、文字の
   選択は本文だけ。
+- 改ページ・改丁（`Block::PageBreak`：`PageBreak::Page`・`Recto`・`Verso`、JLReq §4.1.4・§4.1.5）：次のブロックを
+  新しいページから始め、偶奇が合わなければ白ページを入れる。直前のページの末尾は空けておく。白ページには
+  組み込みのノンブルを置かない（`PageInfo::is_blank`）。テスト用の記法 `\newpage`・`\newpage[recto]`・
+  `\newpage[verso]`。
+- テスト用の記法のキー `revfoliopos`・`revfoliostart`：逆ノンブルをノンブルと別の位置に同時に置く。
 - Qt：`pageLabel`・`pageSide`（`TypesetDocument` はページの番号を取る、`TypesetView` は今のページ）。
 - 別行の引用（`Block::Quote`、JLReq §4.5.3・§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間に基本版面の
   行間を取り、後ろの本文を基本版面の行の位置に戻す。版面の末尾に来た引用は末尾に接するように送る。テスト用の

@@ -27,8 +27,8 @@ pub use display::{
     Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, Inline, InlineKind, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair,
-    RubyPosition, SourceSpan, TcyPart,
+    Align, Block, Document, Heading, Inline, InlineKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind,
+    RubyPair, RubyPosition, SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

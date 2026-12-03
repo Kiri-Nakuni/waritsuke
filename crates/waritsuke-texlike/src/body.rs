@@ -16,8 +16,8 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, Inline, InlineKind, Length, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind,
-    RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Direction, Heading, Inline, InlineKind, Length, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby,
+    RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
@@ -238,6 +238,27 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             } else {
                 b.end_paragraph();
             }
+            Ok(())
+        }
+        "newpage" => {
+            let opt_at = sc.pos;
+            let kind = match read_option(sc)?.as_deref().map(str::trim) {
+                None => PageBreak::Page,
+                Some("recto") => PageBreak::Recto,
+                Some("verso") => PageBreak::Verso,
+                Some(v) => {
+                    return Err(ParseError::new(
+                        opt_at,
+                        sc.pos,
+                        format!("改ページの指定は `recto`・`verso` のどちらか：`{v}`"),
+                    ));
+                }
+            };
+            if b.quote.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用の中で改ページはできない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::PageBreak(kind));
             Ok(())
         }
         "blankline" => {

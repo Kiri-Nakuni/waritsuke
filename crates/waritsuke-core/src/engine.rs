@@ -13,7 +13,7 @@ use crate::display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
     RunRole,
 };
-use crate::doc::{Block, Document, Heading, Paragraph, Quote, SourceSpan};
+use crate::doc::{Block, Document, Heading, PageBreak, Paragraph, Quote, SourceSpan};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
@@ -110,6 +110,7 @@ impl Engine {
                     }
                 }
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
+                Block::PageBreak(b) => order.push(Slot::Break(*b)),
             }
         }
         let mut keys = Vec::with_capacity(paragraphs.len());
@@ -168,11 +169,22 @@ impl Engine {
         // 行を確定し、版面に積む要素（大きさと前の空き）を決める。
         let mut rows: Vec<Row> = Vec::new();
         let mut pieces: Vec<Piece> = Vec::new();
-        let body =
-            Piece { extent: geometry.block_extent(1), gap: geometry.leading(), on_grid: true, keep_with_body: false };
+        let body = Piece {
+            extent: geometry.block_extent(1),
+            gap: geometry.leading(),
+            on_grid: true,
+            keep_with_body: false,
+            break_before: None,
+        };
+        // 改ページ：その後ろの最初の要素の番号と始め方。
+        let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
+                Slot::Break(b) => {
+                    breaks.push((pieces.len(), b));
+                    continue;
+                }
                 Slot::Blank(n) => {
                     rows.extend((0..n).map(|_| Row::Blank));
                     pieces.extend((0..n).map(|_| body));
@@ -219,7 +231,7 @@ impl Engine {
                     let first = !(i > 0 && matches!(paragraphs[i - 1].1, Kind::Quote(prev) if std::ptr::eq(prev, q)));
                     for (j, set) in set_lines.into_iter().enumerate() {
                         let gap = if first && j == 0 { geometry.leading() } else { leading };
-                        pieces.push(Piece { extent: size, gap, on_grid: false, keep_with_body: false });
+                        pieces.push(Piece { extent: size, gap, on_grid: false, ..body });
                         rows.push(Row::Line(i, set));
                     }
                 }
@@ -237,13 +249,22 @@ impl Engine {
             }
         }
 
+        for (n, b) in breaks {
+            if let Some(piece) = pieces.get_mut(n) {
+                piece.break_before = Some(b);
+            }
+        }
+
         // ページ（区画）に分ける：行の並びごとに、ページと版面の中の位置を決める。
         let keep_at_verso = s.direction == Direction::Tate && s.rules.heading.keep_at_even_page_end;
         let placed = geometry.paginate(&pieces, keep_at_verso);
         let page_count = placed.last().map_or(0, |p| p.page + 1);
         let mut used = vec![Sp::ZERO; page_count];
+        // 要素のないページ（改丁などで入れた白ページ）。
+        let mut blank = vec![true; page_count];
         for (piece, p) in pieces.iter().zip(&placed) {
             used[p.page] = used[p.page].max(p.start + piece.extent);
+            blank[p.page] = false;
         }
 
         // 表示リストを作る。
@@ -300,6 +321,7 @@ impl Engine {
                     count: page_count,
                     place,
                     folio,
+                    blank: blank[page_no],
                     paper: (pw, ph),
                     text_block,
                     direction: s.direction,
@@ -493,6 +515,8 @@ enum Slot {
     Para(usize),
     /// 空き行の数。
     Blank(u32),
+    /// 改ページ。
+    Break(PageBreak),
 }
 
 /// 字形の文字列（前の区切りを除く）がダッシュ（U+2014・U+2015）か。

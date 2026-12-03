@@ -80,6 +80,7 @@ pub struct PageInfo<'a> {
     pub(crate) count: usize,
     pub(crate) place: PagePlace,
     pub(crate) folio: Option<Folio>,
+    pub(crate) blank: bool,
     pub(crate) paper: (Sp, Sp),
     pub(crate) text_block: Rect,
     pub(crate) direction: Direction,
@@ -108,6 +109,12 @@ impl PageInfo<'_> {
     /// ページのノンブル（[`crate::Pagination::folio`] で数えたもの）。
     pub fn folio(&self) -> Option<Folio> {
         self.folio
+    }
+
+    /// 白ページ（改丁・偶数ページ起こしで入れた、本文のないページ）か。組み込みのノンブルは白ページには
+    /// 置かない（JLReq §2.6.3）。柱も置かないのが普通。
+    pub fn is_blank(&self) -> bool {
+        self.blank
     }
 
     /// 紙の幅と高さ。
@@ -278,6 +285,9 @@ impl<'a> Canvas<'a> {
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描く。
     pub(crate) fn folio_marks(&mut self, info: &PageInfo<'_>, p: &Pagination) {
+        if info.blank {
+            return;
+        }
         let b = info.text_block;
         let left = info.place.side == PageSide::Left;
         for m in &p.folio_marks {

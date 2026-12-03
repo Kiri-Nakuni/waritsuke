@@ -4,6 +4,7 @@
 //! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。
 
 use crate::display::{Folio, PagePlace, PageSide, Rect};
+use crate::doc::PageBreak;
 use crate::length::Sp;
 use crate::settings::{Binding, Direction, LineSpacing, PageMode, Pagination, Settings};
 
@@ -45,6 +46,8 @@ pub(crate) struct Piece {
     pub on_grid: bool,
     /// 後ろに本文の行が一行も入らないなら、次のページへ送る（別行見出し、§4.1.7）。
     pub keep_with_body: bool,
+    /// この要素から新しいページを始める（§4.1.4）。
+    pub break_before: Option<PageBreak>,
 }
 
 /// 要素を置いた場所：ページの番号（0 始まり）と、版面の始まりから要素の始まりまでの距離。
@@ -176,6 +179,8 @@ impl<'a> Geometry<'a> {
     /// - 版面に収まらなければ次のページの先頭に置く（ページの先頭の要素は、収まらなくても置く）。
     /// - `keep_with_body` の要素の後ろに本文の行が入らなければ、次のページへ送る。ただし `keep_at_verso` なら、
     ///   偶数ページ（紙葉の裏）では送らない（縦組の別行見出し、§4.1.7）。この送りで空いた版面の末尾は空けておく。
+    /// - `break_before` の要素は新しいページの先頭に置き、改丁・偶数ページ起こしでは偶奇が合うまで白ページを
+    ///   入れる（ページなしのモードでは無視する）。直前のページの末尾は空けておく（§4.1.5）。
     /// - それ以外の理由で次のページへ移るとき、版面の末尾にある揃えない要素の並び（前に揃える要素があるもの）を、
     ///   版面の末尾に接するまで送る（行送り方向の領域の調整、§4.5.3。半端はその要素の前に取る）。
     pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool) -> Vec<Placed> {
@@ -185,13 +190,31 @@ impl<'a> Geometry<'a> {
             let s = end + piece.gap;
             if piece.on_grid { snap(s) } else { s }
         };
-        let body = Piece { extent: self.ja_size, gap: self.leading(), on_grid: true, keep_with_body: false };
+        let body = Piece {
+            extent: self.ja_size,
+            gap: self.leading(),
+            on_grid: true,
+            keep_with_body: false,
+            break_before: None,
+        };
         let mut placed: Vec<Placed> = Vec::with_capacity(pieces.len());
         // 今のページの、最初の要素の番号と、最後の要素の終わり。
         let mut page = 0;
         let mut first = 0;
         let mut end: Option<Sp> = None;
         for (n, piece) in pieces.iter().enumerate() {
+            if let Some(b) = piece.break_before.filter(|_| self.paged.is_some()) {
+                let mut target = if end.is_some() { page + 1 } else { page };
+                while !self.parity_fits(target, b) {
+                    target += 1;
+                }
+                if end.is_some() || target != page {
+                    (page, first) = (target, n);
+                    placed.push(Placed { page, start: Sp::ZERO });
+                    end = Some(piece.extent);
+                    continue;
+                }
+            }
             let mut start = end.map_or(Sp::ZERO, |e| after(e, piece));
             let mut next_page = end.is_some() && start + piece.extent > capacity;
             let pushed = !next_page
@@ -211,6 +234,16 @@ impl<'a> Geometry<'a> {
             end = Some(start + piece.extent);
         }
         placed
+    }
+
+    /// ページ `page_no` が、改ページ `b` で始めてよいページか。
+    fn parity_fits(&self, page_no: usize, b: PageBreak) -> bool {
+        let recto = self.place(page_no).is_some_and(|p| p.is_recto());
+        match b {
+            PageBreak::Page => true,
+            PageBreak::Recto => recto,
+            PageBreak::Verso => !recto,
+        }
     }
 
     /// 版面の末尾にある揃えない要素の並びを、版面の末尾に接するまで送る（前に揃える要素がなければ送らない）。

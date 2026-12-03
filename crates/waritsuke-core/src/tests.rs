@@ -1434,3 +1434,61 @@ fn folio_marks_and_decorations() {
     // 飾りは本文の表示リストに入れない。
     assert!(l.pages.iter().all(|p| p.items.iter().all(|i| !matches!(i, DisplayItem::Rule(_)))));
 }
+
+/// 改ページ・改丁（JLReq §4.1.4）：新しいページから始め、改丁・偶数ページ起こしでは白ページを入れる。直前の
+/// ページの末尾は空けておく（§4.1.5）。
+#[test]
+fn page_breaks() {
+    use crate::{FolioMark, FolioPosition, PageBreak, Pagination};
+    let Some(f) = fonts() else { return };
+    let layout = |first_page: u32, blocks: Vec<Block>| {
+        let mut s = settings(f.clone(), Direction::Tate, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: 4,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: Pagination {
+                first_page,
+                folio_marks: vec![FolioMark::new(FolioPosition::CenterBottom)],
+                ..Pagination::for_direction(Direction::Tate)
+            },
+        };
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    let br = Block::PageBreak;
+    let pages = |l: &crate::Layout| l.pages.len();
+
+    // 改ページ：次のページへ。
+    let l = layout(1, vec![p("甲"), br(PageBreak::Page), p("乙")]);
+    assert_eq!((pages(&l), glyph_of(&l, "乙").0), (2, 1));
+    // 改丁：1 ページ目（奇数）の次の奇数ページは 3 ページ目。間の 2 ページ目は白ページで、ノンブルも置かない。
+    let l = layout(1, vec![p("甲"), br(PageBreak::Recto), p("乙")]);
+    assert_eq!((pages(&l), glyph_of(&l, "乙").0), (3, 2));
+    assert!(l.pages[1].items.is_empty() && l.pages[1].decorations.is_empty());
+    assert!(!l.pages[0].decorations.is_empty() && !l.pages[2].decorations.is_empty());
+    assert_eq!(l.pages[2].folio.unwrap().number, 3);
+    // 偶数ページ起こし：2 ページ目。
+    let l = layout(1, vec![p("甲"), br(PageBreak::Verso), p("乙")]);
+    assert_eq!((pages(&l), glyph_of(&l, "乙").0), (2, 1));
+    // ページの先頭の改ページは何もしない。偶数ページから始まる文書の先頭の改丁は、白ページを一つ入れる。
+    let l = layout(1, vec![br(PageBreak::Page), p("甲")]);
+    assert_eq!(pages(&l), 1);
+    let l = layout(2, vec![br(PageBreak::Recto), p("甲")]);
+    assert_eq!((pages(&l), glyph_of(&l, "甲").0), (2, 1));
+    // 続けて書いたものは後のものを使う。後ろに何もない改ページは何もしない。
+    let l = layout(1, vec![p("甲"), br(PageBreak::Page), br(PageBreak::Recto), p("乙"), br(PageBreak::Page)]);
+    assert_eq!((pages(&l), glyph_of(&l, "乙").0), (3, 2));
+    // 直前のページの末尾は空けておく：引用を版面の末尾へ送らない。
+    let quote = || {
+        Block::Quote(crate::Quote {
+            paragraphs: vec![para_of(vec![text("引")])],
+            size: Scaled(65536 * 4 / 5),
+            ..crate::Quote::default()
+        })
+    };
+    let alone = layout(1, vec![p("前"), quote()]);
+    let broken = layout(1, vec![p("前"), quote(), br(PageBreak::Page), p("後")]);
+    assert_eq!(glyph_of(&alone, "引").1, glyph_of(&broken, "引").1);
+}

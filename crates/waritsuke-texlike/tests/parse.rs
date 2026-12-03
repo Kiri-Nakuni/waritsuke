@@ -497,3 +497,39 @@ fn quotes() {
         assert!(!body_err(src).is_empty(), "{src}");
     }
 }
+
+/// 改ページ：`\newpage`（改ページ）・`\newpage[recto]`（改丁）・`\newpage[verso]`。段落を終える。
+#[test]
+fn page_breaks() {
+    use waritsuke_core::PageBreak;
+    let blocks = doc(&format!("{FRONT}一\\newpage 二\\newpage[recto]\n\\newpage[verso]三")).blocks;
+    let kinds: Vec<_> = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(_) => None,
+            Block::PageBreak(k) => Some(*k),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(kinds, [None, Some(PageBreak::Page), None, Some(PageBreak::Recto), Some(PageBreak::Verso), None]);
+    for src in [r"\newpage[odd]", r"\begin{quote}一\newpage 二\end{quote}"] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+}
+
+/// 逆ノンブルを通しノンブルと別の位置に置く：書き方は同じで、増え方が逆。
+#[test]
+fn reverse_folio() {
+    let front = "---\nchars = 40\nbaselineskip = 1.75zw\npaper = 100mm x 100mm\nlines = 10\nhead = 10mm\n\
+                 gutter = 10mm\njafont = ja.otf\nfont = latin.otf\nfoliopos = foreedge-bottom\n\
+                 revfoliopos = foreedge-top\nrevfoliostart = 320\n---\n本文";
+    let PageMode::Paged { pagination, .. } = doc(front).settings.page.mode else { panic!() };
+    assert_eq!(pagination.folio_marks.len(), 2);
+    assert_eq!(pagination.folio_marks[0].numbering, None);
+    assert_eq!(
+        pagination.folio_marks[1].numbering,
+        Some(Numbering { start: 320, style: FolioStyle::Arabic, order: FolioOrder::Descending })
+    );
+    let only_pos = front.replace("revfoliostart = 320\n", "");
+    assert!(parse(&only_pos).is_err());
+}
