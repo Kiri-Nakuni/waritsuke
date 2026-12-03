@@ -38,8 +38,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: qt-${{ matrix.qt }}
@@ -64,8 +62,22 @@ jobs:
           get latin.otf https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-regular.otf
           echo "WARITSUKE_TEST_JA_FONT=$dir/ja.otf" >> "$GITHUB_ENV"
           echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
-      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  clippy:
+    # コードに OS・Qt の版で分かれる所（cfg）がないので、一つの経路で足りる。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.*"
+          cache: true
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   semver:
     # Qt の層は Qt が要るので除く。基準は直前の版のタグ。
