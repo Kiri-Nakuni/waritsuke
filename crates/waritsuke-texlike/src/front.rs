@@ -95,6 +95,7 @@ struct Raw {
     tcy: Option<TcyFit>,
     widow: Option<u32>,
     hyphenate: Option<bool>,
+    connect_dashes: Option<bool>,
     ruby_overhang: Option<RubyOverhang>,
     ruby_bracket: Option<BracketOverhang>,
     jukugo_reach: Option<RubyReach>,
@@ -183,6 +184,11 @@ impl Raw {
             "widow" => put(
                 &mut self.widow,
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
+            "dashjoin" => put(
+                &mut self.connect_dashes,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
             "hyphenate" => {
@@ -318,6 +324,7 @@ impl Raw {
                 widow: self.widow.unwrap_or(0),
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
+                connect_dashes: self.connect_dashes.unwrap_or(true),
             },
             ja_font,
             latin_font,

@@ -20,7 +20,7 @@ mod shape;
 mod tests;
 
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, Rule, RunRole,
 };
 pub use doc::{
     Align, Block, Document, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition,

@@ -276,7 +276,7 @@ fn incremental_equals_full() {
                 }
                 _ if !doc.blocks.is_empty() => {
                     let at = next(doc.blocks.len() as u64) as usize;
-                    let Block::Paragraph(p) = &mut doc.blocks[at];
+                    let Block::Paragraph(p) = &mut doc.blocks[at] else { continue };
                     let pos = next(p.inlines.len() as u64 + 1) as usize;
                     p.inlines.insert(pos, make_inline(next(13), step));
                 }
@@ -354,7 +354,16 @@ fn warichu_two_rows() {
         settings: s.clone(),
         blocks: vec![Block::Paragraph(para_of(vec![text("本文"), wari, text("続き")]))],
     };
-    let para = build(&s, &doc.blocks.iter().map(|Block::Paragraph(p)| p.clone()).next().unwrap());
+    let para = build(
+        &s,
+        &doc.blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Paragraph(p) => Some(p.clone()),
+                _ => None,
+            })
+            .unwrap(),
+    );
     // 本文二字＋割注二十三字＋本文二字。割注の箱は字の半分（本文の 1/4）。
     assert_eq!(para.units.len(), 27);
     assert!(para.units[2..25].iter().all(|u| u.width == Sp(em.0 / 4) && u.warichu.is_some()));
@@ -736,6 +745,7 @@ fn alignment_and_block_indent() {
         .iter()
         .flat_map(|i| match i {
             crate::display::DisplayItem::Glyphs(r) => r.glyphs.iter().map(|g| g.x).collect::<Vec<_>>(),
+            _ => Vec::new(),
         })
         .collect();
     let min = *xs.iter().min().unwrap();
@@ -814,6 +824,7 @@ fn hyphenation() {
         .iter()
         .map(|i| match i {
             crate::display::DisplayItem::Glyphs(r) => r.glyphs.len(),
+            _ => 0,
         })
         .sum();
     // 和文六字＋欧文 11 字＋ハイフン一つ。
@@ -967,7 +978,7 @@ fn run_text() {
         let mut by_role = std::collections::HashMap::<RunRole, String>::new();
         for page in &layout.pages {
             for item in &page.items {
-                let DisplayItem::Glyphs(r) = item;
+                let DisplayItem::Glyphs(r) = item else { continue };
                 let out = by_role.entry(r.role).or_default();
                 for k in 0..r.glyphs.len() {
                     out.push_str(r.glyph_text(k));
@@ -987,4 +998,66 @@ fn run_text() {
         hyphens += hyphen.len();
     }
     assert!(hyphens > 0, "語の中で改行してハイフンを足す場合を含む");
+}
+
+/// 空き行（[`Block::BlankLines`]）は行の送りを n 行ぶん占める。
+#[test]
+fn blank_lines() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    let first_y = |blank: Option<u32>| {
+        let mut blocks = vec![Block::Paragraph(para_of(vec![text("前")]))];
+        blocks.extend(blank.map(Block::BlankLines));
+        blocks.push(Block::Paragraph(para_of(vec![text("後")])));
+        let doc = Document { settings: settings(f.clone(), Direction::Yoko, 9), blocks };
+        let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let ys: Vec<Sp> = layout.pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs(r) => Some(r.glyphs[0].y),
+                _ => None,
+            })
+            .collect();
+        ys[ys.len() - 1].0 - ys[0].0
+    };
+    let pitch = 10 * 65536 * 7 / 4;
+    assert_eq!(first_y(None), pitch);
+    assert_eq!(first_y(Some(2)), 3 * pitch);
+}
+
+/// ダッシュ：U+2014 も全角の字形（`fwid`）で組み、続けた二つの字面の間は罫で埋める（JLReq §3.1.10）。
+/// [`Rules::connect_dashes`] を切れば罫は出ない。縦組でも同じ。
+#[test]
+fn dashes() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    for direction in [Direction::Yoko, Direction::Tate] {
+        for connect in [true, false] {
+            for dash in ["——", "――"] {
+                let mut s = settings(f.clone(), direction, 9);
+                s.rules.indent = Length::Abs(Sp::ZERO);
+                s.rules.connect_dashes = connect;
+                let doc = Document {
+                    settings: s,
+                    blocks: vec![Block::Paragraph(para_of(vec![text(&format!("あ{dash}い"))]))],
+                };
+                let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+                let items = &layout.pages[0].items;
+                let rules = items.iter().filter(|i| matches!(i, DisplayItem::Rule(_))).count();
+                assert_eq!(rules, usize::from(connect), "{direction:?} {dash}");
+                // 二つのダッシュは全角で並ぶ（縦組の正立の字は字の原点が字面の中にあるので、ダッシュの間だけ見る）。
+                let along: Vec<Sp> = items
+                    .iter()
+                    .filter_map(|i| match i {
+                        DisplayItem::Glyphs(r) => Some(r),
+                        _ => None,
+                    })
+                    .flat_map(|r| r.glyphs.iter().map(|g| if direction == Direction::Tate { g.y } else { g.x }))
+                    .collect();
+                assert_eq!(along.len(), 4);
+                assert_eq!(along[2].0 - along[1].0, 10 * 65536, "{direction:?} {dash} {along:?}");
+            }
+        }
+    }
 }

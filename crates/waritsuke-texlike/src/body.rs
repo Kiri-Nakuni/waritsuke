@@ -7,7 +7,7 @@
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
 //! - 命令：`\kenten{文字}`（記号の指定は `\kenten[•]{文字}`）、`\jidori{長さ}{文字}`、`\para{align=center, …}`
 //!   （その段落の整形。段落の中のどこに書いてもよいが、一つの段落に一度だけ）。
-//! - 命令：`\par`（段落を終える。空行と同じ）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
+//! - 命令：`\par`（段落を終える。空行と同じ。段落のないところでは空き行一行）、`\blankline`・`\blankline[n]`（空き行）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
@@ -169,7 +169,26 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             Ok(())
         }
         "par" => {
-            b.end_paragraph();
+            // 段落のないところの `\par`（`\par\par` の二つ目など）は空き行。
+            if b.paragraph_is_empty() {
+                b.blank_lines(1);
+            } else {
+                b.end_paragraph();
+            }
+            Ok(())
+        }
+        "blankline" => {
+            let opt_at = sc.pos;
+            let n = match read_option(sc)?.as_deref() {
+                None => 1,
+                Some(v) => match v.trim().parse::<u32>() {
+                    Ok(n) if n >= 1 => n,
+                    _ => {
+                        return Err(ParseError::new(opt_at, sc.pos, format!("空き行の数は 1 以上の整数：`{v}`")));
+                    }
+                },
+            };
+            b.blank_lines(n);
             Ok(())
         }
         "newline" => {
@@ -531,6 +550,22 @@ impl Builder {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
             self.inlines.push(Inline { kind: InlineKind::Text(text), source: self.text_span });
+        }
+    }
+
+    /// 今の段落に、まだ何もないか。
+    fn paragraph_is_empty(&mut self) -> bool {
+        self.flush_text();
+        self.inlines.is_empty()
+    }
+
+    /// 今の段落を終え、空き行を `n` 行足す（前も空き行なら、それに足す）。
+    fn blank_lines(&mut self, n: u32) {
+        self.end_paragraph();
+        if let Some(Block::BlankLines(k)) = self.blocks.last_mut() {
+            *k += n;
+        } else {
+            self.blocks.push(Block::BlankLines(n));
         }
     }
 

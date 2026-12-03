@@ -19,15 +19,30 @@
   `TypesetDocument`（`glyphAt`・`textGlyphCount`・`selectedText`・`paintSelection`）、`TypesetView`（`selectionStart`・
   `selectionEnd`・`glyphAt`・`selectedText`・`copySelection`。QML の例は MouseArea で選ぶ）。テスト用のエディタでも
   使える。
+- 空き行：`Block::BlankLines(n)`。`waritsuke-texlike` の `\blankline`・`\blankline[n]` と、段落のないところの
+  `\par`（`\par\par` の二つ目など）。
+- 続けたダッシュ（——・――）をつなぐ（JLReq §3.1.10）：字面の間を罫で埋める。表示リストに `DisplayItem::Rule`
+  （塗りつぶした矩形）を足した。切るには `Rules::connect_dashes = false`（フロントマターの `dashjoin = false`）。
+  SVG・Qt の描画は罫を描く。
 
 ### 変更（互換を壊す）
 
 - `GlyphRun` に `text`・`role` を、`PositionedGlyph` に `cluster` を足した（構造体の式で作っていれば直す）。
+- `Block` を `#[non_exhaustive]` にし、`BlankLines` を足した。`DisplayItem` に `Rule` を足した（`match` に既定の腕が
+  要る）。`Rules` に `connect_dashes` を足した。`paint::ffi::save_png` に罫の引数を足した。
 
 ### 変更（表示リストが変わる）
 
 - 字形の並びを、箱ごとではなく、行の中で同じインライン要素・フォント・大きさ・向き・役割ごとにまとめる（並びの
   数が減る。描いた結果は変わらない）。
+- U+2014（EM DASH）を全角の字形（OpenType の `fwid`）で組む。原ノ味などでは既定の字形がプロポーショナル（送り幅
+  0.89 字）だった。
+- 続けたダッシュの間に罫が出る（上の追加）。
+
+### 修正
+
+- Qt の描画：字形をヒンティングせずに描く。小さい倍率で字の線が画素に寄り、組んだ位置からずれていた（続けた
+  ダッシュの段違いなど）。
 
 ## 0.5.0（2026-12-03）
 

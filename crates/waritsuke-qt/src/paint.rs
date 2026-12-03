@@ -50,6 +50,13 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64);
 
+        /// 罫（黒く塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_rules(painter: *mut QPainter, rects: &[f64]);
+
         /// 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
         ///
         /// # Safety
@@ -61,7 +68,14 @@ pub mod ffi {
         fn set_clipboard_text(text: &str);
 
         /// 確認用：ページを白地の画像に描き、PNG に保存する。
-        fn save_png(path: &str, width: i32, height: i32, runs: &[PaintRun], glyphs: &[PaintGlyph]) -> bool;
+        fn save_png(
+            path: &str,
+            width: i32,
+            height: i32,
+            runs: &[PaintRun],
+            glyphs: &[PaintGlyph],
+            rules: &[f64],
+        ) -> bool;
     }
 }
 
@@ -74,6 +88,19 @@ pub fn register_fonts(layout: &Layout) {
             ffi::register_font(f.id().value() as u64, &bytes);
         }
     }
+}
+
+/// ページの罫を、`scale`（px / pt）で px の x, y, 幅, 高さ の列にする。
+pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    page.items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Rule(r) => Some([px(r.x), px(r.y), px(r.width), px(r.height)]),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 /// ページの表示リストを、`scale`（px / pt）で描画の列にする。隣り合う同じ組の並びはまとめる。

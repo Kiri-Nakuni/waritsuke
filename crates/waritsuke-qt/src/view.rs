@@ -6,7 +6,7 @@ use std::time::Duration;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QRect, QString};
 
-use crate::paint::ffi::{paint_paper, paint_runs, paint_selection, set_clipboard_text};
+use crate::paint::ffi::{paint_selection, set_clipboard_text};
 use crate::paint::register_fonts;
 use crate::preview::{
     Preview, ScaleMode, Source, View, glyph_at, page_paint, placement, selected_text, selection_rects,
@@ -216,11 +216,10 @@ impl qobject::TypesetView {
         let Some(layout) = &self.preview.layout else { return };
         let Some(page) = usize::try_from(self.page).ok().and_then(|p| layout.pages.get(p)) else { return };
         let mode = ScaleMode::parse(&String::from(&self.scale_mode));
-        let (runs, glyphs, [x, y, w, h]) = page_paint(page, mode, self.zoom, self.width(), self.height());
+        let painted = page_paint(page, mode, self.zoom, self.width(), self.height());
         // SAFETY: Qt が渡す描画中の QPainter で、この呼び出しの間だけ使う。
         unsafe {
-            paint_paper(painter, x, y, w, h);
-            paint_runs(painter, &runs, &glyphs);
+            painted.paint(painter);
         }
         if let Some((from, to)) = self.selection() {
             let rects = selection_rects(page, self.view(), from, to);

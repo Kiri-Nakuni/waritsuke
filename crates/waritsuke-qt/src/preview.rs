@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use waritsuke_core::{Engine, Layout, Mode, Page};
 
-use crate::paint::{PaintGlyph, PaintRun, page_runs};
+use crate::paint::ffi::{paint_paper, paint_rules, paint_runs};
+use crate::paint::{PaintGlyph, PaintRun, page_rules, page_runs};
 use crate::select;
 
 /// 原稿の在りか。
@@ -99,21 +100,47 @@ pub fn placement(page: &Page, mode: ScaleMode, zoom: f64, w: f64, h: f64) -> (f6
     (scale, x, y)
 }
 
-/// ページを描画の列にする（`placement` の倍率と位置で）。戻り値の最後はページの矩形（px）。
-pub fn page_paint(
-    page: &Page,
-    mode: ScaleMode,
-    zoom: f64,
-    w: f64,
-    h: f64,
-) -> (Vec<PaintRun>, Vec<PaintGlyph>, [f64; 4]) {
+/// ページの描画の列（px）。
+pub struct PagePaint {
+    pub runs: Vec<PaintRun>,
+    pub glyphs: Vec<PaintGlyph>,
+    /// 罫（x, y, 幅, 高さ を続けた列）。
+    pub rules: Vec<f64>,
+    /// ページの矩形（x, y, 幅, 高さ）。
+    pub paper: [f64; 4],
+}
+
+impl PagePaint {
+    /// 地、字形、罫の順に描く。
+    ///
+    /// # Safety
+    ///
+    /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+    pub unsafe fn paint(&self, painter: *mut cxx_qt_lib::QPainter) {
+        let [x, y, w, h] = self.paper;
+        // SAFETY: 呼び出し側の約束。
+        unsafe {
+            paint_paper(painter, x, y, w, h);
+            paint_runs(painter, &self.runs, &self.glyphs);
+            paint_rules(painter, &self.rules);
+        }
+    }
+}
+
+/// ページを描画の列にする（`placement` の倍率と位置で）。
+pub fn page_paint(page: &Page, mode: ScaleMode, zoom: f64, w: f64, h: f64) -> PagePaint {
     let (scale, x, y) = placement(page, mode, zoom, w, h);
     let (runs, mut glyphs) = page_runs(page, scale);
     for g in &mut glyphs {
         g.x += x;
         g.y += y;
     }
-    (runs, glyphs, [x, y, pt(page.width) * scale, pt(page.height) * scale])
+    let mut rules = page_rules(page, scale);
+    for r in rules.chunks_mut(4) {
+        r[0] += x;
+        r[1] += y;
+    }
+    PagePaint { runs, glyphs, rules, paper: [x, y, pt(page.width) * scale, pt(page.height) * scale] }
 }
 
 /// 選択の値の組（描画の領域の大きさと倍率）。`glyph_at`・`selection_rects` に渡す。

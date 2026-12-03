@@ -18,8 +18,18 @@ fn body(text: &str) -> Vec<Vec<InlineKind>> {
     doc(&format!("{FRONT}{text}"))
         .blocks
         .into_iter()
-        .map(|Block::Paragraph(p)| p.inlines.into_iter().map(|i| i.kind).collect())
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p.inlines.into_iter().map(|i| i.kind).collect()),
+            _ => None,
+        })
         .collect()
+}
+
+fn paragraph(b: &Block) -> Option<&waritsuke_core::Paragraph> {
+    match b {
+        Block::Paragraph(p) => Some(p),
+        _ => None,
+    }
 }
 
 fn body_err(text: &str) -> Vec<ParseError> {
@@ -267,7 +277,7 @@ fn v040_commands() {
         vec![vec![InlineKind::Jidori { text: "目次".into(), width: Length::Zw(Scaled(5 * 65536)) }]]
     );
     let d = doc(&format!("{FRONT}\\para{{align=center, start=2zw, first=-1zw}}見出し\n\n本文"));
-    let styles: Vec<ParagraphStyle> = d.blocks.iter().map(|Block::Paragraph(p)| p.style).collect();
+    let styles: Vec<ParagraphStyle> = d.blocks.iter().filter_map(paragraph).map(|p| p.style).collect();
     assert_eq!(styles[0].align, Align::Center);
     assert_eq!(styles[0].start_indent, Length::Zw(Scaled(2 * 65536)));
     assert_eq!(styles[0].first_indent, Some(Length::Zw(Scaled(-65536))));
@@ -297,12 +307,12 @@ fn par_newline_noindent() {
     assert_eq!(body("一\\par 二"), vec![vec![t("一")], vec![t("二")]]);
     assert_eq!(body("A\\newline B"), vec![vec![t("A"), InlineKind::LineBreak, t("B")]]);
     let d = doc(&format!("{FRONT}\\noindent 字下げなし\n\n次"));
-    let styles: Vec<ParagraphStyle> = d.blocks.iter().map(|Block::Paragraph(p)| p.style).collect();
+    let styles: Vec<ParagraphStyle> = d.blocks.iter().filter_map(paragraph).map(|p| p.style).collect();
     assert_eq!(styles[0].first_indent, Some(Length::default()));
     assert_eq!(styles[1].first_indent, None);
     // `\para` と一緒に書ける（`first` だけは重ねられない）。
     let d = doc(&format!("{FRONT}\\para{{align=center}}\\noindent 見出し"));
-    let Block::Paragraph(p) = &d.blocks[0];
+    let p = paragraph(&d.blocks[0]).unwrap();
     assert_eq!((p.style.align, p.style.first_indent), (waritsuke_core::Align::Center, Some(Length::default())));
     for src in [r"\noindent\para{first=1zw}", r"\para{first=1zw}\noindent"] {
         assert_eq!(body_err(src).len(), 1, "{src}");
@@ -334,4 +344,29 @@ fn v04x_options() {
     // 既定は JLReq の原則。
     let r = doc(&format!("{FRONT}本文")).settings.rules;
     assert_eq!(r.ruby, waritsuke_core::RubyRules::default());
+}
+
+/// 空き行：`\blankline`・`\blankline[n]`、段落のないところの `\par`（`\par\par` の二つ目）。続く空き行は一つにまとめる。
+#[test]
+fn blank_lines() {
+    let blocks = |text: &str| -> Vec<String> {
+        doc(&format!("{FRONT}{text}"))
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => format!("P{}", p.inlines.len()),
+                Block::BlankLines(n) => format!("B{n}"),
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    assert_eq!(blocks("一\\par\\par 二"), ["P1", "B1", "P1"]);
+    assert_eq!(blocks("一\n\n\\par\n\n二"), ["P1", "B1", "P1"]);
+    assert_eq!(blocks("一\n\\blankline\n二"), ["P1", "B1", "P1"]);
+    assert_eq!(blocks("一\\blankline[3]\\par\\blankline 二"), ["P1", "B5", "P1"]);
+    // 一つの `\par`・空行は段落を終えるだけ。
+    assert_eq!(blocks("一\\par\n\n二"), ["P1", "P1"]);
+    for src in [r"\blankline[0]", r"\blankline[x]", r"\blankline[-1]"] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
 }

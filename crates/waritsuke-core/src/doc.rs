@@ -16,8 +16,12 @@ pub struct Document {
 
 /// ブロック。後の版で、見出し・引用・リスト等の種類を足す（PDF/UA の構造の役割もここから作る）。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Block {
     Paragraph(Paragraph),
+    /// 空き行（行送りで数えた行数）。本文の行と同じ行の位置を占め、字を置かない。ページの先頭・末尾に来ても
+    /// 消さない（JLReq は見出しの前後の空き以外を定めていないので、行の位置を保つ方を採る）。
+    BlankLines(u32),
 }
 
 /// 段落。行分割の単位。

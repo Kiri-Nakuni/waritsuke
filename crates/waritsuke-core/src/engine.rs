@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, Rule, RunRole,
 };
 use crate::doc::{Block, Document, Paragraph, SourceSpan};
 use crate::font::FontId;
@@ -85,13 +85,18 @@ impl Engine {
         let ctx_key = context_key(s);
         let generation = self.generation;
         // 段落ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。
-        let paragraphs: Vec<&Paragraph> = doc
-            .blocks
-            .iter()
-            .map(|b| match b {
-                Block::Paragraph(p) => p,
-            })
-            .collect();
+        let mut paragraphs: Vec<&Paragraph> = Vec::new();
+        // 行の並びの元（段落の番号か、空き行の数）。
+        let mut order = Vec::with_capacity(doc.blocks.len());
+        for b in &doc.blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    order.push(Slot::Para(paragraphs.len()));
+                    paragraphs.push(p);
+                }
+                Block::BlankLines(n) => order.push(Slot::Blank(*n)),
+            }
+        }
         let mut keys = Vec::with_capacity(paragraphs.len());
         // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2）。
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
@@ -136,9 +141,17 @@ impl Engine {
         self.paras.retain(|_, c| c.used == generation);
         self.breaks.retain(|_, c| c.used == generation);
 
-        // 行を確定する。
-        let mut lines: Vec<(usize, SetLine)> = Vec::new();
-        for (i, (key, bkey)) in keys.iter().enumerate() {
+        // 行を確定する（空き行は `None`）。
+        let mut lines: Vec<Option<(usize, SetLine)>> = Vec::new();
+        for slot in &order {
+            let i = match *slot {
+                Slot::Para(i) => i,
+                Slot::Blank(n) => {
+                    lines.extend((0..n).map(|_| None));
+                    continue;
+                }
+            };
+            let (key, bkey) = &keys[i];
             let para = &self.paras[key].value;
             let p = paragraphs[i];
             for (inline, msg) in &para.problems {
@@ -157,7 +170,7 @@ impl Engine {
                         message: format!("行が行長を {:.2} pt 超えた", set.overflow.0 as f64 / 65536.0),
                     });
                 }
-                lines.push((i, set));
+                lines.push(Some((i, set)));
                 start = last + 1;
             }
         }
@@ -169,7 +182,8 @@ impl Engine {
         let per_page = geometry.lines_per_page;
         for (page_no, chunk) in lines.chunks(per_page.max(1)).enumerate() {
             let mut items = Vec::new();
-            for (k, (pi, set)) in chunk.iter().enumerate() {
+            for (k, line) in chunk.iter().enumerate() {
+                let Some((pi, set)) = line else { continue };
                 let para = &self.paras[&keys[*pi].0].value;
                 let p = paragraphs[*pi];
                 let (origin, center) = geometry.line_origin(page_no, k);
@@ -203,6 +217,9 @@ impl Engine {
                 // 本文の並びにだけ続ける。ルビ・圏点などは、同じ要素の開いている並びならどれに続けてもよい。
                 let mut open: Vec<GlyphRun> = Vec::new();
                 let mut last_text: Option<usize> = None;
+                // 直前の本文の字がダッシュなら、その墨の枠（続くダッシュとの間を罫で埋めるため）。
+                let mut dash: Option<[Sp; 4]> = None;
+                let mut rules = Vec::new();
                 for (pos, inline, glyph_range) in boxes {
                     let source = p.inlines[inline as usize].source;
                     for gi in glyph_range {
@@ -250,6 +267,26 @@ impl Engine {
                         }
                         let r = &mut open[k];
                         let (a, b) = para.glyph_text[gi as usize];
+                        if g.role == RunRole::Text && a < b {
+                            let ink = (s.rules.connect_dashes && is_dash(&para.text[a as usize..b as usize]))
+                                .then(|| self.faces[&font].ink_box(g.gid))
+                                .flatten()
+                                .map(|(bx, by, w, h)| {
+                                    let face = &self.faces[&font];
+                                    let sp = |v| face.to_sp(v, g.size);
+                                    // 字面の枠（フォントの座標は上が正、h は負）。回した字（縦組の欧文の向き）は、
+                                    // 字の x がページの下へ、字の上がページの右へ向く。
+                                    if g.rotated {
+                                        [x + sp(by + h), y + sp(bx), x + sp(by), y + sp(bx + w)]
+                                    } else {
+                                        [x + sp(bx), y - sp(by), x + sp(bx + w), y - sp(by + h)]
+                                    }
+                                });
+                            if let (Some(prev), Some(cur)) = (dash, ink) {
+                                rules.extend(dash_join(prev, cur, s.direction, g.size));
+                            }
+                            dash = ink;
+                        }
                         // 文字列のない字形（同じクラスタの二つ目以降）は、前の字形と同じクラスタ。
                         let cluster = match r.glyphs.last() {
                             Some(prev) if a == b => prev.cluster,
@@ -260,6 +297,7 @@ impl Engine {
                     }
                 }
                 items.extend(open.into_iter().map(DisplayItem::Glyphs));
+                items.extend(rules.into_iter().map(DisplayItem::Rule));
             }
             let (width, height) = geometry.page_size(chunk.len());
             let fingerprint = fingerprint(width, height, &items);
@@ -267,6 +305,39 @@ impl Engine {
         }
         Layout { pages, fonts, diagnostics }
     }
+}
+
+/// 行の並びの元。
+enum Slot {
+    /// 段落（`paragraphs` の番号）。
+    Para(usize),
+    /// 空き行の数。
+    Blank(u32),
+}
+
+/// 字形の文字列（前の区切りを除く）がダッシュ（U+2014・U+2015）か。
+fn is_dash(text: &str) -> bool {
+    matches!(text.trim_start_matches(['\n', ' ']), "\u{2014}" | "\u{2015}")
+}
+
+/// 続く二つのダッシュの墨の枠（x0, y0, x1, y1）の間を埋める罫。字の方向に並び、間が一字より狭く、行と直角の
+/// 方向に重なるときだけ。
+fn dash_join(prev: [Sp; 4], cur: [Sp; 4], direction: Direction, size: Sp) -> Option<Rule> {
+    // 行の方向を x にして考える。
+    let (p, c) = match direction {
+        Direction::Yoko => (prev, cur),
+        Direction::Tate => ([prev[1], prev[0], prev[3], prev[2]], [cur[1], cur[0], cur[3], cur[2]]),
+    };
+    let (from, to) = (p[2], c[0]);
+    let (top, bottom) = (p[1].max(c[1]), p[3].min(c[3]));
+    if to <= from || to - from >= size || bottom <= top {
+        return None;
+    }
+    let (x, y, w, h) = (from, top, to - from, bottom - top);
+    Some(match direction {
+        Direction::Yoko => Rule { x, y, width: w, height: h },
+        Direction::Tate => Rule { x: y, y: x, width: h, height: w },
+    })
 }
 
 /// 版面の寸法と、行の置き場所。
@@ -399,6 +470,7 @@ fn fingerprint(w: Sp, hgt: Sp, items: &[DisplayItem]) -> u64 {
                 r.role.hash(&mut h);
                 r.source.hash(&mut h);
             }
+            DisplayItem::Rule(r) => r.hash(&mut h),
         }
     }
     h.finish()

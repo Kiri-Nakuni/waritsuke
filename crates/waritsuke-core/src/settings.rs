@@ -45,6 +45,10 @@ pub struct Rules {
     /// 書くのは原稿の側）。割注のすぐ前・後ろに割注始め・終わり括弧類があれば、その側は空けない。空きは伸び
     /// 縮みせず、そこで改行すれば行頭・行末には残らない。
     pub warichu_gap: Option<Length>,
+    /// 続けて書いたダッシュ（U+2014・U+2015）の字面をつなげて描く（JLReq §3.1.10 の 2 倍ダッシュ。活字では 2 倍角
+    /// の一つの字だった）。フォントのダッシュの字形は両端に隙間を持つことが多いので、字形の墨の間を罫で埋める。
+    /// 既定はつなげる。
+    pub connect_dashes: bool,
 }
 
 /// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
@@ -191,6 +195,7 @@ impl Default for Rules {
             widow: 0,
             hyphenate: true,
             warichu_gap: None,
+            connect_dashes: true,
         }
     }
 }

@@ -48,6 +48,11 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
         .unwrap();
     writeln!(s, r#"<rect width="{w}" height="{h}" fill="white" stroke="gray" stroke-width="0.5"/>"#).unwrap();
     for item in &page.items {
+        if let DisplayItem::Rule(r) = item {
+            let (x, y, rw, rh) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));
+            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();
+            continue;
+        }
         let DisplayItem::Glyphs(run) = item else { continue };
         for g in &run.glyphs {
             let (path, upem) = outlines.path(layout, run.font, g.id);

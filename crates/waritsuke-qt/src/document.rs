@@ -8,7 +8,7 @@ use std::time::Duration;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
-use crate::paint::ffi::{paint_paper, paint_runs, paint_selection};
+use crate::paint::ffi::paint_selection;
 use crate::paint::register_fonts;
 use crate::preview::{Preview, ScaleMode, Source, View, glyph_at, page_paint, selected_text, selection_rects};
 
@@ -209,11 +209,10 @@ impl qobject::TypesetDocument {
     ) {
         let Some(page) = self.page(page) else { return };
         let mode = ScaleMode::parse(&String::from(scale_mode));
-        let (runs, glyphs, [x, y, w, h]) = page_paint(page, mode, zoom, width, height);
+        let painted = page_paint(page, mode, zoom, width, height);
         // SAFETY: 呼び出し側の約束（描画中の有効な QPainter）。
         unsafe {
-            paint_paper(painter, x, y, w, h);
-            paint_runs(painter, &runs, &glyphs);
+            painted.paint(painter);
         }
     }
 

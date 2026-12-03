@@ -78,7 +78,17 @@ impl Face {
         Some(((2 * x + i64::from(e.width)) / 2, (2 * y + i64::from(e.height)) / 2))
     }
 
-    /// 文字列を整形する。`solid` なら字の間のカーニング（`kern`・`vkrn`）を切る（和文のベタ組）。
+    /// 字形の墨の枠（フォントの単位、y は上向き）：（左、上、幅、高さ）。高さは下向きなので負。墨がなければ
+    /// `None`。
+    pub fn ink_box(&self, gid: u32) -> Option<(i64, i64, i64, i64)> {
+        let e = harfrust::ShaperFont::new(&self.font).glyph_extents(harfrust::GlyphId::new(gid))?;
+        (e.width != 0 && e.height != 0)
+            .then(|| (i64::from(e.x_bearing), i64::from(e.y_bearing), i64::from(e.width), i64::from(e.height)))
+    }
+
+    /// 文字列を整形する。`solid` なら和文として整形する：字の間のカーニング（`kern`・`vkrn`）を切り（ベタ組）、
+    /// ダッシュ（U+2014）を全角の字形にする（`fwid`。JLReq は全角とするが、Adobe-Japan1 などのフォントは
+    /// U+2014 をプロポーショナルの字形に当てる）。
     pub fn shape(&self, text: &str, flow: Flow, solid: bool) -> Vec<ShapedGlyph> {
         let shaper = harfrust::ShaperFont::new(&self.font);
         let mut buf = harfrust::Buffer::new();
@@ -88,11 +98,15 @@ impl Face {
             Flow::Horizontal => harfrust::Direction::LeftToRight,
             Flow::Vertical => harfrust::Direction::TopToBottom,
         });
-        let features = [
-            harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..),
-            harfrust::Feature::new(harfrust::Tag::new(b"vkrn"), 0, ..),
-        ];
-        let options = harfrust::ShapeOptions::new().features(if solid { &features } else { &[] });
+        let mut features = Vec::new();
+        if solid {
+            features.push(harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..));
+            features.push(harfrust::Feature::new(harfrust::Tag::new(b"vkrn"), 0, ..));
+            for (i, _) in text.match_indices('\u{2014}') {
+                features.push(harfrust::Feature::new(harfrust::Tag::new(b"fwid"), 1, i..i + '\u{2014}'.len_utf8()));
+            }
+        }
+        let options = harfrust::ShapeOptions::new().features(&features);
         harfrust::shape(&shaper, &mut buf, options).expect("整形に失敗した");
         buf.glyph_infos()
             .iter()

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cxx_qt_lib::QGuiApplication;
 use waritsuke_core::{Engine, Mode};
-use waritsuke_qt::paint::{ffi::save_png, page_runs, register_fonts};
+use waritsuke_qt::paint::{ffi::save_png, page_rules, page_runs, register_fonts};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -26,9 +26,10 @@ fn main() {
     std::fs::create_dir_all(out).expect("出力のフォルダ");
     for (i, page) in layout.pages.iter().enumerate() {
         let (runs, glyphs) = page_runs(page, scale);
+        let rules = page_rules(page, scale);
         let (w, h) = ((page.width.0 as f64 / 65536.0 * scale) as i32, (page.height.0 as f64 / 65536.0 * scale) as i32);
         let path = Path::new(out).join(format!("page-{:03}.png", i + 1));
-        assert!(save_png(&path.to_string_lossy(), w, h, &runs, &glyphs), "保存に失敗した");
+        assert!(save_png(&path.to_string_lossy(), w, h, &runs, &glyphs, &rules), "保存に失敗した");
         eprintln!("{}：{} 個の並び、{} 字形", path.display(), runs.len(), glyphs.len());
     }
 }

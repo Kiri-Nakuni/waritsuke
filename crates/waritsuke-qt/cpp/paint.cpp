@@ -45,7 +45,9 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data)
         return;
     }
     QByteArray bytes(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()));
-    fonts().insert(key, QRawFont(bytes, 12.0));
+    // ヒンティングはしない：字形の線を画素に寄せると、組んだ位置（と罫）からずれる。プレビューの字は組んだ位置に
+    // 正しく置く（続けたダッシュの間の罫と、字の線がそろう）。
+    fonts().insert(key, QRawFont(bytes, 12.0, QFont::PreferNoHinting));
 }
 
 void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs)
@@ -91,6 +93,13 @@ void paint_paper(QPainter* painter, double x, double y, double width, double hei
     painter->fillRect(QRectF(x, y, width, height), Qt::white);
 }
 
+void paint_rules(QPainter* painter, rust::Slice<const double> rects)
+{
+    for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
+        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), Qt::black);
+    }
+}
+
 void paint_selection(QPainter* painter, rust::Slice<const double> rects)
 {
     const QColor color(0x33, 0x88, 0xff, 0x50);
@@ -105,7 +114,7 @@ void set_clipboard_text(rust::Str text)
 }
 
 bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Slice<const PaintRun> runs,
-              rust::Slice<const PaintGlyph> glyphs)
+              rust::Slice<const PaintGlyph> glyphs, rust::Slice<const double> rules)
 {
     QImage image(width, height, QImage::Format_ARGB32);
     image.fill(Qt::white);
@@ -113,6 +122,7 @@ bool save_png(rust::Str path, std::int32_t width, std::int32_t height, rust::Sli
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         paint_runs(&painter, runs, glyphs);
+        paint_rules(&painter, rules);
     }
     return image.save(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size())), "PNG");
 }

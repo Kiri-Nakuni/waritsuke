@@ -37,6 +37,17 @@ pub struct Page {
 #[non_exhaustive]
 pub enum DisplayItem {
     Glyphs(GlyphRun),
+    /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋める（[`crate::Rules::connect_dashes`]）。
+    Rule(Rule),
+}
+
+/// 塗りつぶした矩形。位置はページの左上からの左上の角。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rule {
+    pub x: Sp,
+    pub y: Sp,
+    pub width: Sp,
+    pub height: Sp,
 }
 
 /// 同じフォント・大きさ・向きの字形の並び。
