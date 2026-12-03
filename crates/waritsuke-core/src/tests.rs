@@ -1079,7 +1079,13 @@ fn glyph_of(layout: &crate::Layout, t: &str) -> (usize, Sp, Sp, Sp, crate::Rotat
 }
 
 fn heading_of(text_: &str, lines: u32, size: Scaled) -> Block {
-    Block::Heading(crate::Heading { paragraph: para_of(vec![text(text_)]), level: 1, size, lines })
+    Block::Heading(crate::Heading {
+        paragraph: para_of(vec![text(text_)]),
+        level: 1,
+        size,
+        lines,
+        ..Default::default()
+    })
 }
 
 /// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
@@ -1104,7 +1110,13 @@ fn heading_lines() {
     h.style.align = crate::Align::Start;
     let l = layout(vec![
         Block::Paragraph(para_of(vec![text("前")])),
-        Block::Heading(crate::Heading { paragraph: h, level: 1, size: Scaled(2 * 65536), lines: 1 }),
+        Block::Heading(crate::Heading {
+            paragraph: h,
+            level: 1,
+            size: Scaled(2 * 65536),
+            lines: 1,
+            ..Default::default()
+        }),
         Block::Paragraph(para_of(vec![text("後")])),
     ]);
     let (a, b) = (glyph_of(&l, "見"), glyph_of(&l, "出"));
@@ -1125,6 +1137,7 @@ fn heading_at_page_end() {
             head: Sp(10 * 65536),
             gutter: Sp(10 * 65536),
             pagination: crate::Pagination::for_direction(direction),
+            columns: crate::Columns::default(),
         };
         s.rules.heading.keep_at_even_page_end = keep;
         let blocks = vec![
@@ -1213,6 +1226,7 @@ fn page_sides_and_folios() {
             head: Sp(10 * 65536),
             gutter,
             pagination,
+            columns: crate::Columns::default(),
         };
         let blocks = vec![
             Block::Paragraph(para_of(vec![text("甲")])),
@@ -1287,6 +1301,7 @@ fn quotes() {
             head: Sp(10 * pt),
             gutter: Sp(10 * pt),
             pagination: crate::Pagination::for_direction(Direction::Yoko),
+            columns: crate::Columns::default(),
         };
         let mut blocks: Vec<Block> = before.iter().map(|t| Block::Paragraph(para_of(vec![text(t)]))).collect();
         blocks.push(Block::Quote(crate::Quote {
@@ -1338,6 +1353,7 @@ fn folio_marks_and_decorations() {
             head: Sp(10 * pt),
             gutter: Sp(10 * pt),
             pagination: Pagination { folio_marks: marks, ..Pagination::for_direction(direction) },
+            columns: crate::Columns::default(),
         };
         let blocks = vec![
             heading_of("章", 1, Scaled::ONE),
@@ -1348,6 +1364,7 @@ fn folio_marks_and_decorations() {
                 level: 2,
                 size: Scaled::ONE,
                 lines: 1,
+                ..Default::default()
             }),
             Block::Paragraph(para_of(vec![text("乙")])),
         ];
@@ -1453,6 +1470,7 @@ fn page_breaks() {
                 folio_marks: vec![FolioMark::new(FolioPosition::CenterBottom)],
                 ..Pagination::for_direction(Direction::Tate)
             },
+            columns: crate::Columns::default(),
         };
         Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
     };
@@ -1491,4 +1509,89 @@ fn page_breaks() {
     let alone = layout(1, vec![p("前"), quote()]);
     let broken = layout(1, vec![p("前"), quote(), br(PageBreak::Page), p("後")]);
     assert_eq!(glyph_of(&alone, "引").1, glyph_of(&broken, "引").1);
+}
+
+/// 段組（JLReq §2.2.4）：段は横組で左から右、縦組で上から下に並び、どの段も同じ行の位置を使う。改段、改ページの
+/// 直前のページ（§4.1.5。横組は各段の行数を揃える）、段抜きの見出し（§4.1.11）。
+#[test]
+fn columns() {
+    use crate::{Columns, HeadingSpan, PageBreak, Pagination};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let pitch = 175 * pt / 10;
+    // 一段 3 字（30 pt）、段間 2 字（20 pt）の 2 段組。右ページ（横組の 1 ページ目）の版面は x = 10 から。
+    let layout = |direction, lines: u32, blocks: Vec<Block>| {
+        let mut s = settings(f.clone(), direction, 3);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * pt), height: Sp(200 * pt) },
+            lines_per_page: lines,
+            head: Sp(10 * pt),
+            gutter: Sp(10 * pt),
+            pagination: Pagination::for_direction(direction),
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)) },
+        };
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let paras =
+        |ts: &str| ts.chars().map(|c| Block::Paragraph(para_of(vec![text(&c.to_string())]))).collect::<Vec<_>>();
+    let at = |l: &crate::Layout, t: &str| {
+        let g = glyph_of(l, t);
+        (g.0, g.1, g.2)
+    };
+
+    // 流し込み：一二三は 1 段目、四五六は 2 段目、七は次のページ。
+    let l = layout(Direction::Yoko, 3, paras("一二三四五六七"));
+    let (one, four) = (at(&l, "一"), at(&l, "四"));
+    assert_eq!((four.0, four.1 - one.1, four.2), (0, Sp(50 * pt), one.2));
+    assert_eq!(at(&l, "七").0, 1);
+    // 縦組では 2 段目は下。
+    let l = layout(Direction::Tate, 3, paras("一二三四"));
+    let (one, four) = (at(&l, "一"), at(&l, "四"));
+    assert_eq!((four.1, four.2 - one.2), (one.1, Sp(50 * pt)));
+
+    // 改段。
+    let mut b = paras("一");
+    b.push(Block::PageBreak(PageBreak::Column));
+    b.extend(paras("二"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!(at(&l, "二"), (0, at(&l, "一").1 + Sp(50 * pt), at(&l, "一").2));
+
+    // 改ページの直前のページ：横組は各段の行数を揃える（一二｜三四）。縦組は揃えない（一二三｜四）。
+    for d in [Direction::Yoko, Direction::Tate] {
+        let mut b = paras("一二三四");
+        b.push(Block::PageBreak(PageBreak::Page));
+        b.extend(paras("後"));
+        let l = layout(d, 3, b);
+        let (one, three) = (at(&l, "一"), at(&l, "三"));
+        let expected = match d {
+            Direction::Yoko => (one.1 + Sp(50 * pt), one.2),
+            Direction::Tate => (one.1 - Sp(2 * pitch), one.2),
+        };
+        assert_eq!((three.1, three.2), expected, "{d:?}");
+        assert_eq!(at(&l, "後").0, 1);
+    }
+
+    // 段抜きの見出し：前の本文は見出しの前で折り返し（一二｜三四）、見出しはその後ろに版面の全体の幅で置く。
+    let heading = |t: &str| {
+        Block::Heading(crate::Heading {
+            paragraph: para_of(vec![text(t)]),
+            span: HeadingSpan::All,
+            ..Default::default()
+        })
+    };
+    let mut b = paras("一二三四");
+    b.push(heading("見出"));
+    b.extend(paras("後"));
+    let l = layout(Direction::Yoko, 6, b);
+    let (one, three, mi, after) = (at(&l, "一"), at(&l, "三"), at(&l, "見"), at(&l, "後"));
+    assert_eq!((three.1, three.2), (one.1 + Sp(50 * pt), one.2));
+    assert_eq!((mi.0, mi.1, mi.2), (0, one.1, one.2 + Sp(2 * pitch)));
+    assert_eq!((after.1, after.2), (one.1, one.2 + Sp(3 * pitch)));
+    // 見出しの後ろに本文が入らなければ次のページの先頭へ。
+    let mut b = paras("一二三四五");
+    b.push(heading("見出"));
+    b.extend(paras("後"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!((at(&l, "見").0, at(&l, "見").2), (1, at(&l, "一").2));
 }

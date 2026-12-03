@@ -4,7 +4,7 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Binding, BracketOverhang, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
+    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
     HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, Numbering, PageMode,
     Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
     SourceSpan, Sp, TcyFit,
@@ -92,6 +92,8 @@ struct Raw {
     folio_indent: Option<Length>,
     rev_folio_positions: Option<Vec<FolioPosition>>,
     rev_folio_start: Option<u32>,
+    columns: Option<u32>,
+    column_gap: Option<Length>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -165,6 +167,11 @@ impl Raw {
                 choose(key, value, &[("right", Binding::Right), ("left", Binding::Left)]).map_err(&err)?,
                 dup,
             ),
+            "columns" => match uint()? {
+                0 => Err(err("`columns` は 1 以上".into())),
+                n => put(&mut self.columns, n, dup),
+            },
+            "columngap" => put(&mut self.column_gap, parse_length(value).map_err(&err)?, dup),
             "firstpage" => match uint()? {
                 0 => Err(err("`firstpage` は 1 以上".into())),
                 n => put(&mut self.first_page, n, dup),
@@ -399,6 +406,10 @@ impl Raw {
                     folio,
                     folio_marks,
                 },
+                columns: Columns {
+                    count: self.columns.unwrap_or(1),
+                    gap: self.column_gap.unwrap_or(Columns::default().gap),
+                },
             }
         } else {
             let given = [
@@ -417,6 +428,8 @@ impl Raw {
                 (self.folio_indent.is_some(), "folioindent"),
                 (self.rev_folio_positions.is_some(), "revfoliopos"),
                 (self.rev_folio_start.is_some(), "revfoliostart"),
+                (self.columns.is_some(), "columns"),
+                (self.column_gap.is_some(), "columngap"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));

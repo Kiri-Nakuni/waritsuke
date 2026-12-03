@@ -282,9 +282,30 @@ pub enum PageMode {
         gutter: Sp,
         /// ページの左右とノンブル。
         pagination: Pagination,
+        /// 段組（JLReq §2.2.4）。`lines_per_page` は一段の行数、`PageSpec::chars_per_line` は一段の字詰め。
+        columns: Columns,
     },
     /// 行を途切れなく並べる（スクロール表示）。
     Unpaged,
+}
+
+/// 段組の段数と段間（JLReq §2.2.4、§2.4.2）。
+///
+/// 横組は段を左から右へ、縦組は上から下へ並べる。基本版面の行の方向の大きさは
+/// `字詰め × 段数 ＋ 段間 × (段数 − 1)`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Columns {
+    /// 段数（0 は 1 と同じ）。
+    pub count: u32,
+    /// 段間（本文の字の大きさで解決する）。
+    pub gap: Length,
+}
+
+impl Default for Columns {
+    /// 1 段組。段間は JLReq §2.4.2 の例と同じ本文の字の大きさの 2 倍。
+    fn default() -> Columns {
+        Columns { count: 1, gap: Length::Zw(Scaled(2 * 65536)) }
+    }
 }
 
 /// ページの左右とノンブルの決め方（JLReq §2.6）。

@@ -42,6 +42,20 @@ pub enum PageBreak {
     Recto,
     /// 偶数ページ（見開きの最初のページ）から。前のページが偶数ページなら、間に白ページを一つ入れる。
     Verso,
+    /// 改段：新しい段から（最後の段なら次のページから）。段の先頭にあれば何もしない。1 段組では改ページと同じ。
+    Column,
+}
+
+/// 段組での見出しの占める幅（JLReq §4.1.11）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum HeadingSpan {
+    /// 一つの段の中に置く。
+    #[default]
+    Column,
+    /// 段抜き：すべての段にわたって置く。前の本文は見出しの前で折り返し、各段の行数を揃える（半端は最後の段を
+    /// 空ける）。見出しの後ろに本文が一行も入らなければ、次のページの先頭に置く。1 段組では `Column` と同じ。
+    All,
 }
 
 /// 別行の引用：本文より字を小さくし、行間を狭めて組む段落の並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と同じ）。
@@ -96,12 +110,14 @@ pub struct Heading {
     pub size: Scaled,
     /// 行取りの行数（本文の行で数える。0 は 1 と同じ）。
     pub lines: u32,
+    /// 段組での幅（段抜きにするか）。
+    pub span: HeadingSpan,
 }
 
 impl Default for Heading {
-    /// 本文と同じ大きさの一行取りの、階層 1 の見出し。
+    /// 本文と同じ大きさの一行取りの、階層 1 の、段抜きにしない見出し。
     fn default() -> Heading {
-        Heading { paragraph: Paragraph::default(), level: 1, size: Scaled::ONE, lines: 1 }
+        Heading { paragraph: Paragraph::default(), level: 1, size: Scaled::ONE, lines: 1, span: HeadingSpan::Column }
     }
 }
 

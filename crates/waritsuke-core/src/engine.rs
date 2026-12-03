@@ -13,7 +13,7 @@ use crate::display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
     RunRole,
 };
-use crate::doc::{Block, Document, Heading, PageBreak, Paragraph, Quote, SourceSpan};
+use crate::doc::{Block, Document, Heading, HeadingSpan, PageBreak, Paragraph, Quote, SourceSpan};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
@@ -115,7 +115,7 @@ impl Engine {
         }
         let mut keys = Vec::with_capacity(paragraphs.len());
         // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで
-        // 解決する。引用の段落は引用の全体の字下げ・字上げを足す）。
+        // 解決する。引用の段落は引用の全体の字下げ・字上げを足す）。段抜きの見出しは、すべての段にわたる行長。
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         let shapes: Vec<(Sp, Sp)> = paragraphs
@@ -126,7 +126,8 @@ impl Engine {
                     start += resolve(q.start_indent);
                     end += resolve(q.end_indent);
                 }
-                (geometry.measure() - start - end, start)
+                let measure = if kind.spans(&geometry) { geometry.span_measure() } else { geometry.measure() };
+                (measure - start - end, start)
             })
             .collect();
         for (i, (p, kind)) in paragraphs.iter().enumerate() {
@@ -175,6 +176,7 @@ impl Engine {
             on_grid: true,
             keep_with_body: false,
             break_before: None,
+            span: false,
         };
         // 改ページ：その後ろの最初の要素の番号と始め方。
         let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
@@ -244,7 +246,12 @@ impl Engine {
                         slots += 1;
                     }
                     rows.push(Row::Heading { para: i, lines: set_lines });
-                    pieces.push(Piece { extent: geometry.block_extent(slots), keep_with_body: true, ..body });
+                    pieces.push(Piece {
+                        extent: geometry.block_extent(slots),
+                        keep_with_body: true,
+                        span: kind.spans(&geometry),
+                        ..body
+                    });
                 }
             }
         }
@@ -277,12 +284,12 @@ impl Engine {
         };
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
         let mut headings = Vec::new();
-        for ((row, piece), &Placed { page: page_no, start }) in rows.iter().zip(&pieces).zip(&placed) {
+        for ((row, piece), &Placed { page: page_no, column, start }) in rows.iter().zip(&pieces).zip(&placed) {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
                 Row::Line(pi, set) => {
-                    let (origin, center) = geometry.line_origin(page_no, start + piece.extent.half());
+                    let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent.half());
                     let para = &self.paras[&keys[*pi].0].value;
                     let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
                     emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, items);
@@ -296,7 +303,7 @@ impl Engine {
                     });
                     let (size, gap) = heading_metrics(s, h);
                     // 行取りの領域の中央に、見出しの行の全体の中央を合わせる。
-                    let (origin, mid) = geometry.line_origin(page_no, start + piece.extent.half());
+                    let (origin, mid) = geometry.line_origin(page_no, column, start + piece.extent.half());
                     let sign = if s.direction == Direction::Tate { -1 } else { 1 };
                     let pitch = (size + gap).0;
                     let n = lines.len() as i64;
@@ -359,6 +366,11 @@ enum Kind<'a> {
 }
 
 impl Kind<'_> {
+    /// 段抜きの見出しか（段組のときだけ）。
+    fn spans(self, geometry: &Geometry<'_>) -> bool {
+        matches!(self, Kind::Heading(h) if h.span == HeadingSpan::All) && geometry.columns() > 1
+    }
+
     /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。
     fn scale(self) -> Scaled {
         let size = match self {

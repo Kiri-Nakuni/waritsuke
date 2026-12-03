@@ -1,12 +1,14 @@
-//! ページ：版面の寸法、ページの左右とノンブル（JLReq §2.6）、行送り方向に積む要素のページへの割り付け（§4.5）。
+//! ページ：版面の寸法と段組（JLReq §2.2.4）、ページの左右とノンブル（§2.6）、行送り方向に積む要素のページと段
+//! への割り付け（§4.5、§4.1.4、§4.1.11）。
 //!
 //! 版面の中の位置は、版面の行送り方向の始まり（縦組は右端、横組は上端）からの距離で表す。基本版面の行の位置
-//! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。
+//! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。段組では、どの段も同じ行の位置を使い、段は
+//! 行の方向に並ぶ（横組は左から右、縦組は上から下）。
 
 use crate::display::{Folio, PagePlace, PageSide, Rect};
 use crate::doc::PageBreak;
 use crate::length::Sp;
-use crate::settings::{Binding, Direction, LineSpacing, PageMode, Pagination, Settings};
+use crate::settings::{Binding, Columns, Direction, LineSpacing, PageMode, Pagination, Settings};
 
 /// ページなしのモードで、一つの区画に入れる行の数。
 const UNPAGED_CHUNK_LINES: usize = 20;
@@ -14,8 +16,11 @@ const UNPAGED_CHUNK_LINES: usize = 20;
 /// 版面の寸法と、ページ・行の置き場所。
 pub(crate) struct Geometry<'a> {
     direction: Direction,
-    /// 行長。
+    /// 行長（一段の）。
     measure: Sp,
+    /// 段数（1 以上）と段間。
+    columns: usize,
+    column_gap: Sp,
     /// 基本版面の行送り。
     pitch: Sp,
     /// 基本版面の和文の字の大きさ。
@@ -46,14 +51,17 @@ pub(crate) struct Piece {
     pub on_grid: bool,
     /// 後ろに本文の行が一行も入らないなら、次のページへ送る（別行見出し、§4.1.7）。
     pub keep_with_body: bool,
-    /// この要素から新しいページを始める（§4.1.4）。
+    /// この要素から新しいページ・段を始める（§4.1.4）。
     pub break_before: Option<PageBreak>,
+    /// 段抜き：すべての段にわたって置く（§4.1.11）。1 段組では意味がない。
+    pub span: bool,
 }
 
-/// 要素を置いた場所：ページの番号（0 始まり）と、版面の始まりから要素の始まりまでの距離。
+/// 要素を置いた場所：ページと段の番号（0 始まり。段抜きの要素は段 0）と、版面の始まりから要素の始まりまでの距離。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placed {
     pub page: usize,
+    pub column: usize,
     pub start: Sp,
 }
 
@@ -66,18 +74,40 @@ impl<'a> Geometry<'a> {
             LineSpacing::Leading(l) => ja_size + resolve(l),
         };
         let measure = Sp(ja_size.0 * i64::from(s.page.chars_per_line));
-        let (lines_per_page, paged) = match &s.page.mode {
-            PageMode::Paged { paper, lines_per_page, head, gutter, pagination } => (
+        let (lines_per_page, columns, paged) = match &s.page.mode {
+            PageMode::Paged { paper, lines_per_page, head, gutter, pagination, columns } => (
                 (*lines_per_page as usize).max(1),
+                *columns,
                 Some(Paged { width: paper.width, height: paper.height, head: *head, gutter: *gutter, pagination }),
             ),
-            PageMode::Unpaged => (UNPAGED_CHUNK_LINES, None),
+            PageMode::Unpaged => (UNPAGED_CHUNK_LINES, Columns::default(), None),
         };
-        Geometry { direction: s.direction, measure, pitch, ja_size, lines_per_page, paged }
+        Geometry {
+            direction: s.direction,
+            measure,
+            columns: (columns.count as usize).max(1),
+            column_gap: resolve(columns.gap),
+            pitch,
+            ja_size,
+            lines_per_page,
+            paged,
+        }
     }
 
+    /// 一段の行長。
     pub fn measure(&self) -> Sp {
         self.measure
+    }
+
+    /// 段数。
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// 段抜きの行長（すべての段と段間）。
+    pub fn span_measure(&self) -> Sp {
+        let n = self.columns as i64;
+        Sp(self.measure.0 * n + self.column_gap.0 * (n - 1))
     }
 
     /// 基本版面の行間（行送りから字の大きさを引いたもの）。
@@ -100,8 +130,8 @@ impl<'a> Geometry<'a> {
         let p = self.paged.as_ref()?;
         let block = self.capacity();
         let (need_w, need_h) = match self.direction {
-            Direction::Yoko => (p.gutter + self.measure, p.head + block),
-            Direction::Tate => (p.gutter + block, p.head + self.measure),
+            Direction::Yoko => (p.gutter + self.span_measure(), p.head + block),
+            Direction::Tate => (p.gutter + block, p.head + self.span_measure()),
         };
         (need_w > p.width || need_h > p.height).then(|| "版面がページに収まらない".to_owned())
     }
@@ -140,19 +170,20 @@ impl<'a> Geometry<'a> {
         let p = self.paged.as_ref()?;
         let left = self.place(page_no).is_some_and(|p| p.side == PageSide::Left);
         let (w, h) = match self.direction {
-            Direction::Yoko => (self.measure, self.capacity()),
-            Direction::Tate => (self.capacity(), self.measure),
+            Direction::Yoko => (self.span_measure(), self.capacity()),
+            Direction::Tate => (self.capacity(), self.span_measure()),
         };
         let x = if left { p.width - p.gutter - w } else { p.gutter };
         Some(Rect { x, y: p.head, width: w, height: h })
     }
 
-    /// ページ `page_no` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の位置と、
-    /// 中心線の位置（ページの座標）。
-    pub fn line_origin(&self, page_no: usize, center: Sp) -> (Sp, Sp) {
+    /// ページ `page_no` の段 `column` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の
+    /// 位置と、中心線の位置（ページの座標）。段抜きの行は段 0。
+    pub fn line_origin(&self, page_no: usize, column: usize, center: Sp) -> (Sp, Sp) {
+        let offset = Sp((self.measure.0 + self.column_gap.0) * column as i64);
         match (self.text_block(page_no), self.direction) {
-            (Some(b), Direction::Yoko) => (b.x, b.y + center),
-            (Some(b), Direction::Tate) => (b.y, b.x + b.width - center),
+            (Some(b), Direction::Yoko) => (b.x + offset, b.y + center),
+            (Some(b), Direction::Tate) => (b.y + offset, b.x + b.width - center),
             // ページなしのモード：区画の端に行間の半分を空ける。
             (None, Direction::Yoko) => (Sp::ZERO, self.leading().half() + center),
             (None, Direction::Tate) => (Sp::ZERO, self.unpaged_width() - self.leading().half() - center),
@@ -172,89 +203,242 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    /// 要素を先頭から詰めてページに割り付ける。
-    ///
-    /// - 前の要素の終わりに `gap` を足した位置に置く。基本版面の行の位置に揃える要素は、その位置から次の行の
-    ///   位置まで送る。
-    /// - 版面に収まらなければ次のページの先頭に置く（ページの先頭の要素は、収まらなくても置く）。
-    /// - `keep_with_body` の要素の後ろに本文の行が入らなければ、次のページへ送る。ただし `keep_at_verso` なら、
-    ///   偶数ページ（紙葉の裏）では送らない（縦組の別行見出し、§4.1.7）。この送りで空いた版面の末尾は空けておく。
-    /// - `break_before` の要素は新しいページの先頭に置き、改丁・偶数ページ起こしでは偶奇が合うまで白ページを
-    ///   入れる（ページなしのモードでは無視する）。直前のページの末尾は空けておく（§4.1.5）。
-    /// - それ以外の理由で次のページへ移るとき、版面の末尾にある揃えない要素の並び（前に揃える要素があるもの）を、
-    ///   版面の末尾に接するまで送る（行送り方向の領域の調整、§4.5.3。半端はその要素の前に取る）。
-    pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool) -> Vec<Placed> {
-        let capacity = self.capacity();
-        let snap = |s: Sp| Sp((s.0 + self.pitch.0 - 1).div_euclid(self.pitch.0.max(1)) * self.pitch.0);
-        let after = |end: Sp, piece: &Piece| {
-            let s = end + piece.gap;
-            if piece.on_grid { snap(s) } else { s }
-        };
-        let body = Piece {
-            extent: self.ja_size,
-            gap: self.leading(),
-            on_grid: true,
-            keep_with_body: false,
-            break_before: None,
-        };
-        let mut placed: Vec<Placed> = Vec::with_capacity(pieces.len());
-        // 今のページの、最初の要素の番号と、最後の要素の終わり。
-        let mut page = 0;
-        let mut first = 0;
-        let mut end: Option<Sp> = None;
-        for (n, piece) in pieces.iter().enumerate() {
-            if let Some(b) = piece.break_before.filter(|_| self.paged.is_some()) {
-                let mut target = if end.is_some() { page + 1 } else { page };
-                while !self.parity_fits(target, b) {
-                    target += 1;
-                }
-                if end.is_some() || target != page {
-                    (page, first) = (target, n);
-                    placed.push(Placed { page, start: Sp::ZERO });
-                    end = Some(piece.extent);
-                    continue;
-                }
-            }
-            let mut start = end.map_or(Sp::ZERO, |e| after(e, piece));
-            let mut next_page = end.is_some() && start + piece.extent > capacity;
-            let pushed = !next_page
-                && end.is_some()
-                && piece.keep_with_body
-                && n + 1 < pieces.len()
-                && after(start + piece.extent, &body) + body.extent > capacity
-                && !(keep_at_verso && self.place(page).is_some_and(|p| !p.is_recto()));
-            if next_page && !piece.keep_with_body {
-                self.align_end(&pieces[first..n], &mut placed[first..n], capacity);
-            }
-            next_page |= pushed;
-            if next_page {
-                (page, first, start) = (page + 1, n, Sp::ZERO);
-            }
-            placed.push(Placed { page, start });
-            end = Some(start + piece.extent);
-        }
-        placed
-    }
-
     /// ページ `page_no` が、改ページ `b` で始めてよいページか。
     fn parity_fits(&self, page_no: usize, b: PageBreak) -> bool {
         let recto = self.place(page_no).is_some_and(|p| p.is_recto());
         match b {
-            PageBreak::Page => true,
+            PageBreak::Page | PageBreak::Column => true,
             PageBreak::Recto => recto,
             PageBreak::Verso => !recto,
         }
     }
 
-    /// 版面の末尾にある揃えない要素の並びを、版面の末尾に接するまで送る（前に揃える要素がなければ送らない）。
-    fn align_end(&self, pieces: &[Piece], placed: &mut [Placed], capacity: Sp) {
+    /// 要素を先頭から詰めてページと段に割り付ける（[`Flow`]）。`keep_at_verso` は、偶数ページ（紙葉の裏）の
+    /// 最後の段の末尾では見出しを次へ送らない（縦組の別行見出し、§4.1.7）。
+    pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool) -> Vec<Placed> {
+        let mut flow = Flow {
+            g: self,
+            pieces,
+            placed: Vec::with_capacity(pieces.len()),
+            keep_at_verso,
+            page: 0,
+            column: 0,
+            floor: None,
+            band_first: 0,
+            column_first: 0,
+            end: None,
+        };
+        for n in 0..pieces.len() {
+            flow.place(n);
+        }
+        // 最終ページも、改ページの直前のページと同じに扱う（§4.1.5）。
+        flow.close_band_for_break(pieces.len());
+        flow.placed
+    }
+
+    /// 前の要素の終わり `end` の後ろに `piece` を置く位置：`gap` を足し、行の位置に揃える要素は次の行の位置まで
+    /// 送る。
+    fn after(&self, end: Sp, piece: &Piece) -> Sp {
+        let s = end + piece.gap;
+        if piece.on_grid { Sp((s.0 + self.pitch.0 - 1).div_euclid(self.pitch.0.max(1)) * self.pitch.0) } else { s }
+    }
+
+    /// 本文の一行の要素。
+    fn body_line(&self) -> Piece {
+        Piece {
+            extent: self.ja_size,
+            gap: self.leading(),
+            on_grid: true,
+            keep_with_body: false,
+            break_before: None,
+            span: false,
+        }
+    }
+}
+
+/// 要素をページと段に割り付ける途中の状態。
+///
+/// ページの中は、段抜きの要素で区切った帯の並び。帯の中では、各段が帯の始まり（`floor` の後ろ）から要素を積む。
+/// - 前の要素の終わりに `gap` を足した位置に置く（[`Geometry::after`]）。
+/// - 段に収まらなければ次の段へ、最後の段なら次のページへ（ページの先頭の要素は、収まらなくても置く）。その
+///   とき、段の末尾にある揃えない要素の並び（前に揃える要素があるもの）を段の末尾に接するまで送る（§4.5.3）。
+/// - `keep_with_body` の要素の後ろに本文の行が入らなければ、次の段へ送る（§4.1.7）。この送りで空いた段の末尾は
+///   空けておく。
+/// - `break_before` の要素は新しいページ・段の先頭に置き、改丁・偶数ページ起こしでは偶奇が合うまで白ページを
+///   入れる（ページなしのモードでは無視する）。直前のページの末尾は空けておき、横組の段組では各段の行数を
+///   揃える（§4.1.5。半端は最後の段を空ける）。
+/// - 段抜きの要素の前では、帯の要素を各段の行数を揃えて折り返し、その後ろに置く（§4.1.11）。後ろに本文の行が
+///   入らなければ次のページの先頭に置き、前のページは改ページの直前のページと同じに扱う。
+struct Flow<'g, 'p> {
+    g: &'g Geometry<'g>,
+    pieces: &'p [Piece],
+    placed: Vec<Placed>,
+    keep_at_verso: bool,
+    page: usize,
+    column: usize,
+    /// 今のページの最後の段抜きの要素の終わり。なければ `None`（帯はページの始まりから）。
+    floor: Option<Sp>,
+    /// 今の帯・段の最初の要素の番号。
+    band_first: usize,
+    column_first: usize,
+    /// 今の段の最後の要素の終わり。段が空なら `None`。
+    end: Option<Sp>,
+}
+
+impl Flow<'_, '_> {
+    fn place(&mut self, n: usize) {
+        let g = self.g;
+        let piece = self.pieces[n];
+        let capacity = g.capacity();
+        if let Some(b) = piece.break_before.filter(|_| g.paged.is_some()) {
+            match b {
+                PageBreak::Column if self.end.is_some() => self.next_column(n, false),
+                PageBreak::Column => {}
+                _ => {
+                    if !self.page_is_empty() {
+                        self.close_band_for_break(n);
+                        self.new_page(n);
+                    }
+                    while !g.parity_fits(self.page, b) {
+                        self.page += 1;
+                    }
+                }
+            }
+        }
+        if piece.span && g.columns > 1 {
+            return self.place_span(n);
+        }
+        loop {
+            let start = self.start_of(&piece);
+            let fresh = self.end.is_none() && self.floor.is_none();
+            let overflow = !fresh && start + piece.extent > capacity;
+            let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(n, start + piece.extent);
+            if !(overflow || pushed) {
+                self.placed.push(Placed { page: self.page, column: self.column, start });
+                self.end = Some(start + piece.extent);
+                return;
+            }
+            self.next_column(n, overflow && !piece.keep_with_body);
+        }
+    }
+
+    /// 段抜きの要素を置く。
+    fn place_span(&mut self, n: usize) {
+        let g = self.g;
+        let piece = self.pieces[n];
+        let band = self.balanced(self.band_first, n);
+        let band_end = band.iter().zip(&self.pieces[self.band_first..n]).map(|(p, q)| p.start + q.extent).max();
+        let base = band_end.or(self.floor);
+        let mut start = base.map_or(Sp::ZERO, |e| g.after(e, &piece));
+        let fits = start + piece.extent <= g.capacity() && !self.leaves_no_body(n, start + piece.extent);
+        if base.is_some() && !fits {
+            self.close_band_for_break(n);
+            self.new_page(n);
+            start = Sp::ZERO;
+        } else {
+            self.placed[self.band_first..n].copy_from_slice(&band);
+        }
+        self.placed.push(Placed { page: self.page, column: 0, start });
+        (self.floor, self.column, self.end) = (Some(start + piece.extent), 0, None);
+        (self.band_first, self.column_first) = (n + 1, n + 1);
+    }
+
+    /// 今の段の空き（`end`、なければ `floor`）の後ろに `piece` を置く位置。
+    fn start_of(&self, piece: &Piece) -> Sp {
+        self.end.or(self.floor).map_or(Sp::ZERO, |e| self.g.after(e, piece))
+    }
+
+    /// `n` の要素（見出し）を `end` まで置いたとき、後ろに本文の行が入らないか（後ろに要素がなければ入る）。
+    /// 偶数ページの最後の段の末尾では、`keep_at_verso` なら入るとみなす。
+    fn leaves_no_body(&self, n: usize, end: Sp) -> bool {
+        let g = self.g;
+        let body = g.body_line();
+        n + 1 < self.pieces.len()
+            && g.after(end, &body) + body.extent > g.capacity()
+            && !(self.keep_at_verso
+                && self.column + 1 == g.columns
+                && g.place(self.page).is_some_and(|p| !p.is_recto()))
+    }
+
+    fn page_is_empty(&self) -> bool {
+        self.column == 0 && self.end.is_none() && self.floor.is_none()
+    }
+
+    /// 次の段（最後の段なら次のページ）へ移る。`align` なら、今の段の末尾の揃えない要素を送る。
+    fn next_column(&mut self, n: usize, align: bool) {
+        if align {
+            self.align_end(n);
+        }
+        if self.column + 1 < self.g.columns {
+            (self.column, self.end, self.column_first) = (self.column + 1, None, n);
+        } else {
+            self.new_page(n);
+        }
+    }
+
+    fn new_page(&mut self, n: usize) {
+        self.page += 1;
+        (self.column, self.floor, self.end) = (0, None, None);
+        (self.band_first, self.column_first) = (n, n);
+    }
+
+    /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。
+    fn close_band_for_break(&mut self, n: usize) {
+        if self.g.direction == Direction::Yoko && self.g.columns > 1 && self.band_first < n {
+            let band = self.balanced(self.band_first, n);
+            self.placed[self.band_first..n].copy_from_slice(&band);
+        }
+    }
+
+    /// 帯の要素 `a..b`（今のページの、`floor` の後ろ）を、各段の末尾を揃えて置き直した場所：すべての段に入る
+    /// うちで、段の末尾が最も前になる行の位置まで詰める。半端は最後の段を空ける。揃えた置き方が見つからなければ
+    /// 今の場所。
+    fn balanced(&self, a: usize, b: usize) -> Vec<Placed> {
+        let g = self.g;
+        let current = self.placed[a..b].to_vec();
+        if g.columns == 1 || a == b {
+            return current;
+        }
+        let floor = self.floor;
+        let lowest = floor.unwrap_or(Sp::ZERO);
+        // 段の末尾 `limit` までに収まるように、先頭から詰める。
+        let fill = |limit: Sp| -> Option<Vec<Placed>> {
+            let mut out = Vec::with_capacity(b - a);
+            let (mut column, mut end) = (0, None::<Sp>);
+            for piece in &self.pieces[a..b] {
+                let mut start = end.or(floor).map_or(Sp::ZERO, |e| g.after(e, piece));
+                if start + piece.extent > limit {
+                    // 空の段に入らない要素は、どの段にも入らない。
+                    end?;
+                    column += 1;
+                    start = floor.map_or(Sp::ZERO, |e| g.after(e, piece));
+                    if column == g.columns || start + piece.extent > limit {
+                        return None;
+                    }
+                }
+                out.push(Placed { page: self.page, column, start });
+                end = Some(start + piece.extent);
+            }
+            Some(out)
+        };
+        (1..=g.lines_per_page)
+            .map(|k| g.block_extent(k))
+            .filter(|&limit| limit > lowest)
+            .find_map(fill)
+            .unwrap_or(current)
+    }
+
+    /// 今の段の末尾にある揃えない要素の並びを、段の末尾に接するまで送る（前に揃える要素がなければ送らない）。
+    fn align_end(&mut self, n: usize) {
+        let (a, capacity) = (self.column_first, self.g.capacity());
+        let pieces = &self.pieces[a..n];
         let Some(last) = pieces.iter().rposition(|p| p.on_grid) else { return };
-        let (Some(tail), Some(end)) = (placed.last(), pieces.last()) else { return };
+        let (Some(tail), Some(end)) = (self.placed[a..n].last(), pieces.last()) else { return };
         let shift = capacity - (tail.start + end.extent);
         if last + 1 == pieces.len() || shift <= Sp::ZERO {
             return;
         }
-        for p in &mut placed[last + 1..] {
+        for p in &mut self.placed[a + last + 1..n] {
             p.start += shift;
         }
     }

@@ -28,6 +28,11 @@
   組み込みのノンブルを置かない（`PageInfo::is_blank`）。テスト用の記法 `\newpage`・`\newpage[recto]`・
   `\newpage[verso]`。
 - テスト用の記法のキー `revfoliopos`・`revfoliostart`：逆ノンブルをノンブルと別の位置に同時に置く。
+- 段組（JLReq §2.2.4）：`PageMode::Paged::columns`（`Columns`：段数と段間）。横組は段を左から右、縦組は上から
+  下に並べ、どの段も同じ行の位置を使う。改段（`PageBreak::Column`）、改ページの直前のページと最終ページで
+  横組の各段の行数を揃える処理（§4.1.5）、段抜きの見出し（`Heading::span`・`HeadingSpan::All`、§4.1.11：前の
+  本文を見出しの前で折り返して各段の行数を揃え、後ろに本文が入らなければ次のページへ）。テスト用の記法の
+  キー `columns`・`columngap`、`\newpage[column]`、`\heading{span=all}`。
 - Qt：`pageLabel`・`pageSide`（`TypesetDocument` はページの番号を取る、`TypesetView` は今のページ）。
 - 別行の引用（`Block::Quote`、JLReq §4.5.3・§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間に基本版面の
   行間を取り、後ろの本文を基本版面の行の位置に戻す。版面の末尾に来た引用は末尾に接するように送る。テスト用の
@@ -37,7 +42,8 @@
 
 - 版面のノドの側を、ページの番号の偶奇でなく見開きの左右から決める。縦組の偶数ページの末尾の見出し（§4.1.7）は、
   本の中の位置で偶数ページかを決める。`firstpage` が偶数なら、組版の結果が変わる（今までと同じ結果は既定の 1）。
-- `PageMode::Paged` に `pagination` を、`Page` に `decorations` を足した（互換を壊す）。
+- `PageMode::Paged` に `pagination`・`columns` を、`Page` に `decorations` を、`Heading` に `span` を足した
+  （互換を壊す）。
 - ページ分割を、行の枠の数でなく行送り方向の位置で行う（`page.rs`）。今までの原稿の組版の結果は変わらない。
 
 ## 0.6.0（2026-12-03）

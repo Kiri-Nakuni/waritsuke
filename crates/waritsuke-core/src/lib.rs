@@ -27,15 +27,15 @@ pub use display::{
     Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, Inline, InlineKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind,
-    RubyPair, RubyPosition, SourceSpan, TcyPart,
+    Align, Block, Document, Heading, HeadingSpan, Inline, InlineKind, PageBreak, Paragraph, ParagraphStyle, Quote,
+    Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    Binding, BracketOverhang, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontSet, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineSpacing, Numbering, PageMode, PageSpec, Pagination,
-    PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
+    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontSet,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineSpacing, Numbering, PageMode, PageSpec,
+    Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
 };

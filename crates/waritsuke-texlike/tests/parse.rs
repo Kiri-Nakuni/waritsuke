@@ -1,9 +1,9 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang, Length,
-    LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, Sp,
-    TcyPart,
+    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang,
+    Length, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled,
+    Sp, TcyPart,
 };
 use waritsuke_texlike::{ParseError, parse};
 
@@ -49,7 +49,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<RubyPair> {
 fn front_matter_full() {
     let src = "---\n# 注釈\nlang = en\ndirection = yoko\nfontsize = 13Q\njafontscale = 0.962216\n\
                paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nbinding = right\nfirstpage = 2\nfolio = kanji\nfolioorder = descending\n\
-               foliopos = foreedge-side-bottom, gutter-bottom\nfoliosize = 0.8\nfolioindent = 1zw\nchars = 40\nleading = 0.75zw\n\
+               foliopos = foreedge-side-bottom, gutter-bottom\nfoliosize = 0.8\nfolioindent = 1zw\ncolumns = 2\ncolumngap = 1.5zw\nchars = 40\nleading = 0.75zw\n\
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
@@ -73,6 +73,7 @@ fn front_matter_full() {
                     .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
                     .to_vec(),
             },
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)) },
         }
     );
     assert_eq!(s.page.chars_per_line, 40);
@@ -400,6 +401,8 @@ fn headings() {
     let h = heading(FRONT, "\\heading{level=3, lines=1, size=1.2}小見出し");
     assert_eq!((h.level, h.size.0, h.lines), (3, (1.2f64 * 65536.0).round() as i32, 1));
     assert_eq!(h.paragraph.style.start_indent, Length::Zw(Scaled(8 * 65536)));
+    assert_eq!(h.span, waritsuke_core::HeadingSpan::Column);
+    assert_eq!(heading(FRONT, "\\heading{span=all}章").span, waritsuke_core::HeadingSpan::All);
     // 横組の大・中見出しは中央そろえ、字下げなし。`\para` は既定に重ねる（前に書いても後ろに書いても）。
     let yoko = FRONT.replace("---\nchars", "---\ndirection = yoko\nchars");
     let h = heading(&yoko, "\\heading{level=2}節");
@@ -498,11 +501,12 @@ fn quotes() {
     }
 }
 
-/// 改ページ：`\newpage`（改ページ）・`\newpage[recto]`（改丁）・`\newpage[verso]`。段落を終える。
+/// 改ページ：`\newpage`（改ページ）・`\newpage[recto]`（改丁）・`\newpage[verso]`・`\newpage[column]`（改段）。
+/// 段落を終える。
 #[test]
 fn page_breaks() {
     use waritsuke_core::PageBreak;
-    let blocks = doc(&format!("{FRONT}一\\newpage 二\\newpage[recto]\n\\newpage[verso]三")).blocks;
+    let blocks = doc(&format!("{FRONT}一\\newpage 二\\newpage[recto]\n\\newpage[verso]三\\newpage[column]")).blocks;
     let kinds: Vec<_> = blocks
         .iter()
         .map(|b| match b {
@@ -511,7 +515,8 @@ fn page_breaks() {
             _ => unreachable!(),
         })
         .collect();
-    assert_eq!(kinds, [None, Some(PageBreak::Page), None, Some(PageBreak::Recto), Some(PageBreak::Verso), None]);
+    use PageBreak::{Column, Page, Recto, Verso};
+    assert_eq!(kinds, [None, Some(Page), None, Some(Recto), Some(Verso), None, Some(Column)]);
     for src in [r"\newpage[odd]", r"\begin{quote}一\newpage 二\end{quote}"] {
         assert_eq!(body_err(src).len(), 1, "{src}");
     }

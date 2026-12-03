@@ -16,8 +16,8 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, Inline, InlineKind, Length, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby,
-    RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Direction, Heading, HeadingSpan, Inline, InlineKind, Length, PageBreak, Paragraph, ParagraphStyle,
+    Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
@@ -246,11 +246,12 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
                 None => PageBreak::Page,
                 Some("recto") => PageBreak::Recto,
                 Some("verso") => PageBreak::Verso,
+                Some("column") => PageBreak::Column,
                 Some(v) => {
                     return Err(ParseError::new(
                         opt_at,
                         sc.pos,
-                        format!("改ページの指定は `recto`・`verso` のどちらか：`{v}`"),
+                        format!("改ページの指定は `recto`・`verso`・`column` のどれか：`{v}`"),
                     ));
                 }
             };
@@ -692,6 +693,7 @@ impl Builder {
                     level: h.level,
                     size: h.size.unwrap_or(size),
                     lines: h.lines.unwrap_or(lines),
+                    span: h.span,
                 }),
             });
         }
@@ -747,11 +749,12 @@ struct HeadingOptions {
     level: u8,
     size: Option<Scaled>,
     lines: Option<u32>,
+    span: HeadingSpan,
 }
 
-/// `\heading` の引数（`level`・`lines`・`size`）を読む。
+/// `\heading` の引数（`level`・`lines`・`size`・`span`）を読む。
 fn heading_options(arg: &str) -> Result<HeadingOptions, String> {
-    let mut h = HeadingOptions { level: 1, size: None, lines: None };
+    let mut h = HeadingOptions { level: 1, size: None, lines: None, span: HeadingSpan::Column };
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some((key, value)) = item.split_once('=') else {
@@ -775,6 +778,13 @@ fn heading_options(arg: &str) -> Result<HeadingOptions, String> {
                     return Err(format!("見出しの字の大きさは正の数：`{value}`"));
                 }
                 h.size = Some(s);
+            }
+            "span" => {
+                h.span = match value {
+                    "all" => HeadingSpan::All,
+                    "column" => HeadingSpan::Column,
+                    _ => return Err(format!("`span` は `all`・`column` のどちらか：`{value}`")),
+                }
             }
             _ => return Err(format!("`\\heading` の知らないキー：`{key}`")),
         }
