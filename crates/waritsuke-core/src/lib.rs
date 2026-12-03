@@ -12,6 +12,7 @@ mod font;
 mod jlreq;
 mod length;
 mod line;
+mod page;
 mod para;
 mod ruby;
 mod settings;
@@ -24,7 +25,7 @@ pub use display::{
     Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair,
+    Align, Block, Document, Heading, Inline, InlineKind, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair,
     RubyPosition, SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};

@@ -14,12 +14,16 @@
   始まり `folio_start` と書き方 `folio_style`。既定は `Pagination::for_direction`）。テスト用の記法のキー
   `binding`・`firstpage`・`foliostart`・`folio`。
 - Qt：`pageLabel`・`pageSide`（`TypesetDocument` はページの番号を取る、`TypesetView` は今のページ）。
+- 別行の引用（`Block::Quote`、JLReq §4.5.3・§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間に基本版面の
+  行間を取り、後ろの本文を基本版面の行の位置に戻す。版面の末尾に来た引用は末尾に接するように送る。テスト用の
+  記法 `\begin{quote}[size=…, leading=…, start=…, end=…]` 〜 `\end{quote}`。
 
 ### 変更
 
 - 版面のノドの側を、ページの番号の偶奇でなく見開きの左右から決める。縦組の偶数ページの末尾の見出し（§4.1.7）は、
   本の中の位置で偶数ページかを決める。`firstpage` が偶数なら、組版の結果が変わる（今までと同じ結果は既定の 1）。
 - `PageMode::Paged` に `pagination` を足した（互換を壊す）。
+- ページ分割を、行の枠の数でなく行送り方向の位置で行う（`page.rs`）。今までの原稿の組版の結果は変わらない。
 
 ## 0.6.0（2026-12-03）
 

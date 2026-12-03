@@ -24,6 +24,40 @@ pub enum Block {
     BlankLines(u32),
     /// 別行見出し（JLReq §4.1.2）。
     Heading(Heading),
+    /// 別行の引用（JLReq §4.5.3）。
+    Quote(Quote),
+}
+
+/// 別行の引用：本文より字を小さくし、行間を狭めて組む段落の並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と同じ）。
+///
+/// 引用の行は基本版面の行の位置に揃えない。前後の本文との間には、少なくとも基本版面の行間を取る。引用の後ろの
+/// 本文は基本版面の行の位置に戻し、行送り方向の半端は引用の後ろに取る。引用が版面の末尾に来たときは、末尾に
+/// 接するように送り、半端は引用の前に取る。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quote {
+    pub paragraphs: Vec<Paragraph>,
+    /// 字の大きさ（本文の字の大きさに対する比。和文・欧文とも）。
+    pub size: Scaled,
+    /// 引用の中の行間（引用の字の大きさで解決する。段落の間も同じ）。`None` は基本版面の行間を `size` の比で
+    /// 縮めたもの。
+    pub leading: Option<Length>,
+    /// 引用の全体の字下げ・字上げ（本文の字の大きさで解決する）。段落の `style.start_indent`・`end_indent` は
+    /// これに足す。
+    pub start_indent: Length,
+    pub end_indent: Length,
+}
+
+impl Default for Quote {
+    /// 本文と同じ大きさ・行間の、字下げのない引用。
+    fn default() -> Quote {
+        Quote {
+            paragraphs: Vec::new(),
+            size: Scaled::ONE,
+            leading: None,
+            start_indent: Length::default(),
+            end_indent: Length::default(),
+        }
+    }
 }
 
 /// 別行見出し（JLReq §4.1）。行取り（§4.1.6）で組む：本文の `lines` 行分の領域を占め、見出しの行をその中央に

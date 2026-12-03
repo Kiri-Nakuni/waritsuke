@@ -454,3 +454,47 @@ fn heading_front_matter() {
         (HeadingLineGap::Half, true, false)
     );
 }
+
+/// 別行の引用：`\begin{quote}[…]` から `\end{quote}` までの段落を一つの引用にする。
+#[test]
+fn quotes() {
+    use waritsuke_core::Quote;
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks("前\n\n\\begin{quote}\n引\n\n用\n\\end{quote}\n後");
+    assert_eq!(b.len(), 3);
+    let Block::Quote(q) = &b[1] else { panic!("{:?}", b[1]) };
+    assert_eq!(q.paragraphs.len(), 2);
+    assert_eq!(
+        Quote { paragraphs: vec![], ..q.clone() },
+        Quote {
+            paragraphs: vec![],
+            size: Scaled(65536 * 8 / 9),
+            leading: None,
+            start_indent: Length::Zw(Scaled(2 * 65536)),
+            end_indent: Length::Abs(Sp::ZERO),
+        }
+    );
+    let b = blocks("\\begin{quote}[size=0.75, leading=0.5zw, start=3zw, end=1zw]引\\end{quote}");
+    let Block::Quote(q) = &b[0] else { panic!() };
+    assert_eq!(
+        (q.size, q.leading, q.start_indent, q.end_indent),
+        (
+            Scaled(49152),
+            Some(Length::Zw(Scaled(32768))),
+            Length::Zw(Scaled(3 * 65536)),
+            Length::Zw(Scaled(65536))
+        )
+    );
+    for src in [
+        r"\begin{quote}引",
+        r"引\end{quote}",
+        r"\begin{quote}\begin{quote}引\end{quote}",
+        r"\begin{quote}\heading{}引\end{quote}",
+        r"\begin{quote}引\blankline 用\end{quote}",
+        r"\begin{quote}[size=0]引\end{quote}",
+        r"\begin{quote}[width=1zw]引\end{quote}",
+        r"\begin{figure}引\end{quote}",
+    ] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+}

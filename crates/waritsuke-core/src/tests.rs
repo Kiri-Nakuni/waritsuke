@@ -1271,3 +1271,52 @@ fn folio_labels() {
     assert_eq!(label(4, FolioStyle::RomanLower), "iv");
     assert_eq!(label(0, FolioStyle::RomanLower), "");
 }
+
+/// 別行の引用（JLReq §4.5.3、§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間には基本版面の行間を取る。
+/// 後ろの本文は基本版面の行の位置に戻す（半端は引用の後ろ）。引用が版面の末尾に来たら末尾に接するように送る
+/// （半端は引用の前）。
+#[test]
+fn quotes() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    // 本文 10 pt、行送り 17.5 pt（行間 7.5 pt）。引用は 0.8 倍（8 pt、行間 6 pt、行送り 14 pt）で 2 字下げ。
+    let layout = |lines_per_page, before: &[&str]| {
+        let mut s = settings(f.clone(), Direction::Yoko, 20);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(300 * pt), height: Sp(300 * pt) },
+            lines_per_page,
+            head: Sp(10 * pt),
+            gutter: Sp(10 * pt),
+            pagination: crate::Pagination::for_direction(Direction::Yoko),
+        };
+        let mut blocks: Vec<Block> = before.iter().map(|t| Block::Paragraph(para_of(vec![text(t)]))).collect();
+        blocks.push(Block::Quote(crate::Quote {
+            paragraphs: vec![para_of(vec![text("引")]), para_of(vec![text("用")])],
+            size: Scaled(65536 * 4 / 5),
+            start_indent: Length::Zw(Scaled(2 * 65536)),
+            ..crate::Quote::default()
+        }));
+        blocks.push(Block::Paragraph(para_of(vec![text("後")])));
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let y = |l: &crate::Layout, t| glyph_of(l, t).2.0;
+    let q = Scaled(65536 * 4 / 5);
+    let (qsize, qlead) = (Sp(10 * pt).scale(q).0, Sp(75 * pt / 10).scale(q).0);
+
+    // 版面の中ほど：前 0、引 17.5（10 + 7.5）、用 31.5（+ 8 + 6）、後 47 → 行の位置の 52.5。
+    let l = layout(10, &["前"]);
+    let (a, b) = (glyph_of(&l, "前"), glyph_of(&l, "引"));
+    assert_eq!(y(&l, "後") - a.2.0, 3 * 175 * pt / 10);
+    assert_eq!(y(&l, "用") - b.2.0, qsize + qlead);
+    assert_eq!(b.3, Sp(qsize));
+    // 字下げ：引用の 2 字（本文の字の大きさ）＋段落の字下げ 1 字（引用の字の大きさ）。
+    assert_eq!(b.1 - a.1, Sp(20 * pt + qsize - 10 * pt));
+    let mid = b.2.0 - a.2.0;
+
+    // 版面の末尾（4 行、62.5 pt）：引 35、用 49（終わり 57）。後は次のページへ移り、引用を 5.5 pt 送る。
+    let l = layout(4, &["前", "次"]);
+    assert_eq!(glyph_of(&l, "後").0, 1);
+    let end = 35 * pt + 2 * qsize + qlead;
+    assert_eq!(y(&l, "引") - y(&l, "前"), mid + 35 * pt / 2 + (625 * pt / 10 - end));
+    assert_eq!(y(&l, "用") - y(&l, "引"), qsize + qlead);
+}

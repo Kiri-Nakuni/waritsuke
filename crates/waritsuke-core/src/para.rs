@@ -343,10 +343,6 @@ impl Ctx<'_> {
 }
 
 impl Sp {
-    fn half(self) -> Sp {
-        Sp(self.0 / 2)
-    }
-
     fn eighths(self, n: u8) -> Sp {
         Sp(self.0 * i64::from(n) / 8)
     }

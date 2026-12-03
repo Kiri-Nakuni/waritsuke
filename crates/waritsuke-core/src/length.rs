@@ -41,6 +41,13 @@ pub(crate) fn xn_over_d(x: i64, n: i64, d: i64) -> i64 {
     if x < 0 { -q } else { q }
 }
 
+impl Sp {
+    /// 半分（0 の方へ丸める）。
+    pub(crate) fn half(self) -> Sp {
+        Sp(self.0 / 2)
+    }
+}
+
 impl Add for Sp {
     type Output = Sp;
     fn add(self, rhs: Sp) -> Sp {

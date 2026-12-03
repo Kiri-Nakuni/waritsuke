@@ -9,15 +9,16 @@ use std::hash::{Hash, Hasher};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph,
-    Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
+    RunRole,
 };
-use crate::doc::{Block, Document, Heading, Paragraph, SourceSpan};
+use crate::doc::{Block, Document, Heading, Paragraph, Quote, SourceSpan};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
+use crate::page::{Geometry, Piece, Placed};
 use crate::para::{self, Ctx, FaceSel, Para};
-use crate::settings::{Binding, Direction, HeadingLineGap, LineSpacing, PageMode, Pagination, Rules, Settings};
+use crate::settings::{Direction, HeadingLineGap, Rules, Settings};
 use crate::shape::Face;
 
 /// 組み方。
@@ -28,9 +29,6 @@ pub enum Mode {
     /// ページ分割は先頭から詰める。
     Preview { focus: Option<usize> },
 }
-
-/// ページなしのモードで、一つの区画に入れる行の数。
-const UNPAGED_CHUNK_LINES: usize = 20;
 
 /// 組版のエンジン。読み込んだフォントと、段落ごとの結果のキャッシュを持つ。
 #[derive(Default)]
@@ -76,7 +74,7 @@ impl Engine {
         }
         let latin = &self.faces[&s.fonts.latin.id()];
         let geometry = Geometry::new(s, latin.to_sp(latin.x_height(), s.font_size));
-        if let Some(msg) = geometry.check(s) {
+        if let Some(msg) = geometry.check() {
             diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Settings,
                 source: SourceSpan::default(),
@@ -86,41 +84,52 @@ impl Engine {
         let ctx_key = context_key(s);
         let generation = self.generation;
         // 段落（見出しの文字列も）ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。
-        let mut paragraphs: Vec<(&Paragraph, Option<&Heading>)> = Vec::new();
+        let mut paragraphs: Vec<(&Paragraph, Kind)> = Vec::new();
         // 行の並びの元（段落の番号か、空き行の数）。
         let mut order = Vec::with_capacity(doc.blocks.len());
         for b in &doc.blocks {
             match b {
                 Block::Paragraph(p) => {
                     order.push(Slot::Para(paragraphs.len()));
-                    paragraphs.push((p, None));
+                    paragraphs.push((p, Kind::Body));
                 }
                 Block::Heading(h) => {
                     order.push(Slot::Para(paragraphs.len()));
-                    paragraphs.push((&h.paragraph, Some(h)));
+                    paragraphs.push((&h.paragraph, Kind::Heading(h)));
+                }
+                Block::Quote(q) => {
+                    for p in &q.paragraphs {
+                        order.push(Slot::Para(paragraphs.len()));
+                        paragraphs.push((p, Kind::Quote(q)));
+                    }
                 }
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
             }
         }
         let mut keys = Vec::with_capacity(paragraphs.len());
-        // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出しも本文の字の大きさで解決する）。
+        // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで
+        // 解決する。引用の段落は引用の全体の字下げ・字上げを足す）。
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         let shapes: Vec<(Sp, Sp)> = paragraphs
             .iter()
-            .map(|(p, _)| {
-                let (start, end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
-                (geometry.measure - start - end, start)
+            .map(|(p, kind)| {
+                let (mut start, mut end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
+                if let Kind::Quote(q) = kind {
+                    start += resolve(q.start_indent);
+                    end += resolve(q.end_indent);
+                }
+                (geometry.measure() - start - end, start)
             })
             .collect();
-        for (i, (p, heading)) in paragraphs.iter().enumerate() {
+        for (i, (p, kind)) in paragraphs.iter().enumerate() {
             let measure = shapes[i].0;
-            let scale = heading.map_or(Scaled::ONE, heading_scale);
-            let key = paragraph_key(p, ctx_key, scale, heading.is_some());
+            let scale = kind.scale();
+            let heading = matches!(kind, Kind::Heading(_));
+            let key = paragraph_key(p, ctx_key, scale, heading);
             if !self.paras.contains_key(&key) {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
-                let rules =
-                    if heading.is_some() { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
+                let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
                 let cx = Ctx {
                     ja: &self.faces[&s.fonts.ja.id()],
                     latin: &self.faces[&s.fonts.latin.id()],
@@ -150,19 +159,23 @@ impl Engine {
         self.paras.retain(|_, c| c.used == generation);
         self.breaks.retain(|_, c| c.used == generation);
 
-        // 行を確定する。
+        // 行を確定し、版面に積む要素（大きさと前の空き）を決める。
         let mut rows: Vec<Row> = Vec::new();
+        let mut pieces: Vec<Piece> = Vec::new();
+        let body =
+            Piece { extent: geometry.block_extent(1), gap: geometry.leading(), on_grid: true, keep_with_body: false };
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
                 Slot::Blank(n) => {
                     rows.extend((0..n).map(|_| Row::Blank));
+                    pieces.extend((0..n).map(|_| body));
                     continue;
                 }
             };
             let (key, bkey) = &keys[i];
             let para = &self.paras[key].value;
-            let (p, heading) = paragraphs[i];
+            let (p, kind) = paragraphs[i];
             for (inline, msg) in &para.problems {
                 let kind =
                     if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
@@ -183,9 +196,28 @@ impl Engine {
                 set_lines.push(set);
                 start = last + 1;
             }
-            match heading {
-                None => rows.extend(set_lines.into_iter().map(|set| Row::Line(i, set))),
-                Some(h) => {
+            match kind {
+                Kind::Body => {
+                    pieces.extend(set_lines.iter().map(|_| body));
+                    rows.extend(set_lines.into_iter().map(|set| Row::Line(i, set)));
+                }
+                Kind::Quote(q) => {
+                    // 引用の最初の行の前は基本版面の行間、引用の中（段落の間も）は引用の行間。
+                    let size = s.ja_font_size().scale(kind.scale());
+                    let leading = match q.leading {
+                        Some(l) => {
+                            para::resolve_length(l, size, s.font_size.scale(kind.scale()), latin_ex.scale(kind.scale()))
+                        }
+                        None => geometry.leading().scale(kind.scale()),
+                    };
+                    let first = !(i > 0 && matches!(paragraphs[i - 1].1, Kind::Quote(prev) if std::ptr::eq(prev, q)));
+                    for (j, set) in set_lines.into_iter().enumerate() {
+                        let gap = if first && j == 0 { geometry.leading() } else { leading };
+                        pieces.push(Piece { extent: size, gap, on_grid: false, keep_with_body: false });
+                        rows.push(Row::Line(i, set));
+                    }
+                }
+                Kind::Heading(h) => {
                     let (size, gap) = heading_metrics(s, h);
                     let k = set_lines.len().max(1) as i64;
                     let extent = Sp(size.0 * k + gap.0 * (k - 1));
@@ -193,57 +225,39 @@ impl Engine {
                     while geometry.block_extent(slots) < extent {
                         slots += 1;
                     }
-                    rows.push(Row::Heading { para: i, lines: set_lines, slots });
+                    rows.push(Row::Heading { para: i, lines: set_lines });
+                    pieces.push(Piece { extent: geometry.block_extent(slots), keep_with_body: true, ..body });
                 }
             }
         }
 
-        // ページ（区画）に分ける：行ごとに（ページ、行の位置）を決める。
-        let per_page = geometry.lines_per_page.max(1);
-        let mut placed: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
-        let (mut page, mut k) = (0, 0);
-        for (n, row) in rows.iter().enumerate() {
-            let need = row.slots();
-            if k > 0 && k + need > per_page {
-                (page, k) = (page + 1, 0);
-            } else if k > 0 && k + need == per_page && matches!(row, Row::Heading { .. }) && n + 1 < rows.len() {
-                // 行取りは収まるが、後ろに本文が入らない：次のページへ送る（縦組の偶数ページは置いておける）。
-                let even = s.direction == Direction::Tate && geometry.place(page).is_some_and(|p| !p.is_recto());
-                if !(even && s.rules.heading.keep_at_even_page_end) {
-                    (page, k) = (page + 1, 0);
-                }
-            }
-            placed.push((page, k));
-            k += need;
-            if k >= per_page {
-                (page, k) = (page + 1, 0);
-            }
-        }
-        let page_count = placed.last().map_or(0, |&(p, _)| p + 1);
-        let mut used = vec![0usize; page_count];
-        for (row, &(p, k)) in rows.iter().zip(&placed) {
-            used[p] = used[p].max(k + row.slots());
+        // ページ（区画）に分ける：行の並びごとに、ページと版面の中の位置を決める。
+        let keep_at_verso = s.direction == Direction::Tate && s.rules.heading.keep_at_even_page_end;
+        let placed = geometry.paginate(&pieces, keep_at_verso);
+        let page_count = placed.last().map_or(0, |p| p.page + 1);
+        let mut used = vec![Sp::ZERO; page_count];
+        for (piece, p) in pieces.iter().zip(&placed) {
+            used[p.page] = used[p.page].max(p.start + piece.extent);
         }
 
         // 表示リストを作る。
         let emit = Emit { s, faces: &self.faces, ja: s.fonts.ja.id(), latin: s.fonts.latin.id() };
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
-        for (row, &(page_no, k)) in rows.iter().zip(&placed) {
+        for ((row, piece), &Placed { page: page_no, start }) in rows.iter().zip(&pieces).zip(&placed) {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
                 Row::Line(pi, set) => {
-                    let (origin, center) = geometry.line_origin(page_no, k);
+                    let (origin, center) = geometry.line_origin(page_no, start + piece.extent.half());
                     let para = &self.paras[&keys[*pi].0].value;
-                    emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), s.ja_font_size(), items);
+                    let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
+                    emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, items);
                 }
-                Row::Heading { para: pi, lines, slots } => {
-                    let h = paragraphs[*pi].1.expect("見出し");
+                Row::Heading { para: pi, lines, .. } => {
+                    let Kind::Heading(h) = paragraphs[*pi].1 else { unreachable!("見出しの行の並び") };
                     let (size, gap) = heading_metrics(s, h);
-                    let (origin, first) = geometry.line_origin(page_no, k);
-                    let (_, last) = geometry.line_origin(page_no, k + slots - 1);
                     // 行取りの領域の中央に、見出しの行の全体の中央を合わせる。
-                    let mid = Sp((first.0 + last.0) / 2);
+                    let (origin, mid) = geometry.line_origin(page_no, start + piece.extent.half());
                     let sign = if s.direction == Direction::Tate { -1 } else { 1 };
                     let pitch = (size + gap).0;
                     let n = lines.len() as i64;
@@ -272,28 +286,33 @@ enum Row {
     Line(usize, SetLine),
     /// 空き行一行。
     Blank,
-    /// 見出し：行取りの `slots` 行を占め、その中央に見出しの行（`lines`）を置く。
-    Heading { para: usize, lines: Vec<SetLine>, slots: usize },
+    /// 見出し：行取りの領域の中央に見出しの行（`lines`）を置く。
+    Heading { para: usize, lines: Vec<SetLine> },
 }
 
-impl Row {
-    /// 占める行の数。
-    fn slots(&self) -> usize {
-        match self {
-            Row::Line(..) | Row::Blank => 1,
-            Row::Heading { slots, .. } => *slots,
-        }
+/// 段落の種類。
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Body,
+    Heading(&'a Heading),
+    Quote(&'a Quote),
+}
+
+impl Kind<'_> {
+    /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。
+    fn scale(self) -> Scaled {
+        let size = match self {
+            Kind::Body => return Scaled::ONE,
+            Kind::Heading(h) => h.size,
+            Kind::Quote(q) => q.size,
+        };
+        if size.0 > 0 { size } else { Scaled::ONE }
     }
-}
-
-/// 見出しの字の大きさの比（0 以下なら本文と同じ）。
-fn heading_scale(h: &Heading) -> Scaled {
-    if h.size.0 > 0 { h.size } else { Scaled::ONE }
 }
 
 /// 見出しの和文の字の大きさと、折り返したときの行間。
 fn heading_metrics(s: &Settings, h: &Heading) -> (Sp, Sp) {
-    let size = s.ja_font_size().scale(heading_scale(h));
+    let size = s.ja_font_size().scale(Kind::Heading(h).scale());
     let gap = match s.rules.heading.line_gap {
         HeadingLineGap::Half => Sp(size.0 / 2),
         HeadingLineGap::Third => Sp(size.0 / 3),
@@ -459,118 +478,6 @@ fn dash_join(prev: [Sp; 4], cur: [Sp; 4], direction: Direction, size: Sp) -> Opt
         Direction::Yoko => Rule { x, y, width: w, height: h },
         Direction::Tate => Rule { x: y, y: x, width: h, height: w },
     })
-}
-
-/// 版面の寸法と、行の置き場所。
-struct Geometry {
-    direction: Direction,
-    measure: Sp,
-    pitch: Sp,
-    ja_size: Sp,
-    lines_per_page: usize,
-    paged: Option<Paged>,
-}
-
-/// ページありのモードの版面。
-struct Paged {
-    width: Sp,
-    height: Sp,
-    head: Sp,
-    gutter: Sp,
-    pagination: Pagination,
-}
-
-impl Geometry {
-    fn new(s: &Settings, latin_ex: Sp) -> Geometry {
-        let ja_size = s.ja_font_size();
-        let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size, latin_ex);
-        let pitch = match s.page.line_spacing {
-            LineSpacing::Pitch(l) => resolve(l),
-            LineSpacing::Leading(l) => ja_size + resolve(l),
-        };
-        let measure = Sp(ja_size.0 * i64::from(s.page.chars_per_line));
-        let (lines_per_page, paged) = match s.page.mode {
-            PageMode::Paged { paper, lines_per_page, head, gutter, pagination } => (
-                lines_per_page as usize,
-                Some(Paged { width: paper.width, height: paper.height, head, gutter, pagination }),
-            ),
-            PageMode::Unpaged => (UNPAGED_CHUNK_LINES, None),
-        };
-        Geometry { direction: s.direction, measure, pitch, ja_size, lines_per_page, paged }
-    }
-
-    /// 版面の行送りの方向の大きさ（行数 n）。
-    fn block_extent(&self, n: usize) -> Sp {
-        Sp(self.pitch.0 * (n.max(1) as i64 - 1)) + self.ja_size
-    }
-
-    fn check(&self, s: &Settings) -> Option<String> {
-        let &Paged { width: w, height: h, head, gutter, .. } = self.paged.as_ref()?;
-        let PageMode::Paged { lines_per_page, .. } = s.page.mode else { return None };
-        let block = self.block_extent(lines_per_page as usize);
-        let (need_w, need_h) = match self.direction {
-            Direction::Yoko => (gutter + self.measure, head + block),
-            Direction::Tate => (gutter + block, head + self.measure),
-        };
-        (need_w > w || need_h > h).then(|| "版面がページに収まらない".to_owned())
-    }
-
-    /// ページ `page_no`（0 始まり）の本の中の位置。ページなしのモードでは `None`。
-    fn place(&self, page_no: usize) -> Option<PagePlace> {
-        let p = &self.paged.as_ref()?.pagination;
-        let number = p.first_page.saturating_add(u32::try_from(page_no).unwrap_or(u32::MAX));
-        let recto = number % 2 == 1;
-        let side = match (p.binding, recto) {
-            (Binding::Right, true) | (Binding::Left, false) => PageSide::Left,
-            (Binding::Right, false) | (Binding::Left, true) => PageSide::Right,
-        };
-        Some(PagePlace { number, side })
-    }
-
-    /// ページ `page_no`（0 始まり）のノンブル。
-    fn folio(&self, page_no: usize) -> Option<Folio> {
-        let p = &self.paged.as_ref()?.pagination;
-        let number = p.folio_start.saturating_add(u32::try_from(page_no).unwrap_or(u32::MAX));
-        Some(Folio { number, style: p.folio_style })
-    }
-
-    /// ページ `page_no`（0 始まり）の `k` 行目の、行頭の行の方向の位置と、行の中心線の位置。
-    fn line_origin(&self, page_no: usize, k: usize) -> (Sp, Sp) {
-        let k = k as i64;
-        // 版面はノドから測る：左ページはノドが右、右ページはノドが左。
-        let left = |place: Option<PagePlace>| place.is_some_and(|p| p.side == PageSide::Left);
-        match (&self.paged, self.direction) {
-            (Some(p), Direction::Yoko) => {
-                let x0 = if left(self.place(page_no)) { p.width - p.gutter - self.measure } else { p.gutter };
-                (x0, p.head + self.ja_size.half_() + Sp(self.pitch.0 * k))
-            }
-            (Some(p), Direction::Tate) => {
-                let block = self.block_extent(self.lines_per_page);
-                let right = if left(self.place(page_no)) { p.width - p.gutter } else { p.gutter + block };
-                (p.head, right - self.ja_size.half_() - Sp(self.pitch.0 * k))
-            }
-            (None, Direction::Yoko) => (Sp::ZERO, Sp(self.pitch.0 * k) + self.pitch.half_()),
-            (None, Direction::Tate) => {
-                let width = Sp(self.pitch.0 * self.lines_per_page as i64);
-                (Sp::ZERO, width - self.pitch.half_() - Sp(self.pitch.0 * k))
-            }
-        }
-    }
-
-    /// ページ（区画）の大きさ。区画は `n` 行。
-    fn page_size(&self, n: usize) -> (Sp, Sp) {
-        match (&self.paged, self.direction) {
-            (Some(p), _) => (p.width, p.height),
-            (None, Direction::Yoko) => (self.measure, Sp(self.pitch.0 * n as i64)),
-            (None, Direction::Tate) => (Sp(self.pitch.0 * self.lines_per_page as i64), self.measure),
-        }
-    }
-}
-
-impl Sp {
-    fn half_(self) -> Sp {
-        Sp(self.0 / 2)
-    }
 }
 
 /// 中間表現を決める設定の鍵。

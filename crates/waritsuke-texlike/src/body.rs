@@ -10,13 +10,14 @@
 //! - 命令：`\heading{level=1, lines=5, size=1.5}`（その段落を別行見出しにする。キーはどれも省ける）、
 //!   `\sup{親}{上付き}`・`\sub{親}{下付き}`・`\subsup{親}{下付き}{上付き}`（添え字）。
 //! - 命令：`\par`（段落を終える。空行と同じ。段落のないところでは空き行一行）、`\blankline`・`\blankline[n]`（空き行）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
+//! - 環境：`\begin{quote}[size=0.8, leading=0.5zw, start=2zw, end=0zw]` 〜 `\end{quote}`（別行の引用。中は段落だけ）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, Inline, InlineKind, Length, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Direction, Heading, Inline, InlineKind, Length, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind,
+    RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
@@ -57,6 +58,10 @@ pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut 
         }
     }
     b.end_paragraph();
+    if let Some((_, at, end)) = &b.quote {
+        errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
+        b.end_quote();
+    }
     b.blocks
 }
 
@@ -170,7 +175,31 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             }
             Ok(())
         }
+        "begin" | "end" => {
+            let env = read_arg(sc, false)?.pieces.concat();
+            if env != "quote" {
+                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote` だけ）")));
+            }
+            if name == "end" {
+                if b.quote.is_none() {
+                    return Err(ParseError::new(at, sc.pos, "`\\end{quote}` に対応する `\\begin{quote}` がない"));
+                }
+                b.end_quote();
+                return Ok(());
+            }
+            let opts = read_option(sc)?.unwrap_or_default();
+            let quote = quote_options(&opts).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.quote.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用の中に引用は書けない"));
+            }
+            b.end_paragraph();
+            b.quote = Some((quote, at, sc.pos));
+            Ok(())
+        }
         "heading" => {
+            if b.quote.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用の中に見出しは書けない"));
+            }
             let arg = read_arg(sc, false)?.pieces.concat();
             let h = heading_options(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
             if b.heading.replace(h).is_some() {
@@ -202,6 +231,9 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
         "par" => {
             // 段落のないところの `\par`（`\par\par` の二つ目など）は空き行。
             if b.paragraph_is_empty() {
+                if b.quote.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
+                }
                 b.blank_lines(1);
             } else {
                 b.end_paragraph();
@@ -219,6 +251,9 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
                     }
                 },
             };
+            if b.quote.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
+            }
             b.blank_lines(n);
             Ok(())
         }
@@ -538,6 +573,8 @@ struct Builder {
     direction: Option<Direction>,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
+    /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
+    quote: Option<(Quote, usize, usize)>,
 }
 
 impl Builder {
@@ -623,6 +660,10 @@ impl Builder {
         if !self.inlines.is_empty() {
             let inlines = std::mem::take(&mut self.inlines);
             let paragraph = Paragraph { inlines, style };
+            if let Some((q, ..)) = &mut self.quote {
+                q.paragraphs.push(paragraph);
+                return;
+            }
             self.blocks.push(match heading {
                 None => Block::Paragraph(paragraph),
                 Some((h, (_, size, lines))) => Block::Heading(Heading {
@@ -634,6 +675,49 @@ impl Builder {
             });
         }
     }
+}
+
+impl Builder {
+    /// 引用を終える（中に段落がなければ何も足さない）。
+    fn end_quote(&mut self) {
+        self.end_paragraph();
+        if let Some((q, ..)) = self.quote.take()
+            && !q.paragraphs.is_empty()
+        {
+            self.blocks.push(Block::Quote(q));
+        }
+    }
+}
+
+/// `\begin{quote}[…]` の指定（`size`・`leading`・`start`・`end`）を読む。既定は JLReq §4.2.4 の後注の例に
+/// よる：本文 9 ポイントに対して 8 ポイント、本文の字の大きさの 2 字下げ。行間は基本版面の行間を同じ比で縮める。
+fn quote_options(arg: &str) -> Result<Quote, String> {
+    let mut q = Quote { size: Scaled(65536 * 8 / 9), start_indent: Length::Zw(Scaled(2 * 65536)), ..Quote::default() };
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "size" => {
+                let s = parse_scaled(value)?;
+                if s.0 <= 0 {
+                    return Err(format!("引用の字の大きさは正の数：`{value}`"));
+                }
+                q.size = s;
+            }
+            "leading" => q.leading = Some(parse_length(value)?),
+            "start" => q.start_indent = parse_length(value)?,
+            "end" => q.end_indent = parse_length(value)?,
+            _ => return Err(format!("`quote` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(q)
 }
 
 /// `\heading` の指定。
