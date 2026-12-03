@@ -22,6 +22,20 @@ pub struct Settings {
     pub ja_font_scale: Scaled,
     pub page: PageSpec,
     pub rules: Rules,
+    /// プレビューの方式（`Mode::Preview`）で、`focus` の段落（書いている途中の段落）を組む行分割の方式。
+    /// 貪欲法は打鍵で前の行の改行が動かない。段落最適化は他の段落と同じ組み上がりになる。
+    pub focus_breaking: LineBreaking,
+}
+
+/// 行分割の方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum LineBreaking {
+    /// 追い込み優先の貪欲法（JLReq §3.8.2）。
+    #[default]
+    Greedy,
+    /// 段落全体の費用の和を最小にする（Knuth–Plass の変形）。
+    Optimal,
 }
 
 /// 組版の規則の選択（docs/jlreq-rules.md §6）。

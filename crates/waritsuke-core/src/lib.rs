@@ -36,6 +36,6 @@ pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
-    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineSpacing, Numbering, PageMode, PageSpec,
-    Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineBreaking, LineSpacing, Numbering, PageMode,
+    PageSpec, Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
 };

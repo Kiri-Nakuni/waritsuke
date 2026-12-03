@@ -19,14 +19,15 @@ use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
 use crate::page::{Geometry, Piece, Placed};
 use crate::para::{self, Ctx, Para};
-use crate::settings::{Direction, HeadingLineGap, Rules, Settings};
+use crate::settings::{Direction, HeadingLineGap, LineBreaking, Rules, Settings};
 use crate::shape::{Face, Fonts};
 
 /// 組み方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mode {
-    /// プレビュー：`focus` の段落（エディタのカーソルがある段落）は貪欲法、それ以外は段落最適化で行分割する。
+    /// プレビュー：`focus` の段落（エディタのカーソルがある段落）は `Settings::focus_breaking`（既定は貪欲法）、
+    /// それ以外は段落最適化で行分割する。
     /// ページ分割は先頭から詰める。
     Preview { focus: Option<usize> },
 }
@@ -157,7 +158,10 @@ impl Engine {
             });
             entry.used = generation;
             let method = match mode {
-                Mode::Preview { focus } if focus == Some(i) => Method::Greedy,
+                Mode::Preview { focus } if focus == Some(i) => match s.focus_breaking {
+                    LineBreaking::Greedy => Method::Greedy,
+                    LineBreaking::Optimal => Method::Optimal,
+                },
                 Mode::Preview { .. } => Method::Optimal,
             };
             let bkey = break_key(key, measure, method);

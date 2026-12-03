@@ -2,8 +2,8 @@
 
 use waritsuke_core::{
     Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang,
-    Length, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled,
-    Sp, TcyPart,
+    Length, LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair,
+    RubyPosition, Scaled, Sp, TcyPart,
 };
 use waritsuke_texlike::{FontSpec, ParseError, parse};
 
@@ -56,7 +56,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<RubyPair> {
 fn front_matter_full() {
     let src = "---\n# 注釈\nlang = en\ndirection = yoko\nfontsize = 13Q\njafontscale = 0.962216\n\
                paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nbinding = right\nfirstpage = 2\nfolio = kanji\nfolioorder = descending\n\
-               foliopos = foreedge-side-bottom, gutter-bottom\nfoliosize = 0.8\nfolioindent = 1zw\ncolumns = 2\ncolumngap = 1.5zw\nchars = 40\nleading = 0.75zw\n\
+               foliopos = foreedge-side-bottom, gutter-bottom\nfoliosize = 0.8\nfolioindent = 1zw\ncolumns = 2\ncolumngap = 1.5zw\nchars = 40\nleading = 0.75zw\nfocusbreak = optimal\n\
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
@@ -87,6 +87,7 @@ fn front_matter_full() {
     assert_eq!(s.page.line_spacing, LineSpacing::Leading(Length::Zw(Scaled(49152))));
     assert_eq!(s.fonts.ja.bytes(), b"ja.otf");
     assert_eq!(s.fonts.latin.bytes(), b"latin.otf");
+    assert_eq!(s.focus_breaking, LineBreaking::Optimal);
 }
 
 #[test]
@@ -97,6 +98,7 @@ fn front_matter_defaults() {
     assert_eq!(s.font_size, Sp(655360));
     assert_eq!(s.ja_font_scale, Scaled::ONE);
     assert_eq!(s.page.mode, PageMode::Unpaged);
+    assert_eq!(s.focus_breaking, LineBreaking::Greedy);
 }
 
 #[test]

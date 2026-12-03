@@ -1,7 +1,7 @@
 # 今の制限（2026-12-03）
 
 この版で妥協している所、近似している所、JLReq に定めがないので解釈を決めた所、まだない機能の一覧。
-JLReq との違いは v1.0.0 までにすべて解消する（docs/design-v0.1.0.md §11）。
+JLReq との違いは v1.0.0 までにすべて解消する（[設計](https://github.com/Kiri-Nakuni/waritsuke/wiki/Design) §11）。
 
 ## 1. JLReq との違い
 
@@ -81,7 +81,7 @@ JLReq との違いは v1.0.0 までにすべて解消する（docs/design-v0.1.0
 
 ## 5. まだない機能
 
-版の計画（docs/requirements.md §1）で後の版に入れるもの。
+版の計画（[要件定義](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements) §1）で後の版に入れるもの。
 
 - 組版の方式：コンパイルの方式（文書の全体の最適化）。今はプレビューの方式（`Mode::Preview`）だけで、
   ページ分割は先頭から詰める。

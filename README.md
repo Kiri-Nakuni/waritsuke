@@ -86,7 +86,7 @@ cargo test --release  # 速い
 | v0.11.0〜v0.13.0 | 外部オブジェクト（インライン・ブロックの数式と画像）、図版・浮動体、表、見開きの制約 | 予定 |
 | v1.0.0 の直前 | 文書全体最適化、位置に依存する文言 | 予定 |
 
-版ごとの中身と順の理由は [docs/requirements.md §1.1](docs/requirements.md) にある。
+版ごとの中身と順の理由は [要件定義 §1.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)（Wiki） にある。
 
 今の制限（JLReq との違い、近似、解釈を決めた所、まだない機能）は [LIMITATIONS.md](LIMITATIONS.md) にまとめてある。
 JLReq との違いは v1.0.0 までに解消する。
@@ -95,8 +95,8 @@ JLReq との違いは v1.0.0 までに解消する。
 
 | 文書 | 内容 |
 |---|---|
-| [docs/requirements.md](docs/requirements.md) | 要件定義 |
-| [docs/design-v0.1.0.md](docs/design-v0.1.0.md) | 設計（型、処理の流れ、差分組版、実装の状況） |
+| [要件定義](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)（Wiki） | 要件定義、版の計画 |
+| [設計](https://github.com/Kiri-Nakuni/waritsuke/wiki/Design)（Wiki） | 設計（型、処理の流れ、差分組版、実装の状況） |
 | [docs/jlreq-rules.md](docs/jlreq-rules.md) | JLReq の規則の書き出し（試験の期待値の出典） |
 | [docs/texlike.md](docs/texlike.md) | テスト用の記法 |
 | [LIMITATIONS.md](LIMITATIONS.md) | 今の制限 |

@@ -36,6 +36,7 @@
 | `indent` | 長さ | `1zw` | 段落の字下げ |
 | `kinsoku` | `1`〜`4` | `3` | 禁則の段階（JLReq 附属書 C.3） |
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
+| `focusbreak` | `greedy`・`optimal` | `greedy` | プレビューで書いている途中の段落（`focus`）の行分割：貪欲法（前の行の改行が動かない）か段落最適化 |
 | `reduction` | `jlreq`・`jis`・`books` | `jlreq` | 詰める処理の方法（附属書 D の表3・表4・表5） |
 | `rubyposition` | `naka`・`kata` | `naka` | モノルビ・熟語ルビの既定の位置（中付き・肩付き）。肩付きは縦組だけで、横組では中付き |
 | `rubyonkatakana` | `true`・`false` | `true` | 片仮名にルビを掛けるか（`false` は JIS X 4051 と同じ） |

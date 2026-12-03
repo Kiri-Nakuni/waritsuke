@@ -5,9 +5,9 @@
 
 use waritsuke_core::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, Numbering, PageMode,
-    Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
-    SourceSpan, Sp, TcyFit,
+    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, Numbering,
+    PageMode, Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules,
+    Scaled, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -25,6 +25,7 @@ pub(crate) struct FrontMatter {
     pub chars_per_line: u32,
     pub line_spacing: LineSpacing,
     pub rules: Rules,
+    pub focus_breaking: LineBreaking,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
@@ -107,6 +108,7 @@ struct Raw {
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
+    focus_breaking: Option<LineBreaking>,
     reduction: Option<Reduction>,
     ruby_position: Option<RubyPosition>,
     ruby_katakana: Option<bool>,
@@ -248,6 +250,12 @@ impl Raw {
                 };
                 put(&mut self.reduction, m, dup)
             }
+            "focusbreak" => put(
+                &mut self.focus_breaking,
+                choose(key, value, &[("greedy", LineBreaking::Greedy), ("optimal", LineBreaking::Optimal)])
+                    .map_err(&err)?,
+                dup,
+            ),
             "hanging" => {
                 put(&mut self.hanging, choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?, dup)
             }
@@ -490,6 +498,7 @@ impl Raw {
                         .unwrap_or(HeadingRules::default().keep_at_even_page_end),
                 },
             },
+            focus_breaking: self.focus_breaking.unwrap_or_default(),
             ja_font,
             latin_font,
             overrides: self.overrides,

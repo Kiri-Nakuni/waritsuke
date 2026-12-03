@@ -37,6 +37,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
             line_spacing: LineSpacing::Pitch(Length::Zw(Scaled(65536 * 7 / 4))),
         },
         rules: Rules::default(),
+        focus_breaking: Default::default(),
     }
 }
 
@@ -1655,4 +1656,34 @@ fn font_fallback() {
         assert_eq!(fallback, g.cluster == a + 1, "{c:?}: {g:?}");
     }
     assert!(with.glyphs.iter().all(|g| g.gid != 0));
+}
+
+/// 書いている途中の段落の行分割（`Settings::focus_breaking`）：段落最適化を選ぶと、`focus` を付けても付けないときと
+/// 同じに組む。貪欲法（既定）では、改行の位置が違う段落で結果が変わる。
+#[test]
+fn focus_breaking() {
+    use crate::LineBreaking;
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 10);
+    let measure = Sp(s.ja_font_size().0 * 10);
+    // 貪欲法と段落最適化で改行の位置が違う段落を探す。
+    let candidates = [
+        "あいう、えおかきくけこさしすせそ。たちつてとなにぬねのはひふへほまみむめも、やゆよらりるれろわをん。",
+        "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。",
+    ];
+    let Some(src) = candidates.iter().find(|t| {
+        let p = build(&s, &para_of(vec![text(t)]));
+        line::break_lines(&p, measure, Method::Greedy) != line::break_lines(&p, measure, Method::Optimal)
+    }) else {
+        panic!("貪欲法と段落最適化で改行が違う段落がない");
+    };
+    let run = |breaking, focus| {
+        let mut s = s.clone();
+        s.focus_breaking = breaking;
+        let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text(src)]))] };
+        format!("{:?}", Engine::new().layout(&doc, Mode::Preview { focus }).pages)
+    };
+    let unfocused = run(LineBreaking::Greedy, None);
+    assert_eq!(run(LineBreaking::Optimal, Some(0)), unfocused);
+    assert_ne!(run(LineBreaking::Greedy, Some(0)), unfocused);
 }

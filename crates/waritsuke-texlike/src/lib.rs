@@ -89,6 +89,7 @@ impl Manuscript {
             ja_font_scale: f.ja_font_scale,
             page: PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing },
             rules: f.rules,
+            focus_breaking: f.focus_breaking,
         };
         Ok(Document { settings, blocks: self.blocks })
     }

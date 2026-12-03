@@ -1,9 +1,22 @@
 # 変更の記録
 
-版の付け方は [docs/requirements.md §4.1](docs/requirements.md)：0.x の間は、互換を壊す変更で 0.y の y を、
+版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
 ## 未公開
+
+### 追加
+
+- 設定 `Settings::focus_breaking`（`LineBreaking`）：プレビューで書いている途中の段落（`Mode::Preview` の
+  `focus`）を貪欲法（既定）で組むか、段落最適化で組むか。テスト用の記法のキー `focusbreak`。
+
+### 変更（互換を壊す）
+
+- `Settings` に `focus_breaking` を足した（構造体の式で組み立てる所は直す）。
+
+### 文書
+
+- 要件定義と設計の正本を GitHub の Wiki に移した（`docs/requirements.md`・`docs/design-v0.1.0.md` を削除）。
 
 ## 0.7.0（2026-12-03）
 
