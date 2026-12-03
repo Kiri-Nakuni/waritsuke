@@ -25,6 +25,124 @@ pub struct Settings {
     /// プレビューの方式（`Mode::Preview`）で、`focus` の段落（書いている途中の段落）を組む行分割の方式。
     /// 貪欲法は打鍵で前の行の改行が動かない。段落最適化は他の段落と同じ組み上がりになる。
     pub focus_breaking: LineBreaking,
+    /// 注の種類ごとの番号・合印・組み方（JLReq §4.2）。
+    pub notes: Notes,
+}
+
+/// 注の種類ごとの設定。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Notes {
+    pub footnote: NoteStyle,
+    pub endnote: NoteStyle,
+    pub sidenote: NoteStyle,
+}
+
+impl Notes {
+    /// 組方向の既定（JLReq §4.2.2）：番号はアラビア数字で、縦組は（1）、横組は 1)。文書の全体で通して数え、
+    /// 合印は行の中に置く。
+    pub fn for_direction(direction: Direction) -> Notes {
+        let (prefix, suffix) = match direction {
+            Direction::Tate => ("（", "）"),
+            Direction::Yoko => ("", ")"),
+        };
+        let style = NoteStyle {
+            mark: MarkPlacement::Inline,
+            numbering: NoteNumbering {
+                style: NoteNumberStyle::Arabic,
+                prefix: prefix.into(),
+                suffix: suffix.into(),
+                reset: NoteReset::Document,
+            },
+            size: Scaled(65536 * 8 / 10),
+            leading: None,
+            indent: Length::Zw(Scaled(2 * 65536)),
+        };
+        Notes { footnote: style.clone(), endnote: style.clone(), sidenote: style }
+    }
+
+    pub fn style(&self, kind: crate::NoteKind) -> &NoteStyle {
+        match kind {
+            crate::NoteKind::Footnote => &self.footnote,
+            crate::NoteKind::Endnote => &self.endnote,
+            crate::NoteKind::Sidenote => &self.sidenote,
+        }
+    }
+}
+
+/// 一つの種類の注の設定。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NoteStyle {
+    /// 合印の置き方（JLReq §4.2.3）。
+    pub mark: MarkPlacement,
+    pub numbering: NoteNumbering,
+    /// 注の本文の字の大きさ（本文の字の大きさに対する比。JLReq は 1〜2 段階小さく）。
+    pub size: Scaled,
+    /// 注の本文の行間（注の字の大きさで解決する）。`None` は基本版面の行間を `size` の比で縮めたもの。
+    pub leading: Option<Length>,
+    /// 後注の字下げ（本文の字の大きさで解決する。JLReq §4.2.4 は本文の字の大きさの 2 倍くらい）。行長が注の字の
+    /// 大きさの整数倍になり、行末が版面の端に接するように、これより少し多く下げる。
+    pub indent: Length,
+}
+
+/// 合印の置き方（JLReq §4.2.3）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkPlacement {
+    /// 該当項目の後ろの行の中。縦組は本文より小さい字を行の右端に揃え、横組は上付き文字にする。行の中で幅を取る。
+    Inline,
+    /// 該当項目（直前の字）に接して、縦組は右、横組は上の行間に、ルビの大きさで、末尾を該当項目の末尾に揃えて
+    /// 置く。幅を取らず、行間も変えない。
+    Interlinear,
+}
+
+/// 注の番号（JLReq §4.2.2）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NoteNumbering {
+    pub style: NoteNumberStyle,
+    /// 番号の前後に付ける文字列（括弧など）。合印と注の本文の番号の両方に付ける。
+    pub prefix: String,
+    pub suffix: String,
+    pub reset: NoteReset,
+}
+
+impl NoteNumbering {
+    /// `n` 番目（1 から）の番号の文字列。
+    pub fn label(&self, n: u32) -> String {
+        const SYMBOLS: [char; 7] = ['*', '†', '‡', '¶', '§', '‖', '#'];
+        let body = match self.style {
+            NoteNumberStyle::Arabic => n.to_string(),
+            NoteNumberStyle::Kanji => crate::Folio { number: n, style: FolioStyle::Kanji }.label(),
+            NoteNumberStyle::Asterisks => "*".repeat(n as usize),
+            NoteNumberStyle::Symbols => {
+                let k = n.saturating_sub(1) as usize;
+                SYMBOLS[k % SYMBOLS.len()].to_string().repeat(k / SYMBOLS.len() + 1)
+            }
+        };
+        format!("{}{body}{}", self.prefix, self.suffix)
+    }
+}
+
+/// 注の番号の書き方（JLReq §4.2.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NoteNumberStyle {
+    /// アラビア数字。縦組では縦中横にする。
+    Arabic,
+    /// 漢数字（一、二、…、一〇）。
+    Kanji,
+    /// アステリスクの個数（*、**、***）。
+    Asterisks,
+    /// *、†、‡、¶、§、‖、# の順。八つ目からは二つ重ねる（**、††、…）。
+    Symbols,
+}
+
+/// 注の番号を 1 に戻す単位（JLReq §4.2.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NoteReset {
+    /// 文書の全体で通して数える。
+    Document,
+    /// この段（1 が大見出し）以上の見出しのたびに 1 に戻す。
+    Heading(u8),
 }
 
 /// 行分割の方式。

@@ -38,6 +38,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
         },
         rules: Rules::default(),
         focus_breaking: Default::default(),
+        notes: crate::Notes::for_direction(direction),
     }
 }
 
@@ -64,6 +65,8 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
         ja_size: s.ja_font_size(),
         latin_size: s.font_size,
         rules: s.rules,
+        notes: &s.notes,
+        numbers: &[],
     };
     para::build(p, &cx)
 }
@@ -1686,4 +1689,57 @@ fn focus_breaking() {
     let unfocused = run(LineBreaking::Greedy, None);
     assert_eq!(run(LineBreaking::Optimal, Some(0)), unfocused);
     assert_ne!(run(LineBreaking::Greedy, Some(0)), unfocused);
+}
+
+/// 注（JLReq §4.2）：番号の書き方、合印の幅（行の中は幅を取り、行間は取らない）、後注を置く位置、見出しで番号を
+/// 1 に戻すこと。
+#[test]
+fn notes() {
+    use crate::{MarkPlacement, Note, NoteKind, NoteNumberStyle, NoteReset};
+    let Some(f) = fonts() else { return };
+    // 番号の書き方（§4.2.2）。
+    let mut n = crate::Notes::for_direction(Direction::Yoko).endnote.numbering;
+    assert_eq!(n.label(12), "12)");
+    n.suffix.clear();
+    n.style = NoteNumberStyle::Symbols;
+    assert_eq!((n.label(1), n.label(3), n.label(8)), ("*".into(), "‡".into(), "**".into()));
+    n.style = NoteNumberStyle::Kanji;
+    assert_eq!(n.label(10), "一〇");
+    assert_eq!(crate::Notes::for_direction(Direction::Tate).endnote.numbering.label(3), "（3）");
+
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+    };
+    let width = |p: &Para| p.units.iter().map(|u| u.width).fold(Sp::ZERO, |a, b| a + b);
+    // 合印の幅（§4.2.3）。
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), direction, 20);
+        let plain = width(&build(&s, &para_of(vec![text("猫")])));
+        let inline = width(&build(&s, &para_of(vec![text("猫"), note("注")])));
+        assert!(inline > plain, "{direction:?}");
+        s.notes.endnote.mark = MarkPlacement::Interlinear;
+        let interlinear = build(&s, &para_of(vec![text("猫"), note("注")]));
+        assert_eq!((width(&interlinear), interlinear.units.len()), (plain, 1), "{direction:?}");
+    }
+
+    // 後注は `Endnotes` の位置に置き、残りは文書の末尾に置く。番号は大見出しで 1 に戻す。
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.notes.endnote.numbering.reset = NoteReset::Heading(1);
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("壱"), note("甲")])),
+        Block::Endnotes,
+        heading_of("見出", 1, Scaled::ONE),
+        Block::Paragraph(para_of(vec![text("弐"), note("乙")])),
+    ];
+    let doc = Document { settings: s, blocks };
+    let mut diagnostics = Vec::new();
+    let prepared = crate::notes::prepare(&doc, Sp(200 * 65536), Sp(10 * 65536), |_| Sp::ZERO, &mut diagnostics);
+    assert_eq!((prepared.numbers(0), prepared.numbers(1), prepared.numbers(2)), (&[1][..], &[][..], &[1][..]));
+    assert!(diagnostics.is_empty());
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let y = |t: &str| glyph_of(&layout, t).2;
+    assert!(y("壱") < y("甲") && y("甲") < y("見") && y("弐") < y("乙"));
+    // 後注は小さい字で組む。
+    assert!(glyph_of(&layout, "甲").3 < glyph_of(&layout, "壱").3);
 }

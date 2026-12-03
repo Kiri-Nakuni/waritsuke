@@ -11,13 +11,15 @@
 //!   `\sup{親}{上付き}`・`\sub{親}{下付き}`・`\subsup{親}{下付き}{上付き}`（添え字）。
 //! - 命令：`\par`（段落を終える。空行と同じ。段落のないところでは空き行一行）、`\blankline`・`\blankline[n]`（空き行）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
 //! - 環境：`\begin{quote}[size=0.8, leading=0.5zw, start=2zw, end=0zw]` 〜 `\end{quote}`（別行の引用。中は段落だけ）。
+//! - 命令：`\footnote{中身}`・`\endnote{中身}`・`\sidenote{中身}`（注。中身は本文と同じに書け、空行で段落を分ける。
+//!   注の中に注は書けない）、`\endnotes`（ここに後注を置く）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, HeadingSpan, Inline, InlineKind, Length, PageBreak, Paragraph, ParagraphStyle,
-    Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Direction, Heading, HeadingSpan, Inline, InlineKind, Length, Note, NoteKind, PageBreak, Paragraph,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
@@ -27,6 +29,17 @@ use crate::dimen::{parse_length, parse_scaled};
 pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut Vec<ParseError>) -> Vec<Block> {
     let mut sc = Scanner { src, pos: start };
     let mut b = Builder { direction: Some(direction), ..Builder::default() };
+    run(&mut sc, &mut b, errors);
+    b.end_paragraph();
+    if let Some((_, at, end)) = &b.quote {
+        errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
+        b.end_quote();
+    }
+    b.blocks
+}
+
+/// `sc` の末尾まで読んで `b` に足す。
+fn run(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) {
     while let Some(c) = sc.peek() {
         let at = sc.pos;
         match c {
@@ -43,7 +56,7 @@ pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut 
                 }
             }
             '\\' => {
-                if let Err(e) = command(&mut sc, &mut b) {
+                if let Err(e) = command(sc, b, errors) {
                     errors.push(e);
                 }
             }
@@ -57,12 +70,6 @@ pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut 
             }
         }
     }
-    b.end_paragraph();
-    if let Some((_, at, end)) = &b.quote {
-        errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
-        b.end_quote();
-    }
-    b.blocks
 }
 
 /// バイト位置つきの字の読み取り。
@@ -84,7 +91,7 @@ impl Scanner<'_> {
 }
 
 /// `\` から始まるものを一つ読む。
-fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
+fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) -> Result<(), ParseError> {
     let at = sc.pos;
     sc.bump(); // `\`
     let Some(c) = sc.bump() else {
@@ -290,6 +297,42 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             b.noindent = true;
             Ok(())
         }
+        "footnote" | "endnote" | "sidenote" => {
+            let kind = match name {
+                "footnote" => NoteKind::Footnote,
+                "endnote" => NoteKind::Endnote,
+                _ => NoteKind::Sidenote,
+            };
+            let (from, to) = balanced_arg(sc)?;
+            if b.in_note {
+                return Err(ParseError::new(at, sc.pos, "注の中に注は書けない"));
+            }
+            // 引数の中は本文と同じに読む（命令を書ける。空行で段落を分ける）。
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            let mut nb = Builder { direction: b.direction, in_note: true, ..Builder::default() };
+            run(&mut inner, &mut nb, errors);
+            nb.end_paragraph();
+            let mut body = Vec::new();
+            for block in nb.blocks {
+                match block {
+                    Block::Paragraph(p) => body.push(p),
+                    _ => return Err(ParseError::new(at, sc.pos, "注の中には段落だけを書ける")),
+                }
+            }
+            if body.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "注の中身が空"));
+            }
+            b.push_inline(InlineKind::Note(Note { kind, body }), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "endnotes" => {
+            if b.quote.is_some() || b.in_note {
+                return Err(ParseError::new(at, sc.pos, "後注は引用・注の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::Endnotes);
+            Ok(())
+        }
         "warichu" => {
             let arg = read_arg(sc, false)?;
             let text = arg.pieces.concat();
@@ -309,6 +352,31 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
                 let _ = read_arg(sc, false);
             }
             Err(ParseError::new(at, sc.pos, format!("知らない命令：`\\{name}`")))
+        }
+    }
+}
+
+/// 入れ子の `{}` を許す引数を読み、中身の範囲（`{` の後ろから `}` の前まで）を返す。エスケープ（`\{` など）は
+/// 括弧として数えない。
+fn balanced_arg(sc: &mut Scanner<'_>) -> Result<(usize, usize), ParseError> {
+    let at = sc.pos;
+    if sc.peek() != Some('{') {
+        return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
+    }
+    sc.bump();
+    let from = sc.pos;
+    let mut depth = 0usize;
+    loop {
+        let here = sc.pos;
+        match sc.bump() {
+            None => return Err(ParseError::new(at, sc.pos, "引数の終わりの `}` がない")),
+            Some('\\') => {
+                sc.bump();
+            }
+            Some('{') => depth += 1,
+            Some('}') if depth == 0 => return Ok((from, here)),
+            Some('}') => depth -= 1,
+            Some(_) => {}
         }
     }
 }
@@ -597,6 +665,8 @@ struct Builder {
     noindent: bool,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
+    /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。
+    in_note: bool,
 }
 
 impl Builder {

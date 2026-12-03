@@ -90,6 +90,7 @@ impl Manuscript {
             page: PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing },
             rules: f.rules,
             focus_breaking: f.focus_breaking,
+            notes: f.notes,
         };
         Ok(Document { settings, blocks: self.blocks })
     }

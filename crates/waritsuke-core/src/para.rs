@@ -306,6 +306,9 @@ pub(crate) struct Ctx<'a> {
     pub ja_size: Sp,
     pub latin_size: Sp,
     pub rules: Rules,
+    pub notes: &'a crate::Notes,
+    /// 段落の注の番号（出てくる順）。
+    pub numbers: &'a [u32],
 }
 
 /// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は欧文のフォントの
@@ -401,6 +404,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         text: String::new(),
         sources: Vec::new(),
         separator: Some('\n'),
+        notes: 0,
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
@@ -418,6 +422,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
             InlineKind::Scripted { base, sub, sup } => b.scripted(base, sub.as_deref(), sup.as_deref(), idx),
+            InlineKind::Note(note) => b.note_mark(note.kind, idx),
         }
     }
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
@@ -426,6 +431,8 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
 
 struct Builder<'a, 'b> {
     cx: &'a Ctx<'b>,
+    /// ここまでに組んだ注の数（`Ctx::numbers` の添え字）。
+    notes: usize,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -773,6 +780,124 @@ impl Builder<'_, '_> {
             a.first = base.chars().next().unwrap_or('\0');
             a.last = last;
         }
+    }
+
+    /// 注の合印（JLReq §4.2.3、cl-20）。
+    fn note_mark(&mut self, kind: crate::NoteKind, idx: u32) {
+        let cx = self.cx;
+        let style = cx.notes.style(kind);
+        let n = cx.numbers.get(self.notes).copied().unwrap_or(1);
+        self.notes += 1;
+        let label = style.numbering.label(n);
+        if style.mark == crate::MarkPlacement::Interlinear && self.interlinear_mark(&label) {
+            return;
+        }
+        // 行の中：横組は上付き文字（添え字と同じ大きさと位置）、縦組は本文の 7 割の字を行の右端に揃える。
+        let (size, center) = match cx.direction {
+            Direction::Yoko => {
+                let ja = cx.fonts.ja();
+                let (size, offset) = ja.script(true);
+                (cx.ja_size.scale(ja.ratio(size)), -ja.to_sp(offset, cx.ja_size))
+            }
+            Direction::Tate => {
+                let size = cx.ja_size.scale(Scaled(65536 * 7 / 10));
+                (size, (cx.ja_size - size).half())
+            }
+        };
+        let (glyphs, width) = self.mark_glyphs(&label, size, center, Sp::ZERO, cx.ja_size);
+        let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+        let (open, close) = (Class::REFERENCE_MARK, Class::REFERENCE_MARK);
+        self.push_atom(unit, open, close, cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+            a.first = label.chars().next().unwrap_or('\0');
+            a.last = label.chars().last().unwrap_or('\0');
+        }
+    }
+
+    /// 行間の合印：直前の箱（該当項目）に、ルビの大きさで、縦組は右、横組は上に、末尾を箱の末尾に揃えて足す。
+    /// 直前が箱でなければ（段落の先頭など）`false` を返す（呼ぶ側が行の中に置く）。
+    fn interlinear_mark(&mut self, label: &str) -> bool {
+        let end = self.glyphs.len() as u32;
+        let Some(Piece::Atom(a)) = self.pieces.last() else { return false };
+        if a.unit.glyphs.end != end {
+            return false;
+        }
+        let width = a.unit.width;
+        let size = self.cx.ruby_size();
+        let center = self.ruby_center();
+        let length = self.mark_length(label, size);
+        let (glyphs, _) = self.mark_glyphs(label, size, center, width - length, size);
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+            a.unit.glyphs.end = glyphs.end;
+        }
+        true
+    }
+
+    /// 合印の行の方向の長さ（[`Builder::mark_glyphs`] と同じ分け方）。
+    fn mark_length(&self, label: &str, size: Sp) -> Sp {
+        let cx = self.cx;
+        mark_runs(label, cx.direction)
+            .map(|(s, tcy)| match (cx.direction, tcy) {
+                (Direction::Tate, true) => size,
+                (Direction::Tate, false) => {
+                    cx.fonts.advance(&cx.fonts.shape(s, Flow::Vertical, true, FaceSel::JA), size)
+                }
+                (Direction::Yoko, _) => cx.fonts.advance(&cx.fonts.shape(s, Flow::Horizontal, true, FaceSel::JA), size),
+            })
+            .fold(Sp::ZERO, |a, b| a + b)
+    }
+
+    /// 合印の字形を和文のフォントで置く。`center` は行と直角の方向の字の中心、`start` は行の方向の始まり、
+    /// `baseline_size` は横組の基準線を決める字の大きさ。縦組では、ASCII の字の並び（アラビア数字など）を
+    /// 縦中横にして一字分（`size`）に収め、ほかは正立させる。戻り値は（字形の範囲、行の方向の長さ）。
+    fn mark_glyphs(&mut self, label: &str, size: Sp, center: Sp, start: Sp, baseline_size: Sp) -> (Range<u32>, Sp) {
+        let cx = self.cx;
+        let first = self.glyphs.len() as u32;
+        let mut pen = start;
+        let runs: Vec<(&str, bool)> = mark_runs(label, cx.direction).collect();
+        for (s, tcy) in runs {
+            let src = self.source(s, RunRole::NoteMark);
+            match (cx.direction, tcy) {
+                (Direction::Yoko, _) => {
+                    let shaped = cx.fonts.shape(s, Flow::Horizontal, true, FaceSel::JA);
+                    let how = Placement::Horizontal { baseline_size };
+                    pen += self.place(&shaped, size, (center, pen), how, src).1;
+                }
+                (Direction::Tate, false) => {
+                    let shaped = cx.fonts.shape(s, Flow::Vertical, true, FaceSel::JA);
+                    pen += self.place(&shaped, size, (center, pen), Placement::Upright, src).1;
+                }
+                (Direction::Tate, true) => {
+                    let shaped = cx.fonts.shape(s, Flow::Horizontal, false, FaceSel::JA);
+                    let hw = cx.fonts.advance(&shaped, size);
+                    let x_scale = if hw > size {
+                        Scaled(((i128::from(size.0) << 16) / i128::from(hw.0)) as i32)
+                    } else {
+                        Scaled::ONE
+                    };
+                    let baseline = pen + size.half() + cx.ja_baseline(size);
+                    let mut x = center - hw.scale(x_scale).half();
+                    for g in &shaped {
+                        let face = cx.fonts.face(g.face);
+                        self.glyphs.push(Glyph {
+                            face: g.face,
+                            size,
+                            gid: g.gid,
+                            rotated: false,
+                            x_scale,
+                            inline: baseline - face.to_sp(g.y_offset, size),
+                            block: x + face.to_sp(g.x_offset, size).scale(x_scale),
+                            src: src.id,
+                            cluster: g.cluster + src.offset,
+                            role: src.role,
+                        });
+                        x += face.to_sp(g.advance, size).scale(x_scale);
+                    }
+                    pen += size;
+                }
+            }
+        }
+        (first..self.glyphs.len() as u32, pen - start)
     }
 
     fn ja_run(&mut self, text: &str, idx: u32) {
@@ -1982,4 +2107,20 @@ fn glyph_texts(sources: &[(u32, u32)], glyphs: &[Glyph]) -> Vec<(u32, u32)> {
         k += n;
     }
     ranges
+}
+
+/// 合印の文字列を、縦組で縦中横にする部分（ASCII の字の並び）とそれ以外に分ける。横組では全体を一つにする。
+fn mark_runs(label: &str, direction: Direction) -> impl Iterator<Item = (&str, bool)> {
+    let mut rest = label;
+    std::iter::from_fn(move || {
+        let c = rest.chars().next()?;
+        let tcy = direction == Direction::Tate && c.is_ascii();
+        let n = match direction {
+            Direction::Yoko => rest.len(),
+            Direction::Tate => rest.find(|d: char| d.is_ascii() != tcy).unwrap_or(rest.len()),
+        };
+        let (run, tail) = rest.split_at(n);
+        rest = tail;
+        Some((run, tcy))
+    })
 }

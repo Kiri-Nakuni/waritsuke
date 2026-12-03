@@ -13,6 +13,7 @@ mod font;
 mod jlreq;
 mod length;
 mod line;
+mod notes;
 mod page;
 mod para;
 mod ruby;
@@ -27,8 +28,8 @@ pub use display::{
     Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, HeadingSpan, Inline, InlineKind, PageBreak, Paragraph, ParagraphStyle, Quote,
-    Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
+    Align, Block, Document, Heading, HeadingSpan, Inline, InlineKind, Note, NoteKind, PageBreak, Paragraph,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
@@ -36,6 +37,7 @@ pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
-    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineBreaking, LineSpacing, Numbering, PageMode,
-    PageSpec, Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineBreaking, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteNumbering, NoteReset, NoteStyle, Notes, Numbering, PageMode, PageSpec, Pagination, PaperSize,
+    RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
 };

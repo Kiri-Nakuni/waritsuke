@@ -7,12 +7,20 @@
 
 ### 追加
 
+- 注（JLReq §4.2。作業中：合印・番号・後注まで）：`InlineKind::Note`（`Note`：種類 `NoteKind` の `Footnote`・
+  `Endnote`・`Sidenote` と、本文の段落）と `Block::Endnotes`。設定 `Settings::notes`（`Notes`：種類ごとの
+  `NoteStyle`。合印の置き方 `MarkPlacement`（行の中・行間）、番号 `NoteNumbering`（書き方 `NoteNumberStyle`・
+  前後の文字列・1 に戻す単位 `NoteReset`）、注の字の大きさ・行間・後注の字下げ）。合印は合印中の文字（cl-20）
+  として組む。後注は `Endnotes` の位置（なければ文書の末尾）に、行長を注の字の整数倍にして行末を版面の端に
+  揃えて置く。表示リストの役割 `RunRole::NoteMark`。テスト用の記法 `\footnote`・`\endnote`・`\sidenote`・
+  `\endnotes` と、`footnote`・`endnote`・`sidenote` で始まるキー。
 - 設定 `Settings::focus_breaking`（`LineBreaking`）：プレビューで書いている途中の段落（`Mode::Preview` の
   `focus`）を貪欲法（既定）で組むか、段落最適化で組むか。テスト用の記法のキー `focusbreak`。
 
 ### 変更（互換を壊す）
 
-- `Settings` に `focus_breaking` を足した（構造体の式で組み立てる所は直す）。
+- `Settings` に `focus_breaking`・`notes` を、`InlineKind`・`Block`・`RunRole` に注の要素を足した（構造体の式で
+  組み立てる所と、網羅的な `match` は直す）。
 
 ### 文書
 

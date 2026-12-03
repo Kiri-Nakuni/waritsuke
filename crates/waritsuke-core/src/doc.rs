@@ -30,6 +30,9 @@ pub enum Block {
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。
     PageBreak(PageBreak),
+    /// 後注（[`NoteKind::Endnote`]）をここに置く。前の `Endnotes`（なければ文書の先頭）からの後注をまとめる。
+    /// 後注がなければ何も置かない。最後の `Endnotes` の後ろに残った後注は、文書の末尾に置く。
+    Endnotes,
 }
 
 /// 新しいページの始め方（JLReq §4.1.4）。
@@ -122,7 +125,7 @@ impl Default for Heading {
 }
 
 /// 段落。行分割の単位。
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Paragraph {
     pub inlines: Vec<Inline>,
     pub style: ParagraphStyle,
@@ -163,7 +166,7 @@ pub enum Align {
 ///
 /// 原稿の範囲（`source`）は表示リストと診断へ引き継ぐためだけにあり、組版の結果には影響しない。
 /// 差分組版のキャッシュの鍵にも含めない。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Inline {
     pub kind: InlineKind,
     pub source: SourceSpan,
@@ -212,6 +215,28 @@ pub enum InlineKind {
         sub: Option<String>,
         sup: Option<String>,
     },
+    /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
+    /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
+    Note(Note),
+}
+
+/// 注。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Note {
+    pub kind: NoteKind,
+    /// 注の本文の段落。最初の段落の先頭に注の番号が付く。
+    pub body: Vec<Paragraph>,
+}
+
+/// 注の種類（JLReq §4.2.1）。置き場所は組方向で決まる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoteKind {
+    /// 脚注：横組はページ（段）の地側（§4.2.5）、縦組は版面の地側の注の領域（§4.2.7）。
+    Footnote,
+    /// 後注（§4.2.4）：[`Block::Endnotes`] の位置（なければ文書の末尾）に、前の `Endnotes` からの注をまとめて置く。
+    Endnote,
+    /// 傍注：縦組は見開きの奇数ページの左端（§4.2.6）、横組は小口側の注の領域（§4.2.7）。
+    Sidenote,
 }
 
 /// 縦中横の中身。

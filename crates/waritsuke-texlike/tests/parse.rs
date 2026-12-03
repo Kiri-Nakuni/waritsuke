@@ -575,3 +575,49 @@ fn fonts_by_name_with_overrides_and_fallback() {
     let errs = parse(&src.replace("\" bold", "\" heavy")).unwrap_err();
     assert!(errs[0].message.contains("heavy"), "{errs:?}");
 }
+
+/// 注：中身は本文と同じに読み（命令・空行の段落）、`\endnotes` は後注を置くブロック。注の中の注は誤り。
+#[test]
+fn notes() {
+    use waritsuke_core::{MarkPlacement, NoteKind, NoteNumberStyle, NoteReset};
+    let blocks =
+        doc(&format!("{FRONT}猫\\footnote{{\\ruby{{吾輩}}{{わがはい}}\n\n二段落目}}だ\\endnote{{後}}\n\\endnotes"))
+            .blocks;
+    let Block::Paragraph(p) = &blocks[0] else { panic!("{blocks:?}") };
+    let notes: Vec<_> = p
+        .inlines
+        .iter()
+        .filter_map(|i| match &i.kind {
+            InlineKind::Note(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.iter().map(|n| n.kind).collect::<Vec<_>>(), [NoteKind::Footnote, NoteKind::Endnote]);
+    assert_eq!(notes[0].body.len(), 2);
+    assert!(matches!(notes[0].body[0].inlines[0].kind, InlineKind::Ruby(_)));
+    assert!(matches!(blocks[1], Block::Endnotes));
+    for src in [
+        r"\footnote{一\endnote{二}}",
+        r"\footnote{}",
+        r"\footnote{\heading{level=1}見出}",
+        r"\begin{quote}一\endnotes\end{quote}",
+    ] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+
+    // 設定。
+    let front = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+                 endnotemark = interlinear\nendnotenumber = kanji\nendnoteprefix = \"［\"\nendnotesuffix = \"］\"\n\
+                 endnotereset = 2\nendnotesize = 0.7\nendnoteindent = 3zw\nfootnotenumber = symbols\n---\n本文";
+    let s = doc(front).settings;
+    let e = &s.notes.endnote;
+    assert_eq!(
+        (e.mark, e.numbering.style, e.numbering.reset),
+        (MarkPlacement::Interlinear, NoteNumberStyle::Kanji, NoteReset::Heading(2))
+    );
+    assert_eq!(e.numbering.label(2), "［二］");
+    assert_eq!((e.size, e.indent), (Scaled(45875), Length::Zw(Scaled(3 * 65536))));
+    assert_eq!(s.notes.footnote.numbering.style, NoteNumberStyle::Symbols);
+    // 縦組の既定の括弧。
+    assert_eq!(s.notes.sidenote.numbering.label(1), "（1）");
+}

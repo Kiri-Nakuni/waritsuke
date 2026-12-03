@@ -5,9 +5,9 @@
 
 use waritsuke_core::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, Numbering,
-    PageMode, Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules,
-    Scaled, SourceSpan, Sp, TcyFit,
+    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination, PaperSize, Reduction, RubyLineEdge,
+    RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -26,6 +26,7 @@ pub(crate) struct FrontMatter {
     pub line_spacing: LineSpacing,
     pub rules: Rules,
     pub focus_breaking: LineBreaking,
+    pub notes: Notes,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
@@ -127,6 +128,80 @@ struct Raw {
     ruby_line_edge: Option<RubyLineEdge>,
     /// `Some(None)` は `none`（空けない）。
     warichu_gap: Option<Option<Length>>,
+    /// 脚注・後注・傍注の順。
+    notes: [RawNote; 3],
+}
+
+/// 注の一つの種類の設定（`footnote…`・`endnote…`・`sidenote…` のキー）。
+#[derive(Default)]
+struct RawNote {
+    mark: Option<MarkPlacement>,
+    number: Option<NoteNumberStyle>,
+    prefix: Option<String>,
+    suffix: Option<String>,
+    reset: Option<NoteReset>,
+    size: Option<Scaled>,
+    leading: Option<Length>,
+    indent: Option<Length>,
+}
+
+impl RawNote {
+    /// `key` の種類の名前の後ろ（`mark` など）と値を読む。知らない名前なら `None`。
+    fn read(&mut self, name: &str, key: &str, value: &str) -> Option<Result<(), String>> {
+        let dup = || format!("`{key}` が二度指定された");
+        Some(match name {
+            "mark" => {
+                choose(key, value, &[("inline", MarkPlacement::Inline), ("interlinear", MarkPlacement::Interlinear)])
+                    .and_then(|v| set_once(&mut self.mark, v, dup))
+            }
+            "number" => choose(
+                key,
+                value,
+                &[
+                    ("arabic", NoteNumberStyle::Arabic),
+                    ("kanji", NoteNumberStyle::Kanji),
+                    ("asterisks", NoteNumberStyle::Asterisks),
+                    ("symbols", NoteNumberStyle::Symbols),
+                ],
+            )
+            .and_then(|v| set_once(&mut self.number, v, dup)),
+            "prefix" => set_once(&mut self.prefix, value.to_string(), dup),
+            "suffix" => set_once(&mut self.suffix, value.to_string(), dup),
+            "reset" => match value {
+                "document" => set_once(&mut self.reset, NoteReset::Document, dup),
+                v => match v.parse::<u8>() {
+                    Ok(level) if level >= 1 => set_once(&mut self.reset, NoteReset::Heading(level), dup),
+                    _ => Err(format!("`{key}` は `document` か見出しの段（1 以上の整数）：`{value}`")),
+                },
+            },
+            "size" => match parse_scaled(value) {
+                Ok(k) if k.0 > 0 => set_once(&mut self.size, k, dup),
+                Ok(_) => Err(format!("`{key}` は正の数：`{value}`")),
+                Err(e) => Err(e),
+            },
+            "leading" => parse_length(value).and_then(|l| set_once(&mut self.leading, l, dup)),
+            "indent" => parse_length(value).and_then(|l| set_once(&mut self.indent, l, dup)),
+            _ => return None,
+        })
+    }
+
+    /// 組方向の既定に重ねる。
+    fn apply(self, base: &mut NoteStyle) {
+        let n = &mut base.numbering;
+        n.style = self.number.unwrap_or(n.style);
+        n.prefix = self.prefix.unwrap_or(std::mem::take(&mut n.prefix));
+        n.suffix = self.suffix.unwrap_or(std::mem::take(&mut n.suffix));
+        n.reset = self.reset.unwrap_or(n.reset);
+        base.mark = self.mark.unwrap_or(base.mark);
+        base.size = self.size.unwrap_or(base.size);
+        base.leading = self.leading.or(base.leading);
+        base.indent = self.indent.unwrap_or(base.indent);
+    }
+}
+
+/// 一度だけ指定できる値を入れる（[`put`] の、誤りを文字列で返すもの）。
+fn set_once<T>(slot: &mut Option<T>, v: T, dup: impl FnOnce() -> String) -> Result<(), String> {
+    if slot.replace(v).is_some() { Err(dup()) } else { Ok(()) }
 }
 
 impl Raw {
@@ -145,6 +220,13 @@ impl Raw {
         let uint = || value.parse::<u32>().map_err(|_| err(format!("`{key}` は正の整数：`{value}`")));
         let abs = |v: &str| parse_abs(v).map_err(&err);
         let dup = || err(format!("`{key}` が二度指定された"));
+        for (k, kind) in ["footnote", "endnote", "sidenote"].into_iter().enumerate() {
+            if let Some(name) = key.strip_prefix(kind)
+                && let Some(result) = self.notes[k].read(name, key, value)
+            {
+                return result.map_err(&err);
+            }
+        }
         match key {
             "lang" => {
                 let v = choose(key, value, &[("ja", Lang::Ja), ("en", Lang::En)]).map_err(&err)?;
@@ -499,6 +581,14 @@ impl Raw {
                 },
             },
             focus_breaking: self.focus_breaking.unwrap_or_default(),
+            notes: {
+                let mut notes = Notes::for_direction(direction);
+                let [f, e, s] = self.notes;
+                f.apply(&mut notes.footnote);
+                e.apply(&mut notes.endnote);
+                s.apply(&mut notes.sidenote);
+                notes
+            },
             ja_font,
             latin_font,
             overrides: self.overrides,

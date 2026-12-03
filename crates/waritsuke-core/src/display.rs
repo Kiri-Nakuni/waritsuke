@@ -192,6 +192,8 @@ pub enum RunRole {
     Ruby,
     /// 圏点の記号。
     Emphasis,
+    /// 注の合印（行の中・行間）。
+    NoteMark,
     /// 欧文の語の中で改行したとき、行末に足したハイフン（原稿にない字）。
     Hyphen,
 }

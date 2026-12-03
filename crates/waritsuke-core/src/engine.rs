@@ -13,7 +13,7 @@ use crate::display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
     RunRole,
 };
-use crate::doc::{Block, Document, Heading, HeadingSpan, PageBreak, Paragraph, Quote, SourceSpan};
+use crate::doc::{Block, Document, Heading, HeadingSpan, InlineKind, PageBreak, Paragraph, Quote, SourceSpan};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
@@ -98,38 +98,61 @@ impl Engine {
         }
         let ctx_key = context_key(s);
         let generation = self.generation;
-        // 段落（見出しの文字列も）ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。
-        let mut paragraphs: Vec<(&Paragraph, Kind)> = Vec::new();
+        let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
+        let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+        // 注の番号と後注のブロック。文書の段落は、下の並べ方と同じ順に数える。
+        let notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
+        // 段落（見出しの文字列も）ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。三つ目は文書の
+        // 段落の番号（`Mode::Preview::focus` と注の番号の添え字。後注の本文の段落は `None`）。
+        let mut paragraphs: Vec<(&Paragraph, Kind, Option<usize>)> = Vec::new();
         // 行の並びの元（段落の番号か、空き行の数）。
         let mut order = Vec::with_capacity(doc.blocks.len());
+        let mut doc_para = 0;
+        let mut endnotes = 0;
         for b in &doc.blocks {
             match b {
                 Block::Paragraph(p) => {
                     order.push(Slot::Para(paragraphs.len()));
-                    paragraphs.push((p, Kind::Body));
+                    paragraphs.push((p, Kind::Body, Some(doc_para)));
+                    doc_para += 1;
                 }
                 Block::Heading(h) => {
                     order.push(Slot::Para(paragraphs.len()));
-                    paragraphs.push((&h.paragraph, Kind::Heading(h)));
+                    paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
+                    doc_para += 1;
                 }
                 Block::Quote(q) => {
                     for p in &q.paragraphs {
                         order.push(Slot::Para(paragraphs.len()));
-                        paragraphs.push((p, Kind::Quote(q)));
+                        paragraphs.push((p, Kind::Quote(q), Some(doc_para)));
+                        doc_para += 1;
                     }
+                }
+                Block::Endnotes => {
+                    if let Some(q) = notes.endnotes(endnotes) {
+                        for p in &q.paragraphs {
+                            order.push(Slot::Para(paragraphs.len()));
+                            paragraphs.push((p, Kind::Quote(q), None));
+                        }
+                    }
+                    endnotes += 1;
                 }
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
             }
         }
+        if let Some(q) = notes.endnotes(endnotes) {
+            for p in &q.paragraphs {
+                order.push(Slot::Para(paragraphs.len()));
+                paragraphs.push((p, Kind::Quote(q), None));
+            }
+        }
         let mut keys = Vec::with_capacity(paragraphs.len());
         // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで
         // 解決する。引用の段落は引用の全体の字下げ・字上げを足す）。段抜きの見出しは、すべての段にわたる行長。
-        let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
-        let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         let shapes: Vec<(Sp, Sp)> = paragraphs
             .iter()
-            .map(|(p, kind)| {
+            .map(|(p, kind, _)| {
                 let (mut start, mut end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
                 if let Kind::Quote(q) = kind {
                     start += resolve(q.start_indent);
@@ -139,11 +162,12 @@ impl Engine {
                 (measure - start - end, start)
             })
             .collect();
-        for (i, (p, kind)) in paragraphs.iter().enumerate() {
+        for (i, (p, kind, doc_para)) in paragraphs.iter().enumerate() {
             let measure = shapes[i].0;
             let scale = kind.scale();
             let heading = matches!(kind, Kind::Heading(_));
-            let key = paragraph_key(p, ctx_key, scale, heading);
+            let numbers = doc_para.map_or(&[][..], |k| notes.numbers(k));
+            let key = paragraph_key(p, ctx_key, scale, heading, numbers);
             let entry = self.paras.entry(key).or_insert_with(|| {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
                 let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
@@ -153,12 +177,14 @@ impl Engine {
                     ja_size: s.ja_font_size().scale(scale),
                     latin_size: s.font_size.scale(scale),
                     rules,
+                    notes: &s.notes,
+                    numbers,
                 };
                 Cached { value: para::build(p, &cx), used: generation }
             });
             entry.used = generation;
             let method = match mode {
-                Mode::Preview { focus } if focus == Some(i) => match s.focus_breaking {
+                Mode::Preview { focus } if focus.is_some() && focus == *doc_para => match s.focus_breaking {
                     LineBreaking::Greedy => Method::Greedy,
                     LineBreaking::Optimal => Method::Optimal,
                 },
@@ -204,7 +230,7 @@ impl Engine {
             };
             let (key, bkey) = &keys[i];
             let para = &self.paras[key].value;
-            let (p, kind) = paragraphs[i];
+            let (p, kind, _) = paragraphs[i];
             for (inline, msg) in &para.problems {
                 let kind =
                     if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
@@ -571,19 +597,25 @@ fn context_key(s: &Settings) -> u128 {
     s.font_size.hash(&mut h);
     s.ja_font_scale.hash(&mut h);
     s.rules.hash(&mut h);
+    s.notes.hash(&mut h);
     h.digest128()
 }
 
 /// 段落（見出しの文字列も）の中間表現の鍵。原稿の範囲（`source`）は含めない。
-fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool) -> u128 {
+/// 注は種類だけを含め（本文は段落の組み方に影響しない）、番号（`numbers`）を含める。
+fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool, numbers: &[u32]) -> u128 {
     let mut h = Xxh3::new();
     ctx.hash(&mut h);
     scale.hash(&mut h);
     heading.hash(&mut h);
     p.style.hash(&mut h);
     for i in &p.inlines {
-        i.kind.hash(&mut h);
+        match &i.kind {
+            InlineKind::Note(n) => n.kind.hash(&mut h),
+            kind => kind.hash(&mut h),
+        }
     }
+    numbers.hash(&mut h);
     h.digest128()
 }
 

@@ -242,6 +242,8 @@ impl<'a> Canvas<'a> {
             ja_size: s.ja_font_size().scale(scale),
             latin_size: s.font_size.scale(scale),
             rules: Rules { indent: Length::Abs(Sp::ZERO), hanging: false, ..s.rules },
+            notes: &s.notes,
+            numbers: &[],
         };
         let source = Paragraph {
             inlines: vec![Inline { kind: InlineKind::Text(text.replace('\n', " ")), source: SourceSpan::default() }],
