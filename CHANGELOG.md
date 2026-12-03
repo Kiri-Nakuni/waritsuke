@@ -22,7 +22,7 @@
 - 空き行：`Block::BlankLines(n)`。`waritsuke-texlike` の `\blankline`・`\blankline[n]` と、段落のないところの
   `\par`（`\par\par` の二つ目など）。
 - 続けたダッシュ（——・――）をつなぐ（JLReq §3.1.10）：字面の間を罫で埋める。表示リストに `DisplayItem::Rule`
-  （塗りつぶした矩形）を足した。切るには `Rules::connect_dashes = false`（フロントマターの `dashjoin = false`）。
+  （塗りつぶした矩形）を足した。`Rules::connect_dashes = true`（フロントマターの `dashjoin = true`）のときだけ。
   SVG・Qt の描画は罫を描く。
 
 ### 変更（互換を壊す）
@@ -37,7 +37,6 @@
   数が減る。描いた結果は変わらない）。
 - U+2014（EM DASH）を全角の字形（OpenType の `fwid`）で組む。原ノ味などでは既定の字形がプロポーショナル（送り幅
   0.89 字）だった。
-- 続けたダッシュの間に罫が出る（上の追加）。
 
 ### 修正
 

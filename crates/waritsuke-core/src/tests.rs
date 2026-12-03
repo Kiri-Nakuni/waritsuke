@@ -1026,8 +1026,8 @@ fn blank_lines() {
     assert_eq!(first_y(Some(2)), 3 * pitch);
 }
 
-/// ダッシュ：U+2014 も全角の字形（`fwid`）で組み、続けた二つの字面の間は罫で埋める（JLReq §3.1.10）。
-/// [`Rules::connect_dashes`] を切れば罫は出ない。縦組でも同じ。
+/// ダッシュ：U+2014 も全角の字形（`fwid`）で組み、続けた二つの字面の間は罫で埋められる（JLReq §3.1.10）。
+/// 罫は [`Rules::connect_dashes`] のときだけ（既定は切）。縦組でも同じ。
 #[test]
 fn dashes() {
     use crate::display::DisplayItem;

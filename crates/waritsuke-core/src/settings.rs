@@ -47,7 +47,7 @@ pub struct Rules {
     pub warichu_gap: Option<Length>,
     /// 続けて書いたダッシュ（U+2014・U+2015）の字面をつなげて描く（JLReq §3.1.10 の 2 倍ダッシュ。活字では 2 倍角
     /// の一つの字だった）。フォントのダッシュの字形は両端に隙間を持つことが多いので、字形の墨の間を罫で埋める。
-    /// 既定はつなげる。
+    /// 既定はつなげない（フォントの字形のまま。隙間はフォントの設計）。
     pub connect_dashes: bool,
 }
 
@@ -195,7 +195,7 @@ impl Default for Rules {
             widow: 0,
             hyphenate: true,
             warichu_gap: None,
-            connect_dashes: true,
+            connect_dashes: false,
         }
     }
 }
