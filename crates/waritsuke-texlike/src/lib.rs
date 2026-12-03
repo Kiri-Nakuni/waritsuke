@@ -11,7 +11,8 @@
 //! baselineskip = 22H
 //! mode = unpaged
 //! jafont = "fonts/ja.otf"
-//! font = "fonts/latin.otf"
+//! font = "TeX Gyre Termes"
+//! fallback = "Noto Sans Symbols 2"
 //! ---
 //! \ruby{山茶花}{さざんか}の\ruby{親子}{おや|こ}。
 //! ```
@@ -20,11 +21,14 @@
 
 mod body;
 mod dimen;
+mod fonts;
 mod front;
 
 use std::fmt;
 
-use waritsuke_core::{Block, Document, FontData, FontSet, PageSpec, Settings, SourceSpan};
+use waritsuke_core::{Block, Document, FontData, FontRule, FontSet, PageSpec, Settings, SourceSpan};
+
+pub use fonts::{FontError, FontSpec, SystemFonts};
 
 use front::FrontMatter;
 
@@ -67,11 +71,16 @@ pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
 }
 
 impl Manuscript {
-    /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたパス（`jafont`、`font`）を受け取り、
-    /// フォントのファイルの中身を返す。パスの解決（原稿の位置からの相対パス など）は `load` の責務。
-    pub fn into_document<E>(self, mut load: impl FnMut(&str) -> Result<Vec<u8>, E>) -> Result<Document, E> {
+    /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたフォントの指定（`jafont`、`font`、
+    /// `override`、`fallback`）を受け取り、フォントを返す。パスの解決（原稿の位置からの相対パス など）と名前の
+    /// 検索は `load` の責務（ふつうは [`SystemFonts::load`]）。
+    pub fn into_document<E>(self, mut load: impl FnMut(&FontSpec) -> Result<FontData, E>) -> Result<Document, E> {
         let f = self.front;
-        let fonts = FontSet { ja: FontData::new(load(&f.ja_font)?), latin: FontData::new(load(&f.latin_font)?) };
+        let mut rules = |specs: Vec<fonts::RuleSpec>| -> Result<Vec<FontRule>, E> {
+            specs.into_iter().map(|r| Ok(FontRule { font: load(&r.font)?, chars: r.chars })).collect()
+        };
+        let (overrides, fallback) = (rules(f.overrides)?, rules(f.fallback)?);
+        let fonts = FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback };
         let settings = Settings {
             lang: f.lang,
             direction: f.direction,

@@ -4,17 +4,14 @@
 //! それ以外は利用者の [`Decorate`] が [`PageInfo`] を見て [`Canvas`] に描く。左右のページで違うものを置く、
 //! 片柱方式にする、見出しのページで柱を省く、などはすべて利用者の側で決める。
 
-use std::collections::HashMap;
-
 use crate::display::{DisplayItem, Folio, PagePlace, PageSide, Rect, Rule};
 use crate::doc::{Align, Inline, InlineKind, Paragraph, ParagraphStyle, RubyKind, SourceSpan, TcyPart};
 use crate::engine::Emit;
-use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line;
 use crate::para::{self, Ctx, Para};
 use crate::settings::{Direction, FolioPosition, Pagination, Rules, Settings};
-use crate::shape::Face;
+use crate::shape::Fonts;
 
 /// ページの飾りを作るもの。[`crate::Engine::layout_with`] に渡す。
 ///
@@ -204,7 +201,7 @@ impl Text {
 /// ページの飾りを描く先（[`crate::Page::decorations`]）。座標はページの座標（左上が原点、単位 sp）。
 pub struct Canvas<'a> {
     s: &'a Settings,
-    faces: &'a HashMap<FontId, Face>,
+    fonts: &'a Fonts<'a>,
     latin_ex: Sp,
     items: &'a mut Vec<DisplayItem>,
 }
@@ -212,11 +209,11 @@ pub struct Canvas<'a> {
 impl<'a> Canvas<'a> {
     pub(crate) fn new(
         s: &'a Settings,
-        faces: &'a HashMap<FontId, Face>,
+        fonts: &'a Fonts<'a>,
         latin_ex: Sp,
         items: &'a mut Vec<DisplayItem>,
     ) -> Canvas<'a> {
-        Canvas { s, faces, latin_ex, items }
+        Canvas { s, fonts, latin_ex, items }
     }
 
     /// 表示の要素をそのまま足す。
@@ -240,8 +237,7 @@ impl<'a> Canvas<'a> {
         let scale = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         let s = self.s;
         let cx = Ctx {
-            ja: &self.faces[&s.fonts.ja.id()],
-            latin: &self.faces[&s.fonts.latin.id()],
+            fonts: self.fonts,
             direction: style.direction,
             ja_size: s.ja_font_size().scale(scale),
             latin_size: s.font_size.scale(scale),
@@ -273,13 +269,7 @@ impl<'a> Canvas<'a> {
             Direction::Yoko => (x, y + half),
             Direction::Tate => (y, x + half),
         };
-        let emit = Emit {
-            direction: text.direction,
-            connect_dashes: self.s.rules.connect_dashes,
-            faces: self.faces,
-            ja: self.s.fonts.ja.id(),
-            latin: self.s.fonts.latin.id(),
-        };
+        let emit = Emit { direction: text.direction, connect_dashes: self.s.rules.connect_dashes, fonts: self.fonts };
         emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
     }
 

@@ -37,6 +37,13 @@
 - 別行の引用（`Block::Quote`、JLReq §4.5.3・§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間に基本版面の
   行間を取り、後ろの本文を基本版面の行の位置に戻す。版面の末尾に来た引用は末尾に接するように送る。テスト用の
   記法 `\begin{quote}[size=…, leading=…, start=…, end=…]` 〜 `\end{quote}`。
+- 上書きと代替のフォント：`FontSet::overrides`・`FontSet::fallback`（`FontRule`：フォントと、使う字の範囲）。字ごとに、
+  範囲に合う上書きのフォント、主のフォント（`ja`・`latin`）、範囲に合う代替のフォントの順に、字形を持つ最初の
+  フォントで組む（仮名だけをかな書体にする、記号を別のフォントで補う、など）。どれにも字形がなければ今までどおり
+  `MissingGlyph`。使うかもしれないフォントはすべて `Layout::fonts` に入る。`FontSet::new` を足した。
+- テスト用の記法：フォントを名前でも指定できる（`jafont = "Noto Serif CJK JP" bold`。システムのフォントから
+  `fontdb` で探す）。キー `override`（繰り返して書ける）・`fallback`（カンマで区切る）。字の範囲は `U+3041-309F` の形。
+  `SystemFonts` で読み込む。`waritsuke-render` と Qt のプレビューも名前で引ける。
 
 ### 変更
 
@@ -45,6 +52,10 @@
 - `PageMode::Paged` に `pagination`・`columns` を、`Page` に `decorations` を、`Heading` に `span` を足した
   （互換を壊す）。
 - ページ分割を、行の枠の数でなく行送り方向の位置で行う（`page.rs`）。今までの原稿の組版の結果は変わらない。
+- `FontSet` に `overrides`・`fallback` を足した（互換を壊す。`FontSet::new(ja, latin)` で今までと同じ）。
+  `Manuscript::into_document` の読み込みの関数は、パスの代わりに `FontSpec`（パスか名前）を受け取り、`FontData`
+  を返す（互換を壊す。`SystemFonts::load` を渡せばよい）。字形のない字の診断の文は「…のフォントと上書き・代替の
+  フォントに字形がない」になる。
 
 ## 0.6.0（2026-12-03）
 

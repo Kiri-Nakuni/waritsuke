@@ -53,7 +53,25 @@
 | `headingevenpageend` | `keep`・`next` | `keep` | 縦組の偶数ページの末尾で、見出しの後ろに本文が入らないとき：そのページに置く・次のページへ送る（§4.1.7） |
 | `widow` | 整数 | `0` | 段落の最終行の字数の下限（JLReq §3.5.4）。最終行の字の幅の和がこの字数より短くなる分け方を避ける（`0` で避けない） |
 | `hyphenate` | `true`・`false` | `true` | 欧文の語の中で、ハイフンを付けて改行するか（英語の Liang のパターン） |
-| `jafont` / `font` | パス | （必須） | 和文 / 欧文のフォント（原稿からの相対パスも可） |
+| `jafont` / `font` | フォント | （必須） | 和文 / 欧文のフォント |
+| `override` | フォントと範囲 | なし | 主のフォントより先に使うフォント。範囲の字だけに使う（範囲を書かなければ全部の字）。繰り返して書いた順に試す |
+| `fallback` | フォントと範囲の並び | なし | 主のフォントに字形がないときに使うフォント。カンマで区切り、書いた順に試す |
+
+フォントの値はパスか名前。`/`・`\` を含むか、拡張子が `.otf`・`.ttf`・`.ttc`・`.otc` ならパス（原稿からの相対
+パスも可）、それ以外はシステムのフォントの名前（ファミリー名か PostScript 名）。値の後ろに空白で区切って、
+太さ（`thin`・`extralight`・`light`・`regular`・`medium`・`semibold`・`bold`・`extrabold`・`black`、または引用符で
+囲んだ名前の後ろでだけ `100`〜`900` の数）、`italic`、字の範囲（`override`・`fallback` だけ。`U+3041-309F`・
+`U+2014` の形）を書ける。
+
+```text
+jafont = "Noto Serif CJK JP" bold
+font = TeX Gyre Termes
+override = "游築五号仮名" U+3041-309F U+30A1-30FA
+fallback = "Noto Sans Symbols 2", "Noto Color Emoji" U+1F300-1FAFF
+```
+
+字ごとに、範囲に合う `override`、主のフォント（和文の部分は `jafont`、欧文の部分は `font`）、範囲に合う
+`fallback` の順に、字形を持つ最初のフォントで組む。
 
 `binding`・`firstpage`・`columns`・`columngap` と `folio`・`revfolio` で始まるキーは `mode = paged` だけで指定できる。`foliopos` の各位置は同じ大きさ・
 空き・入りで置く（位置ごとに変える、番号の前後に括弧を付ける、などはコアの `FolioMark` で指定する）。柱など、ノンブル以外の飾りはこの記法では置けない（コアの `Decorate`）。

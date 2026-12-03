@@ -5,14 +5,21 @@ use waritsuke_core::{
     Length, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled,
     Sp, TcyPart,
 };
-use waritsuke_texlike::{ParseError, parse};
+use waritsuke_texlike::{FontSpec, ParseError, parse};
 
 const FRONT: &str =
     "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n---\n";
 
-/// フォントの中身はテストに関係しないので、パスをそのまま中身にする。
+/// フォントの中身はテストに関係しないので、指定をそのまま中身にする（パスはパス、名前は `名前:太さ:italic`）。
 fn doc(src: &str) -> Document {
-    parse(src).unwrap().into_document(|p| Ok::<_, ()>(p.as_bytes().to_vec())).unwrap()
+    parse(src).unwrap().into_document(|f| Ok::<_, ()>(waritsuke_core::FontData::new(spec_bytes(f)))).unwrap()
+}
+
+fn spec_bytes(f: &FontSpec) -> Vec<u8> {
+    match f {
+        FontSpec::Path(p) => p.as_bytes().to_vec(),
+        FontSpec::Name { name, weight, italic } => format!("{name}:{weight}:{italic}").into_bytes(),
+    }
 }
 
 fn body(text: &str) -> Vec<Vec<InlineKind>> {
@@ -537,4 +544,32 @@ fn reverse_folio() {
     );
     let only_pos = front.replace("revfoliostart = 320\n", "");
     assert!(parse(&only_pos).is_err());
+}
+
+/// フォントは名前でも書ける。上書きは繰り返して書いた順、代替はカンマで区切った順。
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn fonts_by_name_with_overrides_and_fallback() {
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\n\
+               jafont = \"Noto Serif CJK JP\" bold\nfont = TeX Gyre Termes\n\
+               override = \"Kana\" U+3041-309F\noverride = digits.otf U+30-39\n\
+               fallback = \"Sym\" italic, \"Emoji\" U+1F300-1FAFF\n---\n本文";
+    let f = doc(src).settings.fonts;
+    assert_eq!(f.ja.bytes(), b"Noto Serif CJK JP:700:false");
+    assert_eq!(f.latin.bytes(), b"TeX Gyre Termes:400:false");
+    let o: Vec<_> = f.overrides.iter().map(|r| (r.font.bytes().to_vec(), r.chars.clone())).collect();
+    assert_eq!(
+        o,
+        vec![
+            (b"Kana:400:false".to_vec(), Some(vec!['\u{3041}'..='\u{309F}'])),
+            (b"digits.otf".to_vec(), Some(vec!['0'..='9'])),
+        ]
+    );
+    let fb: Vec<_> = f.fallback.iter().map(|r| (r.font.bytes().to_vec(), r.chars.clone())).collect();
+    assert_eq!(
+        fb,
+        vec![(b"Sym:400:true".to_vec(), None), (b"Emoji:400:false".to_vec(), Some(vec!['\u{1F300}'..='\u{1FAFF}']))]
+    );
+    let errs = parse(&src.replace("\" bold", "\" heavy")).unwrap_err();
+    assert!(errs[0].message.contains("heavy"), "{errs:?}");
 }

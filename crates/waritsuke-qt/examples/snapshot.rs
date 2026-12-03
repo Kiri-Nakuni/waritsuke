@@ -17,9 +17,10 @@ fn main() {
     let _app = QGuiApplication::new();
     let text = std::fs::read_to_string(src).expect("原稿");
     let base = Path::new(src).parent().unwrap_or(Path::new("."));
+    let fonts = waritsuke_texlike::SystemFonts::new();
     let doc = waritsuke_texlike::parse(&text)
         .unwrap_or_else(|e| panic!("{e:?}"))
-        .into_document(|p| std::fs::read(base.join(p)))
+        .into_document(|f| fonts.load(f, base))
         .expect("フォント");
     let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
     register_fonts(&layout);

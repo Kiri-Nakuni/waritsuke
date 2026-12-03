@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use waritsuke_core::{Engine, Layout, Mode, Page, PageSide};
+use waritsuke_texlike::SystemFonts;
 
 use crate::paint::ffi::{paint_paper, paint_rules, paint_runs};
 use crate::paint::{PaintGlyph, PaintRun, page_rules, page_runs};
@@ -194,7 +195,9 @@ fn typeset(source: &Source, focus: Option<usize>, engine: &Mutex<Engine>) -> Res
     };
     let manuscript = waritsuke_texlike::parse(&text)
         .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
-    let doc = manuscript.into_document(|p| std::fs::read(base.join(p))).map_err(|e| format!("フォント：{e}"))?;
+    // システムのフォントの一覧は、作るのに時間がかかるので、プロセスで一つを使い回す。
+    static FONTS: SystemFonts = SystemFonts::new();
+    let doc = manuscript.into_document(|f| FONTS.load(f, &base)).map_err(|e| format!("フォント：{e}"))?;
     let mut engine = engine.lock().map_err(|_| "エンジンが使えない".to_owned())?;
     Ok(Arc::new(engine.layout(&doc, Mode::Preview { focus })))
 }

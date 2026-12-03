@@ -1,10 +1,13 @@
 //! フォントの読み込みと整形。
 //!
 //! 整形は harfrust（HarfBuzz の Rust 版）で行う。値はフォントの単位のまま返し、sp への換算は
-//! [`Face::to_sp`] の一か所で行う。
+//! [`Face::to_sp`] の一か所で行う。字ごとのフォントの選択（上書き・代替のフォント）は [`Fonts`] で行う。
 
-use crate::font::FontData;
+use std::collections::HashMap;
+
+use crate::font::{FontData, FontId};
 use crate::length::{Sp, xn_over_d};
+use crate::settings::FontSet;
 
 /// 読み込んだフォント。
 pub(crate) struct Face {
@@ -29,9 +32,10 @@ pub(crate) enum Flow {
     Vertical,
 }
 
-/// 整形した字形一つ。値はフォントの単位。
+/// 整形した字形一つ。値は、その字形のフォント（`face`）の単位。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapedGlyph {
+    pub face: FaceSel,
     pub gid: u32,
     /// 整形した文字列の中のバイト位置（クラスタの先頭）。
     pub cluster: u32,
@@ -109,7 +113,9 @@ impl Face {
     /// 文字列を整形する。`solid` なら和文として整形する：字の間のカーニング（`kern`・`vkrn`）を切り（ベタ組）、
     /// ダッシュ（U+2014）を全角の字形にする（`fwid`。JLReq は全角とするが、Adobe-Japan1 などのフォントは
     /// U+2014 をプロポーショナルの字形に当てる）。
-    pub fn shape(&self, text: &str, flow: Flow, solid: bool) -> Vec<ShapedGlyph> {
+    ///
+    /// `sel` はこのフォントの [`Fonts`] の中の番号で、字形に記録する。
+    fn shape(&self, text: &str, flow: Flow, solid: bool, sel: FaceSel) -> Vec<ShapedGlyph> {
         let shaper = harfrust::ShaperFont::new(&self.font);
         let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
@@ -132,6 +138,7 @@ impl Face {
             .iter()
             .zip(buf.glyph_positions())
             .map(|(i, p)| ShapedGlyph {
+                face: sel,
                 gid: i.glyph_id,
                 cluster: i.cluster,
                 advance: match flow {
@@ -143,6 +150,166 @@ impl Face {
             })
             .collect()
     }
+}
+
+/// 字形のフォント：[`Fonts`] の中の番号。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FaceSel(u16);
+
+impl FaceSel {
+    /// 和文の主のフォント。
+    pub const JA: FaceSel = FaceSel(0);
+    /// 欧文の主のフォント。
+    pub const LATIN: FaceSel = FaceSel(1);
+}
+
+/// 文書のフォント（[`FontSet`]）の読み込んだもの。字ごとのフォントを選んで整形する。
+///
+/// フォントの番号（[`FaceSel`]）は `ja`、`latin`、`overrides`、`fallback` の順。
+pub(crate) struct Fonts<'a> {
+    set: &'a FontSet,
+    faces: Vec<(&'a Face, FontId)>,
+}
+
+impl<'a> Fonts<'a> {
+    /// `faces` には `set` の全部のフォントが読み込まれていること。
+    pub fn new(set: &'a FontSet, faces: &'a HashMap<FontId, Face>) -> Fonts<'a> {
+        let all = [&set.ja, &set.latin].into_iter().chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font));
+        Fonts { set, faces: all.map(|f| (&faces[&f.id()], f.id())).collect() }
+    }
+
+    pub fn face(&self, sel: FaceSel) -> &'a Face {
+        self.faces[usize::from(sel.0)].0
+    }
+
+    pub fn id(&self, sel: FaceSel) -> FontId {
+        self.faces[usize::from(sel.0)].1
+    }
+
+    /// 和文の主のフォント（和文の寸法の基準）。
+    pub fn ja(&self) -> &'a Face {
+        self.face(FaceSel::JA)
+    }
+
+    /// 欧文の主のフォント（欧文の寸法の基準）。
+    pub fn latin(&self) -> &'a Face {
+        self.face(FaceSel::LATIN)
+    }
+
+    /// 字形一つの値（その字形のフォントの単位）を、字の大きさ `size` のときの sp にする。
+    pub fn to_sp(&self, g: &ShapedGlyph, units: i64, size: Sp) -> Sp {
+        self.face(g.face).to_sp(units, size)
+    }
+
+    /// 字形の並びの送り幅の合計。
+    pub fn advance(&self, shaped: &[ShapedGlyph], size: Sp) -> Sp {
+        shaped.iter().map(|g| self.to_sp(g, g.advance, size)).sum()
+    }
+
+    /// 文字列を整形する。`primary` は主のフォント（[`FaceSel::JA`] か [`FaceSel::LATIN`]）。`solid` は
+    /// [`Face::shape`] のとおり。
+    ///
+    /// 文字列を、字ごとの候補の並び（[`FontSet`] の説明のとおり）が同じ区間に分け、区間ごとに候補の先頭の
+    /// フォントで整形する。字形のないクラスタが続く部分は、候補の次のフォントで整形し直す。結合文字・異体字
+    /// セレクタなどは、前の字と同じ区間にする。
+    pub fn shape(&self, text: &str, flow: Flow, solid: bool, primary: FaceSel) -> Vec<ShapedGlyph> {
+        if self.faces.len() == 2 {
+            return self.face(primary).shape(text, flow, solid, primary);
+        }
+        let mut out = Vec::new();
+        let (mut seg, mut cur) = (Vec::new(), Vec::new());
+        let mut start = 0;
+        for (i, c) in text.char_indices() {
+            if i > 0 && is_extending(c) {
+                continue;
+            }
+            cur.clear();
+            self.candidates(c, primary, &mut cur);
+            if i > 0 && cur != seg {
+                self.shape_chain(&text[start..i], start, flow, solid, &seg, &mut out);
+                start = i;
+            }
+            std::mem::swap(&mut seg, &mut cur);
+        }
+        if !text.is_empty() {
+            self.shape_chain(&text[start..], start, flow, solid, &seg, &mut out);
+        }
+        out
+    }
+
+    /// `c` の候補のフォントの並び。
+    fn candidates(&self, c: char, primary: FaceSel, out: &mut Vec<FaceSel>) {
+        let n = self.set.overrides.len();
+        let index = |k: usize| FaceSel(u16::try_from(k).expect("フォントが多すぎる"));
+        out.extend(self.set.overrides.iter().enumerate().filter(|(_, r)| r.covers(c)).map(|(k, _)| index(2 + k)));
+        out.push(primary);
+        out.extend(self.set.fallback.iter().enumerate().filter(|(_, r)| r.covers(c)).map(|(k, _)| index(2 + n + k)));
+    }
+
+    /// `text`（文字列の全体の `offset` からの部分）を、候補の並び `cands` で整形して `out` に足す。
+    fn shape_chain(
+        &self,
+        text: &str,
+        offset: usize,
+        flow: Flow,
+        solid: bool,
+        cands: &[FaceSel],
+        out: &mut Vec<ShapedGlyph>,
+    ) {
+        let shift = |gs: &[ShapedGlyph], out: &mut Vec<ShapedGlyph>| {
+            out.extend(gs.iter().map(|g| ShapedGlyph { cluster: g.cluster + offset as u32, ..*g }));
+        };
+        let first = self.face(cands[0]).shape(text, flow, solid, cands[0]);
+        if cands.len() == 1 || first.iter().all(|g| g.gid != 0) {
+            shift(&first, out);
+            return;
+        }
+        let missing = |gs: &[ShapedGlyph]| gs.iter().filter(|g| g.gid == 0).count();
+        // クラスタ（字形の並びの中で、同じ `cluster` が続く部分）の終わり。字形はクラスタの順に並ぶ。
+        let group_end = |k: usize| k + first[k..].iter().take_while(|g| g.cluster == first[k].cluster).count();
+        let mut k = 0;
+        while k < first.len() {
+            let mut end = group_end(k);
+            if missing(&first[k..end]) == 0 {
+                shift(&first[k..end], out);
+                k = end;
+                continue;
+            }
+            while end < first.len() {
+                let next = group_end(end);
+                if missing(&first[end..next]) == 0 {
+                    break;
+                }
+                end = next;
+            }
+            let (from, to) = (first[k].cluster as usize, first.get(end).map_or(text.len(), |g| g.cluster as usize));
+            let mut sub = Vec::new();
+            self.shape_chain(&text[from..to], offset + from, flow, solid, &cands[1..], &mut sub);
+            // 次の候補でも字形が減らなければ、前の候補の字形（.notdef）のままにする。
+            if missing(&sub) < missing(&first[k..end]) {
+                out.extend(sub);
+            } else {
+                shift(&first[k..end], out);
+            }
+            k = end;
+        }
+    }
+}
+
+/// 前の字と同じフォントで組む字（結合文字、異体字セレクタ、ゼロ幅接合子、肌の色の修飾子、タグ文字）。
+fn is_extending(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036F}'
+        | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{200C}'..='\u{200D}'
+        | '\u{20D0}'..='\u{20FF}'
+        | '\u{3099}'..='\u{309A}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FE20}'..='\u{FE2F}'
+        | '\u{1F3FB}'..='\u{1F3FF}'
+        | '\u{E0020}'..='\u{E007F}'
+        | '\u{E0100}'..='\u{E01EF}')
 }
 
 #[cfg(test)]
@@ -161,8 +328,8 @@ mod tests {
     fn shapes_vertically() {
         let Some(data) = test_ja_font() else { return };
         let face = Face::load(&data).unwrap();
-        let h = face.shape("「あ」", Flow::Horizontal, true);
-        let v = face.shape("「あ」", Flow::Vertical, true);
+        let h = face.shape("「あ」", Flow::Horizontal, true, FaceSel::JA);
+        let v = face.shape("「あ」", Flow::Vertical, true, FaceSel::JA);
         assert_eq!(h.len(), 3);
         assert_eq!(v.len(), 3);
         // 縦書きでは「」が縦書き用の字形に置き換わる。

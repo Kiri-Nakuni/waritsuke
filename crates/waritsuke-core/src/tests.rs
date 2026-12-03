@@ -8,8 +8,8 @@ use crate::jlreq::{self, Class, KinsokuLevel};
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method};
 use crate::para::{self, Ctx, Para};
-use crate::settings::{Direction, FontSet, Lang, LineSpacing, PageMode, PageSpec, Rules, Settings};
-use crate::shape::Face;
+use crate::settings::{Direction, FontRule, FontSet, Lang, LineSpacing, PageMode, PageSpec, Rules, Settings};
+use crate::shape::{Face, FaceSel, Fonts};
 
 fn font(var: &str, default: &str) -> Option<FontData> {
     let path = std::env::var(var).unwrap_or_else(|_| default.into());
@@ -18,10 +18,10 @@ fn font(var: &str, default: &str) -> Option<FontData> {
 
 fn fonts() -> Option<FontSet> {
     let tl = "/usr/local/texlive/2026/texmf-dist/fonts/opentype/public";
-    Some(FontSet {
-        ja: font("WARITSUKE_TEST_JA_FONT", &format!("{tl}/haranoaji/HaranoAjiMincho-Regular.otf"))?,
-        latin: font("WARITSUKE_TEST_LATIN_FONT", &format!("{tl}/tex-gyre/texgyretermes-regular.otf"))?,
-    })
+    Some(FontSet::new(
+        font("WARITSUKE_TEST_JA_FONT", &format!("{tl}/haranoaji/HaranoAjiMincho-Regular.otf"))?,
+        font("WARITSUKE_TEST_LATIN_FONT", &format!("{tl}/tex-gyre/texgyretermes-regular.otf"))?,
+    ))
 }
 
 fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
@@ -50,11 +50,15 @@ fn para_of(inlines: Vec<Inline>) -> Paragraph {
 
 /// 試験の段落の中間表現を作る。
 fn build(s: &Settings, p: &Paragraph) -> Para {
-    let ja = Face::load(&s.fonts.ja).unwrap();
-    let latin = Face::load(&s.fonts.latin).unwrap();
+    let set = &s.fonts;
+    let faces: std::collections::HashMap<_, _> = [&set.ja, &set.latin]
+        .into_iter()
+        .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+        .map(|f| (f.id(), Face::load(f).unwrap()))
+        .collect();
+    let fonts = Fonts::new(set, &faces);
     let cx = Ctx {
-        ja: &ja,
-        latin: &latin,
+        fonts: &fonts,
         direction: s.direction,
         ja_size: s.ja_font_size(),
         latin_size: s.font_size,
@@ -670,7 +674,7 @@ fn warichu_latin() {
     let Some(f) = fonts() else { return };
     let s = settings(f, Direction::Tate, 20);
     let para = build(&s, &para_of(vec![warichu_of("和文 and Latin")]));
-    let latin: Vec<_> = para.glyphs.iter().filter(|g| g.face == para::FaceSel::Latin).collect();
+    let latin: Vec<_> = para.glyphs.iter().filter(|g| g.face == FaceSel::LATIN).collect();
     assert_eq!(latin.len(), "andLatin".len());
     assert!(latin.iter().all(|g| g.size == Sp(s.font_size.0 / 2) && g.rotated));
     // 和文二字＋欧文二語。
@@ -1594,4 +1598,61 @@ fn columns() {
     b.extend(paras("後"));
     let l = layout(Direction::Yoko, 3, b);
     assert_eq!((at(&l, "見").0, at(&l, "見").2), (1, at(&l, "一").2));
+}
+
+/// 上書きのフォント：範囲の字は上書きのフォントで組み、そのフォントに字形がなければ主のフォントに戻る。
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn font_overrides() {
+    let Some(mut f) = fonts() else { return };
+    // 数字だけを和文のフォントで、仮名を（仮名を持たない）欧文のフォントで上書きする。
+    f.overrides = vec![
+        FontRule { font: f.ja.clone(), chars: Some(vec!['0'..='9']) },
+        FontRule { font: f.latin.clone(), chars: Some(vec!['\u{3041}'..='\u{309F}']) },
+    ];
+    let s = settings(f, Direction::Yoko, 20);
+    let para = build(&s, &para_of(vec![text("あ12ab")]));
+    let faces: Vec<_> = para.glyphs.iter().map(|g| g.face).collect();
+    let first_override = faces[1];
+    assert_eq!(faces[0], FaceSel::JA, "仮名は上書きのフォントに字形がないので主のフォント");
+    assert_eq!((faces[2], faces[3], faces[4]), (first_override, FaceSel::LATIN, FaceSel::LATIN));
+    assert!(first_override != FaceSel::JA && first_override != FaceSel::LATIN);
+    assert!(para.problems.is_empty(), "{:?}", para.problems);
+    // 結果には上書きのフォントも含まれる（重複は除く）。
+    let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("あ12ab")]))] };
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert_eq!(layout.fonts.len(), 2);
+    assert!(layout.diagnostics.is_empty());
+}
+
+/// 代替のフォント：主のフォントに字形がない字だけを、代替のフォントで組む。どれにもなければ診断を返す。
+#[test]
+fn font_fallback() {
+    let Some(mut f) = fonts() else { return };
+    // 欧文のフォントになく、和文のフォントにある欧文の字（キリル文字など）。
+    let faces = std::collections::HashMap::from([
+        (f.ja.id(), Face::load(&f.ja).unwrap()),
+        (f.latin.id(), Face::load(&f.latin).unwrap()),
+    ]);
+    let primaries = Fonts::new(&f, &faces);
+    let missing =
+        |sel, c: char| primaries.shape(&c.to_string(), crate::shape::Flow::Horizontal, false, sel)[0].gid == 0;
+    let found = ('\u{0100}'..='\u{2FFF}')
+        .find(|&c| jlreq::classify(c).is_western() && missing(FaceSel::LATIN, c) && !missing(FaceSel::JA, c));
+    let Some(c) = found else { return };
+    let src = format!("a{c}b");
+    let s = settings(f.clone(), Direction::Yoko, 20);
+    let without = build(&s, &para_of(vec![text(&src)]));
+    assert_eq!(without.problems.len(), 1);
+    f.fallback = vec![FontRule::all(f.ja.clone())];
+    let s = settings(f, Direction::Yoko, 20);
+    let with = build(&s, &para_of(vec![text(&src)]));
+    assert!(with.problems.is_empty(), "{:?}", with.problems);
+    // `c` の字形（`a` の次のクラスタ）だけが代替のフォント。
+    let a = with.glyphs[0].cluster;
+    for g in &with.glyphs {
+        let fallback = g.face != FaceSel::LATIN && g.face != FaceSel::JA;
+        assert_eq!(fallback, g.cluster == a + 1, "{c:?}: {g:?}");
+    }
+    assert!(with.glyphs.iter().all(|g| g.gid != 0));
 }
