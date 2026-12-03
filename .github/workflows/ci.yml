@@ -47,13 +47,21 @@ jobs:
         with:
           version: ${{ matrix.qt }}
           cache: true
+      # CTAN のミラーへの転送は途中で切れることがあるので、取ったフォントはキャッシュに置き、取るときは
+      # どの誤りでもやり直す。原ノ味明朝は作者の GitHub から取る（TeX Live のものと同じファイル）。
+      - name: Cache test fonts
+        uses: actions/cache@v4
+        with:
+          path: ~/waritsuke-test-fonts
+          key: test-fonts-v1
       - name: Test fonts
         shell: bash
         run: |
-          dir="$RUNNER_TEMP/fonts"
+          dir="$HOME/waritsuke-test-fonts"
           mkdir -p "$dir"
-          curl -fsSL --retry 3 -o "$dir/ja.otf" https://mirrors.ctan.org/fonts/haranoaji/HaranoAjiMincho-Regular.otf
-          curl -fsSL --retry 3 -o "$dir/latin.otf" https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-regular.otf
+          get() { [ -s "$dir/$1" ] || curl -fsSL --http1.1 --retry 5 --retry-all-errors -o "$dir/$1" "$2"; }
+          get ja.otf https://raw.githubusercontent.com/trueroad/HaranoAjiFonts/master/HaranoAjiMincho-Regular.otf
+          get latin.otf https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-regular.otf
           echo "WARITSUKE_TEST_JA_FONT=$dir/ja.otf" >> "$GITHUB_ENV"
           echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --all-targets -- -D warnings
