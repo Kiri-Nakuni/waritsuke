@@ -35,6 +35,10 @@ jobs:
           - { os: windows-latest, qt: "6.10.*" }
           - { os: macos-latest, qt: "6.10.*" }
     runs-on: ${{ matrix.os }}
+    env:
+      # macOS（arm64）の新しい clang では、Qt の qyieldcpu.h が __yield を宣言なしで使って失敗する。宣言のある
+      # arm_acle.h を先に読ませる。Qt の側で直ったら外す。
+      CXXFLAGS: ${{ matrix.os == 'macos-latest' && '-include arm_acle.h' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
