@@ -12,8 +12,9 @@ use waritsuke_core::{
 
 use crate::ParseError;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
+use crate::fonts::{FontSpec, RuleSpec, parse_font, parse_rule, parse_rules};
 
-/// フロントマターの内容。フォントはパスのまま持ち、文書を作るときに読み込む。
+/// フロントマターの内容。フォントは指定（パスか名前）のまま持ち、文書を作るときに読み込む。
 #[derive(Debug)]
 pub(crate) struct FrontMatter {
     pub lang: Lang,
@@ -24,8 +25,10 @@ pub(crate) struct FrontMatter {
     pub chars_per_line: u32,
     pub line_spacing: LineSpacing,
     pub rules: Rules,
-    pub ja_font: String,
-    pub latin_font: String,
+    pub ja_font: FontSpec,
+    pub latin_font: FontSpec,
+    pub overrides: Vec<RuleSpec>,
+    pub fallback: Vec<RuleSpec>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -95,8 +98,10 @@ struct Raw {
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
-    ja_font: Option<String>,
-    latin_font: Option<String>,
+    ja_font: Option<FontSpec>,
+    latin_font: Option<FontSpec>,
+    overrides: Vec<RuleSpec>,
+    fallback: Option<Vec<RuleSpec>>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -130,7 +135,9 @@ impl Raw {
         let Some((key, value)) = content.split_once('=') else {
             return Err(err(format!("`key = value` の形でない：`{content}`")));
         };
-        let (key, value) = (key.trim(), unquote(value.trim()));
+        // フォントの値は引用符の後ろにも書けるので、引用符を外す前の値で読む。
+        let (key, raw) = (key.trim(), value.trim());
+        let value = unquote(raw);
         let uint = || value.parse::<u32>().map_err(|_| err(format!("`{key}` は正の整数：`{value}`")));
         let abs = |v: &str| parse_abs(v).map_err(&err);
         let dup = || err(format!("`{key}` が二度指定された"));
@@ -330,8 +337,14 @@ impl Raw {
                 let v = if value == "none" { None } else { Some(parse_length(value).map_err(&err)?) };
                 put(&mut self.warichu_gap, v, dup)
             }
-            "jafont" => put(&mut self.ja_font, value.to_owned(), dup),
-            "font" => put(&mut self.latin_font, value.to_owned(), dup),
+            "jafont" => put(&mut self.ja_font, parse_font(raw).map_err(&err)?, dup),
+            "font" => put(&mut self.latin_font, parse_font(raw).map_err(&err)?, dup),
+            // 上書きのフォントは一行に一つ。繰り返して書いた順に並べる。
+            "override" => {
+                self.overrides.push(parse_rule(raw).map_err(&err)?);
+                Ok(())
+            }
+            "fallback" => put(&mut self.fallback, parse_rules(raw).map_err(&err)?, dup),
             _ => Err(err(format!("知らない設定：`{key}`"))),
         }
     }
@@ -340,8 +353,13 @@ impl Raw {
     fn finish(self, span: SourceSpan, errors: &mut Vec<ParseError>) -> FrontMatter {
         let mut report = |message: String| errors.push(ParseError { span, message });
         let chars_per_line = required(self.chars, "chars", &mut report);
-        let ja_font = required(self.ja_font, "jafont", &mut report);
-        let latin_font = required(self.latin_font, "font", &mut report);
+        let mut font = |v: Option<FontSpec>, name: &str| {
+            v.unwrap_or_else(|| {
+                report(format!("`{name}` の指定がない"));
+                FontSpec::Path(String::new())
+            })
+        };
+        let (ja_font, latin_font) = (font(self.ja_font, "jafont"), font(self.latin_font, "font"));
         let line_spacing = match (self.pitch, self.leading) {
             (Some(l), None) => LineSpacing::Pitch(l),
             (None, Some(l)) => LineSpacing::Leading(l),
@@ -461,6 +479,8 @@ impl Raw {
             },
             ja_font,
             latin_font,
+            overrides: self.overrides,
+            fallback: self.fallback.unwrap_or_default(),
         }
     }
 }

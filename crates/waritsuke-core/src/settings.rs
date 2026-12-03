@@ -3,6 +3,8 @@
 //! 利用者が自由に組み立てるデータなのでフィールドを公開する。値の検査（版面がページに収まるか など）は
 //! 組版の初めに行い、誤りは診断で返す。
 
+use std::ops::RangeInclusive;
+
 use crate::doc::RubyPosition;
 use crate::font::FontData;
 use crate::jlreq::{KinsokuLevel, Reduction};
@@ -253,11 +255,50 @@ pub enum Direction {
     Yoko,
 }
 
-/// 和文と欧文のフォント。
+/// 文書のフォント。
+///
+/// 字ごとのフォントは、次の候補の並びのうち、その字の字形を持つ最初のものにする：`overrides` のうちその字を
+/// 範囲に含むもの（書いた順）、主のフォント（和文の部分は `ja`、欧文の部分は `latin`）、`fallback` のうち
+/// その字を範囲に含むもの（書いた順）。どれにも字形がなければ、主のフォントの字形（.notdef）を置き、
+/// [`crate::DiagnosticKind::MissingGlyph`] を返す。
+///
+/// 字の大きさは、和文の部分か欧文の部分かで決まる（上書き・代替のフォントで変わらない）。行の基準線や
+/// `ex` などの寸法は、主のフォントで決まる。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontSet {
     pub ja: FontData,
     pub latin: FontData,
+    /// 主のフォントより先に使うフォント（仮名だけをかな書体にする、など）。
+    pub overrides: Vec<FontRule>,
+    /// 主のフォントに字形がないときに使うフォント。
+    pub fallback: Vec<FontRule>,
+}
+
+impl FontSet {
+    /// 和文と欧文のフォントだけで、上書き・代替のフォントはない。
+    pub fn new(ja: FontData, latin: FontData) -> FontSet {
+        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new() }
+    }
+}
+
+/// 上書き・代替のフォント一つと、それを使う字の範囲。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontRule {
+    pub font: FontData,
+    /// 使う字の範囲。`None` なら全部の字。
+    pub chars: Option<Vec<RangeInclusive<char>>>,
+}
+
+impl FontRule {
+    /// 全部の字に使う。
+    pub fn all(font: FontData) -> FontRule {
+        FontRule { font, chars: None }
+    }
+
+    /// `c` がこのフォントを使う範囲にあるか。
+    pub fn covers(&self, c: char) -> bool {
+        self.chars.as_ref().is_none_or(|r| r.iter().any(|r| r.contains(&c)))
+    }
 }
 
 /// 版面。

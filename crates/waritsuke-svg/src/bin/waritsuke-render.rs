@@ -1,7 +1,8 @@
 //! テスト用の記法の原稿を組み、ページごとの SVG を書き出す。
 //!
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
-//! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。
+//! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
+//! フォントから探す。
 
 use std::path::Path;
 
@@ -26,7 +27,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let doc = manuscript.into_document(|p| std::fs::read(base.join(p))).expect("フォントを読めない");
+    let fonts = waritsuke_texlike::SystemFonts::new();
+    let doc = match manuscript.into_document(|f| fonts.load(f, base)) {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("{src}: フォント：{e}");
+            std::process::exit(1);
+        }
+    };
     let mut engine = Engine::new();
     let t = std::time::Instant::now();
     let layout = engine.layout(&doc, Mode::Preview { focus });

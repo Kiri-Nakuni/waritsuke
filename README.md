@@ -26,7 +26,9 @@ hyph-utf8）の著作権の表示は [NOTICE](NOTICE) にある。
 ```rust
 use waritsuke_core::{Engine, Mode};
 
-let doc = waritsuke_texlike::parse(&source)?.into_document(|path| std::fs::read(path))?;
+// フォントのパスは `base`（原稿のフォルダ）からの相対で、名前はシステムのフォントから探す。
+let fonts = waritsuke_texlike::SystemFonts::new();
+let doc = waritsuke_texlike::parse(&source)?.into_document(|f| fonts.load(f, base))?;
 let mut engine = Engine::new(); // 使い回すと、変わらなかった段落の結果を再利用する
 let layout = engine.layout(&doc, Mode::Preview { focus: None });
 for page in &layout.pages { /* page.items：字形の並び（フォント、大きさ、向き、位置、文字列、役割） */ }
@@ -79,7 +81,7 @@ cargo test --release  # 速い
 | v0.6.0 | 空き行、続けたダッシュの罫、別行見出し（行取り）、添え字、文字の選択とコピー、C++・CMake の入口 | 済 |
 | v0.7.0 | 版面とページの土台（位置で組むページ、別行の引用、改ページ、柱・ノンブル、段組） | 予定 |
 | v0.8.0 | 注（合印、後注、脚注、傍注、頭注） | 予定 |
-| v0.9.0 | 行組版の残り（タブ、振分け、見出しの残り、書体と代わりのフォント） | 予定 |
+| v0.9.0 | 行組版の残り（タブ、振分け、見出しの残り、書体）。上書き・代替のフォントと名前でのフォントの指定は先に入れた | 予定 |
 | v0.10.0 | PDF/UA-1 の出力 | 予定 |
 | v0.11.0〜v0.13.0 | 外部オブジェクト（インライン・ブロックの数式と画像）、図版・浮動体、表、見開きの制約 | 予定 |
 | v1.0.0 の直前 | 文書全体最適化、位置に依存する文言 | 予定 |

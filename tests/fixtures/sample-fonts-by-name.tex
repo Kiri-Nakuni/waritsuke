@@ -1,0 +1,19 @@
+---
+direction = yoko
+fontsize = 13Q
+chars = 24
+lines = 12
+baselineskip = 22H
+paper = 148mm x 105mm
+head = 12mm
+gutter = 15mm
+# フォントを名前で指定する（システムのフォントから探す）。
+jafont = "Noto Serif CJK JP"
+font = "DejaVu Serif"
+# 仮名だけを角ゴシックで上書きし、どのフォントにもない絵文字は Noto Emoji で補う。
+override = "Noto Sans CJK JP" bold U+3041-309F U+30A1-30FA
+fallback = "Noto Emoji"
+---
+吾輩は猫である🐈。名前はまだ無い。どこで生れたかとんと見当がつかぬ。The quick brown fox jumps over the lazy dog.
+
+\ruby{山茶花}{さざんか}の陰で、\ruby{親子}{おや|こ}の猫が言った。カタカナもひらがなも上書きのフォントで組む。

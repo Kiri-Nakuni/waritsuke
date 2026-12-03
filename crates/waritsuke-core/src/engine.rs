@@ -18,9 +18,9 @@ use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
 use crate::page::{Geometry, Piece, Placed};
-use crate::para::{self, Ctx, FaceSel, Para};
+use crate::para::{self, Ctx, Para};
 use crate::settings::{Direction, HeadingLineGap, Rules, Settings};
-use crate::shape::Face;
+use crate::shape::{Face, Fonts};
 
 /// 組み方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,14 @@ impl Engine {
         self.generation += 1;
         let s = &doc.settings;
         let mut diagnostics = Vec::new();
-        let fonts = vec![s.fonts.ja.clone(), s.fonts.latin.clone()];
+        // 文書のフォント（重複を除く。上書き・代替のフォントも、使ったかによらず全部）。
+        let mut fonts: Vec<crate::FontData> = Vec::new();
+        let set = &s.fonts;
+        for f in [&set.ja, &set.latin].into_iter().chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font)) {
+            if !fonts.contains(f) {
+                fonts.push(f.clone());
+            }
+        }
         for f in &fonts {
             if let std::collections::hash_map::Entry::Vacant(e) = self.faces.entry(f.id()) {
                 match Face::load(f) {
@@ -78,7 +85,8 @@ impl Engine {
         if !diagnostics.is_empty() {
             return Layout { pages: vec![], fonts, diagnostics };
         }
-        let latin = &self.faces[&s.fonts.latin.id()];
+        let faces = Fonts::new(&s.fonts, &self.faces);
+        let latin = faces.latin();
         let geometry = Geometry::new(s, latin.to_sp(latin.x_height(), s.font_size));
         if let Some(msg) = geometry.check() {
             diagnostics.push(Diagnostic {
@@ -134,21 +142,18 @@ impl Engine {
             let scale = kind.scale();
             let heading = matches!(kind, Kind::Heading(_));
             let key = paragraph_key(p, ctx_key, scale, heading);
-            if !self.paras.contains_key(&key) {
+            let entry = self.paras.entry(key).or_insert_with(|| {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
                 let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
                 let cx = Ctx {
-                    ja: &self.faces[&s.fonts.ja.id()],
-                    latin: &self.faces[&s.fonts.latin.id()],
+                    fonts: &faces,
                     direction: s.direction,
                     ja_size: s.ja_font_size().scale(scale),
                     latin_size: s.font_size.scale(scale),
                     rules,
                 };
-                let built = para::build(p, &cx);
-                self.paras.insert(key, Cached { value: built, used: generation });
-            }
-            let entry = self.paras.get_mut(&key).expect("入れた");
+                Cached { value: para::build(p, &cx), used: generation }
+            });
             entry.used = generation;
             let method = match mode {
                 Mode::Preview { focus } if focus == Some(i) => Method::Greedy,
@@ -268,13 +273,7 @@ impl Engine {
         }
 
         // 表示リストを作る。
-        let emit = Emit {
-            direction: s.direction,
-            connect_dashes: s.rules.connect_dashes,
-            faces: &self.faces,
-            ja: s.fonts.ja.id(),
-            latin: s.fonts.latin.id(),
-        };
+        let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces };
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
         let mut headings = Vec::new();
         for ((row, piece), &Placed { page: page_no, start }) in rows.iter().zip(&pieces).zip(&placed) {
@@ -329,7 +328,7 @@ impl Engine {
                     leading: geometry.leading(),
                     headings: &headings,
                 };
-                let mut canvas = Canvas::new(s, &self.faces, latin_ex, &mut decorations);
+                let mut canvas = Canvas::new(s, &faces, latin_ex, &mut decorations);
                 canvas.folio_marks(&info, pagination);
                 decorate.decorate(&info, &mut canvas);
             }
@@ -386,9 +385,7 @@ pub(crate) struct Emit<'a> {
     pub direction: Direction,
     /// 続くダッシュの間を罫で埋めるか（[`Rules::connect_dashes`]）。
     pub connect_dashes: bool,
-    pub faces: &'a HashMap<FontId, Face>,
-    pub ja: FontId,
-    pub latin: FontId,
+    pub fonts: &'a Fonts<'a>,
 }
 
 impl Emit<'_> {
@@ -433,10 +430,7 @@ impl Emit<'_> {
             for gi in glyph_range {
                 let g = &para.glyphs[gi as usize];
                 let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
-                let font = match g.face {
-                    FaceSel::Ja => self.ja,
-                    FaceSel::Latin => self.latin,
-                };
+                let font = self.fonts.id(g.face);
                 let rotation = if g.rotated { Rotation::Clockwise90 } else { Rotation::Upright };
                 let inline = origin + pos + g.inline + shift_inline;
                 let block = center + g.block + shift_block;
@@ -477,10 +471,10 @@ impl Emit<'_> {
                 let (a, b) = para.glyph_text[gi as usize];
                 if g.role == RunRole::Text && a < b {
                     let ink = (self.connect_dashes && is_dash(&para.text[a as usize..b as usize]))
-                        .then(|| self.faces[&font].ink_box(g.gid))
+                        .then(|| self.fonts.face(g.face).ink_box(g.gid))
                         .flatten()
                         .map(|(bx, by, w, h)| {
-                            let face = &self.faces[&font];
+                            let face = self.fonts.face(g.face);
                             let sp = |v| face.to_sp(v, g.size);
                             // 字面の枠（フォントの座標は上が正、h は負）。回した字（縦組の欧文の向き）は、
                             // 字の x がページの下へ、字の上がページの右へ向く。
@@ -550,6 +544,14 @@ fn context_key(s: &Settings) -> u128 {
     s.direction.hash(&mut h);
     s.fonts.ja.id().hash(&mut h);
     s.fonts.latin.id().hash(&mut h);
+    for (k, list) in [&s.fonts.overrides, &s.fonts.fallback].into_iter().enumerate() {
+        k.hash(&mut h);
+        list.len().hash(&mut h);
+        for r in list {
+            r.font.id().hash(&mut h);
+            r.chars.hash(&mut h);
+        }
+    }
     s.font_size.hash(&mut h);
     s.ja_font_scale.hash(&mut h);
     s.rules.hash(&mut h);

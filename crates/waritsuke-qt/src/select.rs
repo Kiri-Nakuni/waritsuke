@@ -98,7 +98,10 @@ mod tests {
             "---\ndirection = tate\nmode = unpaged\nchars = 12\nbaselineskip = 18pt\nindent = 0zw\n\
              jafont = {ja}\nfont = {latin}\n---\n{body}\n"
         );
-        let doc = waritsuke_texlike::parse(&src).ok()?.into_document(|p| std::fs::read(p)).ok()?;
+        let doc = waritsuke_texlike::parse(&src)
+            .ok()?
+            .into_document(|f| waritsuke_texlike::SystemFonts::new().load(f, std::path::Path::new(".")))
+            .ok()?;
         Some(Engine::new().layout(&doc, Mode::Preview { focus: None }))
     }
 
