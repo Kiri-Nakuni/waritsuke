@@ -1,6 +1,6 @@
 # waritsuke-qt
 
-Waritsuke の Qt の層（cxx-qt 0.10、Qt 6）。
+WaritsukeのQtのレイヤ（cxx-qt 0.10、Qt 6）。
 
 - `TypesetView`（QML、`import Waritsuke`）：テスト用の記法の原稿を組版スレッドで組み、`page` 番目のページを描く。
   - 原稿：`text`（空でなければ。フォントのパスは `baseDir` から）か `file`。

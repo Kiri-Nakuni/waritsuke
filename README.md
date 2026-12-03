@@ -1,24 +1,28 @@
 # Waritsuke（割付）
 
-Qt から使う、和文の縦組・横組のインクリメンタル組版ライブラリ。準拠の目標は W3C の
-「日本語組版処理の要件」（JLReq）。原稿の高品質なプレビュー（エディタとは別のウィジェット）を主な用途にする。
+Qtからの利用を主目的とした、和文の縦組・横組のインクリメンタルテキストレイアウトライブラリ。
 
-- 文字クラス・空き量・禁則・行の調整は、JLReq の附属書の表をそのままデータとして使う。
-- 行分割は、追い込み優先の貪欲法と、段落全体の費用を最小にする方法（Knuth–Plass の変形）の二つ。
-- 差分組版：段落ごとの結果をキャッシュし、編集された段落だけを組み直す。結果は全体を組み直したときと
+目標はW3Cの「日本語組版処理の要件」（JLReq）の準拠。
+
+原稿の高品質なプレビュー（エディタとは別のウィジェット）を主な用途にする。
+
+1. 文字クラス・空き量・禁則・行の調整は、JLReq の附属書の表をそのままデータとして使う。
+2. 行分割は、現状では追い込み優先の貪欲法と、段落全体の費用を最小にする方法（Knuth–Plass の変形）の二つ。
+3. 差分組版：段落ごとの結果をキャッシュし、編集された段落だけを組み直す。結果は全体を組み直したときと
   一致する（性質テストで確かめている）。
-- コアは Qt にも原稿の記法にも依存しない。原稿の記法の解析は別のクレートにする。
+4. コアは Qt にも原稿の記法にも依存しない。原稿の記法の解析は別のクレートにする。
 
-ライセンス：MIT または Apache-2.0。`waritsuke-core` に埋め込む英語のハイフネーションのパターン（Gerard D.C. Kuiken、
-hyph-utf8）の著作権の表示は [NOTICE](NOTICE) にある。
+ライセンス：MIT または Apache-2.0。`waritsuke-core` に埋め込まれている
+英語のハイフネーションのパターン（Gerard D.C. Kuiken、hyph-utf8）
+の著作権の表示は [NOTICE](NOTICE) にある。
 
 ## クレート
 
 | クレート | 内容 |
 |---|---|
-| `waritsuke-core` | 組版の本体。構造化された文書（`Document`）を受け取り、表示リスト（`Layout`）を返す |
+| `waritsuke-core` | Waritsukeの本体。構造化された文書（`Document`）を受け取り、表示リスト（`Layout`）を返す |
 | `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
-| `waritsuke-qt` | Qt の層（cxx-qt）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
+| `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
 | `waritsuke-svg` | 確認用：表示リストを SVG に描く（`waritsuke-render`） |
 
 ## 使い方（Rust）
@@ -61,8 +65,8 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtu
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
 ```
 
-試験の一部は実際のフォント（既定は TeX Live の原ノ味明朝と TeX Gyre Termes）を使う。別のフォントを使うときは
-`WARITSUKE_TEST_JA_FONT`・`WARITSUKE_TEST_LATIN_FONT` にパスを指定する。フォントがなければその試験は飛ばす。
+テストの一部は実際のフォント（既定は TeX Live の原ノ味明朝と TeX Gyre Termes）を使う。別のフォントを使うときは
+`WARITSUKE_TEST_JA_FONT`・`WARITSUKE_TEST_LATIN_FONT` にパスを指定する。フォントがなければそのテストは飛ばす。
 
 ```bash
 cargo test            # Qt の層を除く
@@ -89,7 +93,7 @@ cargo test --release  # 速い
 版ごとの中身と順の理由は [要件定義 §1.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)（Wiki） にある。
 
 今の制限（JLReq との違い、近似、解釈を決めた所、まだない機能）は [LIMITATIONS.md](LIMITATIONS.md) にまとめてある。
-JLReq との違いは v1.0.0 までに解消する。
+JLReqとの違いはv1.0.0までに解消する。
 
 ## 文書
 
