@@ -65,6 +65,40 @@ pub(crate) struct Placed {
     pub start: Sp,
 }
 
+/// 脚注の領域（横組の脚注、JLReq §4.2.5）：要素ごとの脚注と、領域の大きさを決める値。
+///
+/// 領域は段の末尾に接し、本文との間に基本版面の行間以上を空け、区切りの罫、罫と最初の行の間の空き、脚注の行を
+/// この順に置く。行送り方向の半端は本文と罫の間に取る。
+pub(crate) struct Footnotes<'a> {
+    /// 要素ごとの、合印のある脚注の番号（[`Footnotes::lines`] の添え字）。
+    pub of_piece: &'a [Vec<usize>],
+    /// 脚注ごとの行数。
+    pub lines: &'a [usize],
+    /// 脚注の一行の大きさ（注の字の大きさ）と、行の間（脚注の間も同じ）。
+    pub extent: Sp,
+    pub leading: Sp,
+    /// 罫の太さと、罫と最初の行の間の空き。
+    pub rule: Sp,
+    pub rule_gap: Sp,
+}
+
+/// 脚注の一行を置いた場所（脚注の番号と、その中の行の番号）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FootLine {
+    pub note: usize,
+    pub line: usize,
+    pub at: Placed,
+}
+
+/// ページの割り付けの結果。
+pub(crate) struct Paginated {
+    /// 要素ごとの場所。
+    pub placed: Vec<Placed>,
+    pub foot_lines: Vec<FootLine>,
+    /// 脚注の区切りの罫の場所（罫の始まり）。
+    pub foot_rules: Vec<Placed>,
+}
+
 impl<'a> Geometry<'a> {
     pub fn new(s: &'a Settings, latin_ex: Sp) -> Geometry<'a> {
         let ja_size = s.ja_font_size();
@@ -215,11 +249,14 @@ impl<'a> Geometry<'a> {
 
     /// 要素を先頭から詰めてページと段に割り付ける（[`Flow`]）。`keep_at_verso` は、偶数ページ（紙葉の裏）の
     /// 最後の段の末尾では見出しを次へ送らない（縦組の別行見出し、§4.1.7）。
-    pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool) -> Vec<Placed> {
+    pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool, foot: &Footnotes<'_>) -> Paginated {
         let mut flow = Flow {
             g: self,
             pieces,
-            placed: Vec::with_capacity(pieces.len()),
+            foot,
+            col_lines: Vec::new(),
+            carry: std::collections::VecDeque::new(),
+            out: Paginated { placed: Vec::new(), foot_lines: Vec::new(), foot_rules: Vec::new() },
             keep_at_verso,
             page: 0,
             column: 0,
@@ -233,7 +270,17 @@ impl<'a> Geometry<'a> {
         }
         // 最終ページも、改ページの直前のページと同じに扱う（§4.1.5）。
         flow.close_band_for_break(pieces.len());
-        flow.placed
+        flow.flush_foot();
+        // 回した脚注の行は、後ろの段・ページに置く。
+        while !flow.col_lines.is_empty() {
+            if flow.column + 1 < self.columns {
+                flow.column += 1;
+            } else {
+                (flow.page, flow.column) = (flow.page + 1, 0);
+            }
+            flow.flush_foot();
+        }
+        flow.out
     }
 
     /// 前の要素の終わり `end` の後ろに `piece` を置く位置：`gap` を足し、行の位置に揃える要素は次の行の位置まで
@@ -269,10 +316,17 @@ impl<'a> Geometry<'a> {
 ///   揃える（§4.1.5。半端は最後の段を空ける）。
 /// - 段抜きの要素の前では、帯の要素を各段の行数を揃えて折り返し、その後ろに置く（§4.1.11）。後ろに本文の行が
 ///   入らなければ次のページの先頭に置き、前のページは改ページの直前のページと同じに扱う。
+/// - 脚注（§4.2.5）：合印のある行を置くとき、その脚注の行を段の脚注の領域に足し、本文に使える長さを減らす。
+///   行と脚注の全部が入らなくても、行と脚注の最初の行が入るなら行を置き、入るだけの脚注の行を置いて、残りを
+///   次の段（最後の段なら次のページ）の脚注の領域の先頭に回す。脚注のある帯では、段の行数を揃えない。
 struct Flow<'g, 'p> {
     g: &'g Geometry<'g>,
     pieces: &'p [Piece],
-    placed: Vec<Placed>,
+    foot: &'p Footnotes<'p>,
+    /// 今の段の脚注の領域の行（脚注の番号、行の番号）と、次の段へ回す行。
+    col_lines: Vec<(usize, usize)>,
+    carry: std::collections::VecDeque<(usize, usize)>,
+    out: Paginated,
     keep_at_verso: bool,
     page: usize,
     column: usize,
@@ -308,14 +362,30 @@ impl Flow<'_, '_> {
         if piece.span && g.columns > 1 {
             return self.place_span(n);
         }
+        let new: Vec<(usize, usize)> = self
+            .foot
+            .of_piece
+            .get(n)
+            .into_iter()
+            .flatten()
+            .flat_map(|&note| (0..self.foot.lines[note]).map(move |line| (note, line)))
+            .collect();
         loop {
             let start = self.start_of(&piece);
+            let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
-            let overflow = !fresh && start + piece.extent > capacity;
-            let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(n, start + piece.extent);
+            // 脚注の行を `k` 行足しても行が入るか。
+            let fits = |k: usize| end <= capacity - self.reserve(self.col_lines.len() + k);
+            let full = fits(new.len());
+            let partial = !full && !new.is_empty() && fits(1);
+            let overflow = !fresh && !full && !partial;
+            let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(n, end);
             if !(overflow || pushed) {
-                self.placed.push(Placed { page: self.page, column: self.column, start });
-                self.end = Some(start + piece.extent);
+                let k = (0..=new.len()).rev().find(|&k| fits(k)).unwrap_or(0);
+                self.out.placed.push(Placed { page: self.page, column: self.column, start });
+                self.end = Some(end);
+                self.col_lines.extend_from_slice(&new[..k]);
+                self.carry.extend(&new[k..]);
                 return;
             }
             self.next_column(n, overflow && !piece.keep_with_body);
@@ -336,11 +406,41 @@ impl Flow<'_, '_> {
             self.new_page(n);
             start = Sp::ZERO;
         } else {
-            self.placed[self.band_first..n].copy_from_slice(&band);
+            self.out.placed[self.band_first..n].copy_from_slice(&band);
         }
-        self.placed.push(Placed { page: self.page, column: 0, start });
+        self.out.placed.push(Placed { page: self.page, column: 0, start });
         (self.floor, self.column, self.end) = (Some(start + piece.extent), 0, None);
         (self.band_first, self.column_first) = (n + 1, n + 1);
+    }
+
+    /// 脚注の領域に `k` 行置くときに、段の末尾から取る長さ。
+    fn reserve(&self, k: usize) -> Sp {
+        let f = self.foot;
+        if k == 0 {
+            return Sp::ZERO;
+        }
+        let k = k as i64;
+        self.g.leading() + f.rule + f.rule_gap + Sp(f.extent.0 * k + f.leading.0 * (k - 1))
+    }
+
+    /// 今の段の脚注の領域を、段の末尾に接して置き（結果に足し）、次の段のために、回す行を入るだけ取る。
+    fn flush_foot(&mut self) {
+        let f = self.foot;
+        let capacity = self.g.capacity();
+        let lines = std::mem::take(&mut self.col_lines);
+        if let Some(n) = lines.len().checked_sub(1) {
+            let pitch = f.extent + f.leading;
+            let first = capacity - f.extent - Sp(pitch.0 * n as i64);
+            let at = |start| Placed { page: self.page, column: self.column, start };
+            self.out.foot_rules.push(at(first - f.rule_gap - f.rule));
+            for (k, &(note, line)) in lines.iter().enumerate() {
+                self.out.foot_lines.push(FootLine { note, line, at: at(first + Sp(pitch.0 * k as i64)) });
+            }
+        }
+        while !self.carry.is_empty() && self.reserve(self.col_lines.len() + 1) <= capacity {
+            let l = self.carry.pop_front().expect("空でない");
+            self.col_lines.push(l);
+        }
     }
 
     /// 今の段の空き（`end`、なければ `floor`）の後ろに `piece` を置く位置。
@@ -370,6 +470,7 @@ impl Flow<'_, '_> {
             self.align_end(n);
         }
         if self.column + 1 < self.g.columns {
+            self.flush_foot();
             (self.column, self.end, self.column_first) = (self.column + 1, None, n);
         } else {
             self.new_page(n);
@@ -377,6 +478,7 @@ impl Flow<'_, '_> {
     }
 
     fn new_page(&mut self, n: usize) {
+        self.flush_foot();
         self.page += 1;
         (self.column, self.floor, self.end) = (0, None, None);
         (self.band_first, self.column_first) = (n, n);
@@ -384,9 +486,10 @@ impl Flow<'_, '_> {
 
     /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。
     fn close_band_for_break(&mut self, n: usize) {
-        if self.g.direction == Direction::Yoko && self.g.columns > 1 && self.band_first < n {
+        let notes = self.foot.of_piece.get(self.band_first..n).is_some_and(|v| v.iter().any(|f| !f.is_empty()));
+        if self.g.direction == Direction::Yoko && self.g.columns > 1 && self.band_first < n && !notes {
             let band = self.balanced(self.band_first, n);
-            self.placed[self.band_first..n].copy_from_slice(&band);
+            self.out.placed[self.band_first..n].copy_from_slice(&band);
         }
     }
 
@@ -395,7 +498,7 @@ impl Flow<'_, '_> {
     /// 今の場所。
     fn balanced(&self, a: usize, b: usize) -> Vec<Placed> {
         let g = self.g;
-        let current = self.placed[a..b].to_vec();
+        let current = self.out.placed[a..b].to_vec();
         if g.columns == 1 || a == b {
             return current;
         }
@@ -430,15 +533,15 @@ impl Flow<'_, '_> {
 
     /// 今の段の末尾にある揃えない要素の並びを、段の末尾に接するまで送る（前に揃える要素がなければ送らない）。
     fn align_end(&mut self, n: usize) {
-        let (a, capacity) = (self.column_first, self.g.capacity());
+        let (a, capacity) = (self.column_first, self.g.capacity() - self.reserve(self.col_lines.len()));
         let pieces = &self.pieces[a..n];
         let Some(last) = pieces.iter().rposition(|p| p.on_grid) else { return };
-        let (Some(tail), Some(end)) = (self.placed[a..n].last(), pieces.last()) else { return };
+        let (Some(tail), Some(end)) = (self.out.placed[a..n].last(), pieces.last()) else { return };
         let shift = capacity - (tail.start + end.extent);
         if last + 1 == pieces.len() || shift <= Sp::ZERO {
             return;
         }
-        for p in &mut self.placed[a + last + 1..n] {
+        for p in &mut self.out.placed[a + last + 1..n] {
             p.start += shift;
         }
     }

@@ -141,12 +141,22 @@ impl Engine {
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
             }
         }
-        if let Some(q) = notes.endnotes(endnotes) {
+        for q in notes.endnotes(endnotes).into_iter().chain(notes.trailing_footnotes()) {
             for p in &q.paragraphs {
                 order.push(Slot::Para(paragraphs.len()));
                 paragraphs.push((p, Kind::Quote(q), None));
             }
         }
+        // 脚注の領域に置く脚注の段落（行の並びには入れず、ページ組版が脚注の領域に置く）。脚注ごとの段落の範囲。
+        let foot_paras: Vec<std::ops::Range<usize>> = notes
+            .footnotes()
+            .iter()
+            .map(|q| {
+                let from = paragraphs.len();
+                paragraphs.extend(q.paragraphs.iter().map(|p| (p, Kind::Quote(q), None)));
+                from..paragraphs.len()
+            })
+            .collect();
         let mut keys = Vec::with_capacity(paragraphs.len());
         // 段落ごとの行長と、行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで
         // 解決する。引用の段落は引用の全体の字下げ・字上げを足す）。段抜きの見出しは、すべての段にわたる行長。
@@ -213,24 +223,11 @@ impl Engine {
             break_before: None,
             span: false,
         };
-        // 改ページ：その後ろの最初の要素の番号と始め方。
-        let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
-        for slot in &order {
-            let i = match *slot {
-                Slot::Para(i) => i,
-                Slot::Break(b) => {
-                    breaks.push((pieces.len(), b));
-                    continue;
-                }
-                Slot::Blank(n) => {
-                    rows.extend((0..n).map(|_| Row::Blank));
-                    pieces.extend((0..n).map(|_| body));
-                    continue;
-                }
-            };
+        // 段落 `i` の行を確定する（診断を足す）。
+        let set_lines_of = |i: usize, diagnostics: &mut Vec<Diagnostic>| {
             let (key, bkey) = &keys[i];
             let para = &self.paras[key].value;
-            let (p, kind, _) = paragraphs[i];
+            let p = paragraphs[i].0;
             for (inline, msg) in &para.problems {
                 let kind =
                     if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
@@ -251,8 +248,40 @@ impl Engine {
                 set_lines.push(set);
                 start = last + 1;
             }
+            set_lines
+        };
+        // 要素ごとの、合印のある脚注（脚注の領域に置くもの）。
+        let mut piece_notes: Vec<Vec<usize>> = Vec::new();
+        // 改ページ：その後ろの最初の要素の番号と始め方。
+        let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
+        for slot in &order {
+            let i = match *slot {
+                Slot::Para(i) => i,
+                Slot::Break(b) => {
+                    breaks.push((pieces.len(), b));
+                    continue;
+                }
+                Slot::Blank(n) => {
+                    rows.extend((0..n).map(|_| Row::Blank));
+                    pieces.extend((0..n).map(|_| body));
+                    continue;
+                }
+            };
+            let (_, kind, doc_para) = paragraphs[i];
+            let set_lines = set_lines_of(i, &mut diagnostics);
+            // 行ごとの、合印のある脚注。
+            let para = &self.paras[&keys[i].0].value;
+            let ids = doc_para.map_or(&[][..], |k| notes.footnote_ids(k));
+            let notes_of = |set: &SetLine| -> Vec<usize> {
+                ids.iter()
+                    .zip(&para.note_units)
+                    .filter_map(|(id, &u)| id.filter(|_| (set.start..=set.last).contains(&(u as usize))))
+                    .collect()
+            };
+            piece_notes.resize(pieces.len(), Vec::new());
             match kind {
                 Kind::Body => {
+                    piece_notes.extend(set_lines.iter().map(notes_of));
                     pieces.extend(set_lines.iter().map(|_| body));
                     rows.extend(set_lines.into_iter().map(|set| Row::Line(i, set)));
                 }
@@ -267,6 +296,7 @@ impl Engine {
                     };
                     let first = !(i > 0 && matches!(paragraphs[i - 1].1, Kind::Quote(prev) if std::ptr::eq(prev, q)));
                     for (j, set) in set_lines.into_iter().enumerate() {
+                        piece_notes.push(notes_of(&set));
                         let gap = if first && j == 0 { geometry.leading() } else { leading };
                         pieces.push(Piece { extent: size, gap, on_grid: false, ..body });
                         rows.push(Row::Line(i, set));
@@ -299,21 +329,52 @@ impl Engine {
 
         // ページ（区画）に分ける：行の並びごとに、ページと版面の中の位置を決める。
         let keep_at_verso = s.direction == Direction::Tate && s.rules.heading.keep_at_even_page_end;
-        let placed = geometry.paginate(&pieces, keep_at_verso);
-        let page_count = placed.last().map_or(0, |p| p.page + 1);
+        piece_notes.resize(pieces.len(), Vec::new());
+        // 脚注の行（脚注ごとに、段落の番号と行）と、脚注の領域の大きさ（JLReq §4.2.5）。
+        let foot_sets: Vec<Vec<(usize, SetLine)>> = foot_paras
+            .iter()
+            .map(|r| {
+                r.clone().flat_map(|i| set_lines_of(i, &mut diagnostics).into_iter().map(move |l| (i, l))).collect()
+            })
+            .collect();
+        let foot_lines: Vec<usize> = foot_sets.iter().map(Vec::len).collect();
+        let footnote = &s.notes.footnote;
+        let foot_scale = if footnote.size.0 > 0 { footnote.size } else { Scaled::ONE };
+        let foot_size = s.ja_font_size().scale(foot_scale);
+        let foot_leading = match footnote.leading {
+            Some(l) => para::resolve_length(l, foot_size, s.font_size.scale(foot_scale), latin_ex.scale(foot_scale)),
+            None => geometry.leading().scale(foot_scale),
+        };
+        let foot = crate::page::Footnotes {
+            of_piece: &piece_notes,
+            lines: &foot_lines,
+            extent: foot_size,
+            leading: foot_leading,
+            // 表罫（0.1 mm）。罫と脚注の間は、脚注の行間よりやや広く（1.5 倍）。
+            rule: Sp(18647),
+            rule_gap: foot_leading.scale(Scaled(65536 * 3 / 2)),
+        };
+        let paginated = geometry.paginate(&pieces, keep_at_verso, &foot);
+        let placed = &paginated.placed;
+        let page_count =
+            placed.iter().chain(paginated.foot_lines.iter().map(|l| &l.at)).map(|p| p.page + 1).max().unwrap_or(0);
         let mut used = vec![Sp::ZERO; page_count];
         // 要素のないページ（改丁などで入れた白ページ）。
         let mut blank = vec![true; page_count];
-        for (piece, p) in pieces.iter().zip(&placed) {
+        for (piece, p) in pieces.iter().zip(placed) {
             used[p.page] = used[p.page].max(p.start + piece.extent);
             blank[p.page] = false;
+        }
+        for l in &paginated.foot_lines {
+            used[l.at.page] = used[l.at.page].max(l.at.start + foot_size);
+            blank[l.at.page] = false;
         }
 
         // 表示リストを作る。
         let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces };
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
         let mut headings = Vec::new();
-        for ((row, piece), &Placed { page: page_no, column, start }) in rows.iter().zip(&pieces).zip(&placed) {
+        for ((row, piece), &Placed { page: page_no, column, start }) in rows.iter().zip(&pieces).zip(placed) {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
@@ -343,6 +404,29 @@ impl Engine {
                     }
                 }
             }
+        }
+        // 脚注の区切りの罫（行長の 1/3、段の行頭に揃える）と、脚注の行（本文の後ろ。文字の選択は表示リストの順）。
+        for &Placed { page, column, start } in &paginated.foot_rules {
+            let (x, y) = geometry.line_origin(page, column, start);
+            let (len, thick) = (Sp(geometry.measure().0 / 3), foot.rule);
+            let rect = match s.direction {
+                Direction::Yoko => crate::display::Rule { x, y, width: len, height: thick },
+                Direction::Tate => crate::display::Rule { x: y - thick, y: x, width: thick, height: len },
+            };
+            items_of[page].push(DisplayItem::Rule(rect));
+        }
+        for l in &paginated.foot_lines {
+            let (pi, set) = &foot_sets[l.note][l.line];
+            let (origin, center) = geometry.line_origin(l.at.page, l.at.column, l.at.start + foot_size.half());
+            let para = &self.paras[&keys[*pi].0].value;
+            emit.line(
+                para,
+                paragraphs[*pi].0,
+                set,
+                (origin + shapes[*pi].1, center),
+                foot_size,
+                &mut items_of[l.at.page],
+            );
         }
         let mut pages = Vec::with_capacity(page_count);
         for (page_no, items) in items_of.into_iter().enumerate() {

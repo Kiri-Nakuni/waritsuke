@@ -165,6 +165,8 @@ pub(crate) struct Para {
     pub splits: Vec<Split>,
     /// 割注（[`Unit::warichu`] の番号）。
     pub warichu: Vec<WarichuGroup>,
+    /// 注ごと（出てくる順）の、合印のある箱の番号（行間の合印は、付いた箱）。
+    pub note_units: Vec<u32>,
     /// そろえ（段落の整形）。
     pub align: Align,
     /// ハイフンの字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）。ハイフネーションの位置が
@@ -405,6 +407,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         sources: Vec::new(),
         separator: Some('\n'),
         notes: 0,
+        note_units: Vec::new(),
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
@@ -433,6 +436,8 @@ struct Builder<'a, 'b> {
     cx: &'a Ctx<'b>,
     /// ここまでに組んだ注の数（`Ctx::numbers` の添え字）。
     notes: usize,
+    /// 注ごとの、合印のある箱の番号（[`Para::note_units`]）。
+    note_units: Vec<u32>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -790,6 +795,7 @@ impl Builder<'_, '_> {
         self.notes += 1;
         let label = style.numbering.label(n);
         if style.mark == crate::MarkPlacement::Interlinear && self.interlinear_mark(&label) {
+            self.note_units.push(self.atoms() - 1);
             return;
         }
         // 行の中：横組は上付き文字（添え字と同じ大きさと位置）、縦組は本文の 7 割の字を行の右端に揃える。
@@ -812,6 +818,12 @@ impl Builder<'_, '_> {
             a.first = label.chars().next().unwrap_or('\0');
             a.last = label.chars().last().unwrap_or('\0');
         }
+        self.note_units.push(self.atoms() - 1);
+    }
+
+    /// ここまでの箱の数（箱は `finish` でこの順に [`Para::units`] になる）。
+    fn atoms(&self) -> u32 {
+        self.pieces.iter().filter(|p| matches!(p, Piece::Atom(_))).count() as u32
     }
 
     /// 行間の合印：直前の箱（該当項目）に、ルビの大きさで、縦組は右、横組は上に、末尾を箱の末尾に揃えて足す。
@@ -1708,6 +1720,7 @@ impl Builder<'_, '_> {
             problems,
             splits,
             warichu,
+            note_units: self.note_units,
             align,
             hyphen_glyphs,
             widow,

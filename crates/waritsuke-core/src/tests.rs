@@ -1743,3 +1743,48 @@ fn notes() {
     // 後注は小さい字で組む。
     assert!(glyph_of(&layout, "甲").3 < glyph_of(&layout, "壱").3);
 }
+
+/// 横組の脚注（JLReq §4.2.5）：合印のあるページの版面の末尾に接して置き、前に区切りの罫を引く。入りきらない
+/// 脚注の行は次のページの脚注の領域の先頭に回す。
+#[test]
+fn footnotes() {
+    use crate::display::DisplayItem;
+    use crate::{Note, NoteKind, Pagination};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    // 一行 10 字（100 pt）、6 行（版面 97.5 pt）。脚注は 8 pt、行間 4 pt。
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * pt), height: Sp(200 * pt) },
+        lines_per_page: 6,
+        head: Sp(10 * pt),
+        gutter: Sp(10 * pt),
+        pagination: Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let footnote = |t: &str| Inline {
+        kind: InlineKind::Note(Note { kind: NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+    };
+    let layout =
+        |blocks| Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
+    let rules = |l: &crate::Layout, page: usize| {
+        l.pages[page].items.iter().filter(|i| matches!(i, DisplayItem::Rule(_))).count()
+    };
+
+    // 短い脚注：同じページの末尾に、罫の後ろに置く。
+    let l = layout(vec![Block::Paragraph(para_of(vec![text("壱"), footnote("甲")]))]);
+    assert_eq!(l.pages.len(), 1);
+    let (_, _, y_body, size_body, _) = glyph_of(&l, "壱");
+    let (page, _, y_note, size_note, _) = glyph_of(&l, "甲");
+    assert_eq!(page, 0);
+    assert!(size_note < size_body && y_note > y_body + Sp(60 * pt), "版面の末尾に置く：{y_note:?}");
+    assert_eq!(rules(&l, 0), 1);
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+
+    // 長い脚注（7 行）：入るだけ（6 行）を置き、残りを次のページに回す。
+    let long = format!("乙{}終", "あ".repeat(76));
+    let l = layout(vec![Block::Paragraph(para_of(vec![text("弐"), footnote(&long)]))]);
+    assert_eq!((glyph_of(&l, "乙").0, glyph_of(&l, "終").0), (0, 1));
+    assert_eq!((rules(&l, 0), rules(&l, 1)), (1, 1));
+}

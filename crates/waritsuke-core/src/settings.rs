@@ -39,7 +39,8 @@ pub struct Notes {
 
 impl Notes {
     /// 組方向の既定（JLReq §4.2.2）：番号はアラビア数字で、縦組は（1）、横組は 1)。文書の全体で通して数え、
-    /// 合印は行の中に置く。
+    /// 合印は行の中に置く。注の字は本文の 0.8 倍。後注は 2 字下げ、行間は基本版面の行間を縮めたもの。脚注は字下げ
+    /// なし、行間は注の字の二分。
     pub fn for_direction(direction: Direction) -> Notes {
         let (prefix, suffix) = match direction {
             Direction::Tate => ("（", "）"),
@@ -57,7 +58,10 @@ impl Notes {
             leading: None,
             indent: Length::Zw(Scaled(2 * 65536)),
         };
-        Notes { footnote: style.clone(), endnote: style.clone(), sidenote: style }
+        // 脚注は字下げせず（区切りの罫で分ける）、行間は注の字の二分（JLReq §4.2.5）。
+        let footnote =
+            NoteStyle { leading: Some(Length::Zw(Scaled(65536 / 2))), indent: Length::Zw(Scaled(0)), ..style.clone() };
+        Notes { footnote, endnote: style.clone(), sidenote: style }
     }
 
     pub fn style(&self, kind: crate::NoteKind) -> &NoteStyle {
