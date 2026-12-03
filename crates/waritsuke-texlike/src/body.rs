@@ -7,23 +7,25 @@
 //!   ルビの区切りは `|`（モノルビ）と `/`（熟語ルビ）。区切りがなければグループルビ。
 //! - 命令：`\kenten{文字}`（記号の指定は `\kenten[•]{文字}`）、`\jidori{長さ}{文字}`、`\para{align=center, …}`
 //!   （その段落の整形。段落の中のどこに書いてもよいが、一つの段落に一度だけ）。
+//! - 命令：`\heading{level=1, lines=5, size=1.5}`（その段落を別行見出しにする。キーはどれも省ける）、
+//!   `\sup{親}{上付き}`・`\sub{親}{下付き}`・`\subsup{親}{下付き}{上付き}`（添え字）。
 //! - 命令：`\par`（段落を終える。空行と同じ。段落のないところでは空き行一行）、`\blankline`・`\blankline[n]`（空き行）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan,
-    TcyPart,
+    Align, Block, Direction, Heading, Inline, InlineKind, Length, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair,
+    RubyPosition, Scaled, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
-use crate::dimen::parse_length;
+use crate::dimen::{parse_length, parse_scaled};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(src: &str, start: usize, errors: &mut Vec<ParseError>) -> Vec<Block> {
+pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut Vec<ParseError>) -> Vec<Block> {
     let mut sc = Scanner { src, pos: start };
-    let mut b = Builder::default();
+    let mut b = Builder { direction: Some(direction), ..Builder::default() };
     while let Some(c) = sc.peek() {
         let at = sc.pos;
         match c {
@@ -158,14 +160,43 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             Ok(())
         }
         "para" => {
-            let arg = read_arg(sc, false)?;
-            let style = paragraph_style(&arg.pieces.concat()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let arg = read_arg(sc, false)?.pieces.concat();
+            let style = paragraph_style(&arg, ParagraphStyle::default()).map_err(|m| ParseError::new(at, sc.pos, m))?;
             if b.noindent && style.first_indent.is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\noindent` のある段落に `\\para{first=…}` は書けない"));
             }
-            if b.style.replace(style).is_some() {
+            if b.style.replace((style, arg)).is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\para` が一つの段落に二度ある"));
             }
+            Ok(())
+        }
+        "heading" => {
+            let arg = read_arg(sc, false)?.pieces.concat();
+            let h = heading_options(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.heading.replace(h).is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\heading` が一つの段落に二度ある"));
+            }
+            Ok(())
+        }
+        "sup" | "sub" | "subsup" => {
+            let base = read_arg(sc, false);
+            let first = read_arg(sc, false);
+            let second = (name == "subsup").then(|| read_arg(sc, false));
+            let base = base?.pieces.concat();
+            let first = first?.pieces.concat();
+            let second = second.transpose()?.map(|a| a.pieces.concat());
+            let (sub, sup) = match name {
+                "sup" => (None, Some(first)),
+                "sub" => (Some(first), None),
+                _ => (Some(first), second),
+            };
+            if sub.iter().chain(&sup).any(String::is_empty) {
+                return Err(ParseError::new(at, sc.pos, "添え字が空"));
+            }
+            let chars: Vec<char> =
+                [Some(&base), sub.as_ref(), sup.as_ref()].into_iter().flatten().flat_map(|s| s.chars()).collect();
+            let (first, last) = (chars.first().copied(), chars.last().copied());
+            b.push_inline(InlineKind::Scripted { base, sub, sup }, span(at, sc.pos), first, last);
             Ok(())
         }
         "par" => {
@@ -196,7 +227,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
             Ok(())
         }
         "noindent" => {
-            if b.style.is_some_and(|s| s.first_indent.is_some()) {
+            if b.style.as_ref().is_some_and(|s| s.0.first_indent.is_some()) {
                 return Err(ParseError::new(at, sc.pos, "`\\para{first=…}` のある段落に `\\noindent` は書けない"));
             }
             b.noindent = true;
@@ -271,8 +302,9 @@ fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError>
 
 /// `\para` の引数：`キー=値` をコンマで区切った列。キーは `align`（`justify`・`start`・`center`・`end`・
 /// `distribute`）、`start`（字下げ）、`end`（字上げ）、`first`（先頭行の字下げ。字下げからの量）。
-fn paragraph_style(arg: &str) -> Result<ParagraphStyle, String> {
-    let mut style = ParagraphStyle::default();
+/// `\para` の引数を読み、`base` に重ねる。
+fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<ParagraphStyle, String> {
+    let mut style = base;
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some((key, value)) = item.split_once('=') else {
@@ -498,8 +530,12 @@ struct Builder {
     last_char: Option<char>,
     /// まだ扱いの決まっていない空白の範囲。
     pending_ws: Option<SourceSpan>,
-    /// 段落の整形（`\para`）。
-    style: Option<ParagraphStyle>,
+    /// 段落の整形（`\para`）と、その引数（見出しの既定に重ね直すため）。
+    style: Option<(ParagraphStyle, String)>,
+    /// 見出しの指定（`\heading`）。
+    heading: Option<HeadingOptions>,
+    /// 書字方向（見出しの既定のため。`None` は縦組）。
+    direction: Option<Direction>,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
 }
@@ -573,15 +609,90 @@ impl Builder {
         self.flush_text();
         self.pending_ws = None;
         self.last_char = None;
-        let mut style = self.style.take().unwrap_or_default();
+        let heading =
+            self.heading.take().map(|h| (h, heading_defaults(h.level, self.direction.unwrap_or(Direction::Tate))));
+        let base = heading.map_or_else(ParagraphStyle::default, |(_, (style, ..))| style);
+        // `\para` の引数は読んだときに確かめてある。
+        let mut style = match self.style.take() {
+            Some((_, arg)) => paragraph_style(&arg, base).unwrap_or(base),
+            None => base,
+        };
         if std::mem::take(&mut self.noindent) {
-            style.first_indent = Some(waritsuke_core::Length::default());
+            style.first_indent = Some(Length::default());
         }
         if !self.inlines.is_empty() {
             let inlines = std::mem::take(&mut self.inlines);
-            self.blocks.push(Block::Paragraph(Paragraph { inlines, style }));
+            let paragraph = Paragraph { inlines, style };
+            self.blocks.push(match heading {
+                None => Block::Paragraph(paragraph),
+                Some((h, (_, size, lines))) => Block::Heading(Heading {
+                    paragraph,
+                    level: h.level,
+                    size: h.size.unwrap_or(size),
+                    lines: h.lines.unwrap_or(lines),
+                }),
+            });
         }
     }
+}
+
+/// `\heading` の指定。
+#[derive(Clone, Copy, Debug)]
+struct HeadingOptions {
+    level: u8,
+    size: Option<Scaled>,
+    lines: Option<u32>,
+}
+
+/// `\heading` の引数（`level`・`lines`・`size`）を読む。
+fn heading_options(arg: &str) -> Result<HeadingOptions, String> {
+    let mut h = HeadingOptions { level: 1, size: None, lines: None };
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        let count = |what: &str| match value.parse::<u32>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(format!("{what}は 1 以上の整数：`{value}`")),
+        };
+        match key {
+            "level" => h.level = count("見出しの階層")?.min(u32::from(u8::MAX)) as u8,
+            "lines" => h.lines = Some(count("行取りの行数")?),
+            "size" => {
+                let s = parse_scaled(value)?;
+                if s.0 <= 0 {
+                    return Err(format!("見出しの字の大きさは正の数：`{value}`"));
+                }
+                h.size = Some(s);
+            }
+            _ => return Err(format!("`\\heading` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(h)
+}
+
+/// 見出しの階層ごとの既定（整形、字の大きさ、行取り）。JLReq §4.1.5 の例（本文 9 ポイントに対して大見出し 14、
+/// 中見出し 12、小見出し 10 ポイント。縦組は行頭そろえで、本文の字の大きさの 4・6・8 字下げ。横組の大・中見出しは
+/// 中央そろえ）による。行取りは 5・3・2 行。4 以下の階層は小見出しと同じ。
+fn heading_defaults(level: u8, direction: Direction) -> (ParagraphStyle, Scaled, u32) {
+    let k = usize::from(level.clamp(1, 3) - 1);
+    let size = Scaled(65536 * [14, 12, 10][k] / 9);
+    let lines = [5, 3, 2][k];
+    let align = match direction {
+        Direction::Yoko if k < 2 => Align::Center,
+        _ => Align::Start,
+    };
+    let start_indent = match direction {
+        Direction::Tate => Length::Zw(Scaled(65536 * [4, 6, 8][k])),
+        _ => Length::default(),
+    };
+    (ParagraphStyle { align, start_indent, ..ParagraphStyle::default() }, size, lines)
 }
 
 /// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。

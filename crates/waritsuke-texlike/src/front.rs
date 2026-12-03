@@ -4,9 +4,9 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    BracketOverhang, Direction, GroupRubySpacing, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, PageMode,
-    PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan,
-    Sp, TcyFit,
+    BracketOverhang, Direction, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang,
+    Length, LineSpacing, PageMode, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach,
+    RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -96,6 +96,8 @@ struct Raw {
     widow: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
+    heading_gap: Option<HeadingLineGap>,
+    heading_even_end: Option<bool>,
     ruby_overhang: Option<RubyOverhang>,
     ruby_bracket: Option<BracketOverhang>,
     jukugo_reach: Option<RubyReach>,
@@ -184,6 +186,17 @@ impl Raw {
             "widow" => put(
                 &mut self.widow,
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
+            "headinggap" => put(
+                &mut self.heading_gap,
+                choose(key, value, &[("half", HeadingLineGap::Half), ("third", HeadingLineGap::Third)])
+                    .map_err(&err)?,
+                dup,
+            ),
+            "headingevenpageend" => put(
+                &mut self.heading_even_end,
+                choose(key, value, &[("keep", true), ("next", false)]).map_err(&err)?,
                 dup,
             ),
             "dashjoin" => put(
@@ -324,7 +337,13 @@ impl Raw {
                 widow: self.widow.unwrap_or(0),
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
-                connect_dashes: self.connect_dashes.unwrap_or(true),
+                connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),
+                heading: HeadingRules {
+                    line_gap: self.heading_gap.unwrap_or_default(),
+                    keep_at_even_page_end: self
+                        .heading_even_end
+                        .unwrap_or(HeadingRules::default().keep_at_even_page_end),
+                },
             },
             ja_font,
             latin_font,

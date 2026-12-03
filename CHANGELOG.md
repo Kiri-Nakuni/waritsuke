@@ -24,17 +24,27 @@
 - 続けたダッシュ（——・――）をつなぐ（JLReq §3.1.10）：字面の間を罫で埋める。表示リストに `DisplayItem::Rule`
   （塗りつぶした矩形）を足した。`Rules::connect_dashes = true`（フロントマターの `dashjoin = true`）のときだけ。
   SVG・Qt の描画は罫を描く。
+- 別行見出し（JLReq §4.1）：`Block::Heading`（`Heading`：段落、階層、字の大きさの比、行取りの行数）。行取りの
+  領域の中央に置き、収まらなければ行取りを増やす。ページの末尾に行取りが残らない・後ろに本文が入らない見出しは
+  次のページへ送る（§4.1.7。縦組の偶数ページは置いておく）。選択は `Rules::heading`（`HeadingRules`：折り返した
+  ときの行間 `line_gap`、`keep_at_even_page_end`）。`waritsuke-texlike` は `\heading{level=…, lines=…, size=…}`
+  （階層ごとの既定は texlike.md）と、フロントマターの `headinggap`・`headingevenpageend`。
+- 添え字（JLReq §3.7.1）：`InlineKind::Scripted { base, sub, sup }`。親文字群中の文字（添え字付き、cl-21）の
+  一つの箱で、大きさと位置はフォントの OS/2。`waritsuke-texlike` は `\sup`・`\sub`・`\subsup`。
 
 ### 変更（互換を壊す）
 
 - `GlyphRun` に `text`・`role` を、`PositionedGlyph` に `cluster` を足した（構造体の式で作っていれば直す）。
-- `Block` を `#[non_exhaustive]` にし、`BlankLines` を足した。`DisplayItem` に `Rule` を足した（`match` に既定の腕が
+- `Block` を `#[non_exhaustive]` にし、`BlankLines`・`Heading` を足した。`InlineKind` に `Scripted` を、`Rules` に
+  `heading` を足した。`DisplayItem` に `Rule` を足した（`match` に既定の腕が
   要る）。`Rules` に `connect_dashes` を足した。`paint::ffi::save_png` に罫の引数を足した。
 
 ### 変更（表示リストが変わる）
 
 - 字形の並びを、箱ごとではなく、行の中で同じインライン要素・フォント・大きさ・向き・役割ごとにまとめる（並びの
   数が減る。描いた結果は変わらない）。
+- 行頭・中央・行末そろえの段落の段落最適化は、費用が同じなら前の行を長くする（今までは前の行を短くする方を
+  選ぶことがあった）。
 - U+2014（EM DASH）を全角の字形（OpenType の `fwid`）で組む。原ノ味などでは既定の字形がプロポーショナル（送り幅
   0.89 字）だった。
 

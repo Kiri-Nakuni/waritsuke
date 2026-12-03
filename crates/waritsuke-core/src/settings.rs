@@ -49,6 +49,34 @@ pub struct Rules {
     /// の一つの字だった）。フォントのダッシュの字形は両端に隙間を持つことが多いので、字形の墨の間を罫で埋める。
     /// 既定はつなげない（フォントの字形のまま。隙間はフォントの設計）。
     pub connect_dashes: bool,
+    pub heading: HeadingRules,
+}
+
+/// 見出しの組み方の選択（docs/jlreq-rules.md §6 の O-14・O-15）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HeadingRules {
+    /// 見出しを折り返したときの行間（JLReq §4.1.6：見出しの字の大きさの三分アキ又は二分アキ）。
+    pub line_gap: HeadingLineGap,
+    /// 縦組の偶数ページの末尾で、行取りの行数は残っているが見出しの後ろに本文が入らないとき、見出しをその
+    /// ページの末尾に置く（JLReq §4.1.7：見開きで次の奇数ページが続くため。`false` なら奇数ページと同じに次の
+    /// ページへ送る）。
+    pub keep_at_even_page_end: bool,
+}
+
+impl Default for HeadingRules {
+    fn default() -> HeadingRules {
+        HeadingRules { line_gap: HeadingLineGap::Half, keep_at_even_page_end: true }
+    }
+}
+
+/// 見出しを折り返したときの行間（見出しの字の大きさに対して）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum HeadingLineGap {
+    /// 二分アキ。
+    #[default]
+    Half,
+    /// 三分アキ。
+    Third,
 }
 
 /// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
@@ -196,6 +224,7 @@ impl Default for Rules {
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
+            heading: HeadingRules::default(),
         }
     }
 }

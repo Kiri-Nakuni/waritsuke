@@ -30,6 +30,8 @@ impl Class {
     pub const MATH_SYMBOL: Class = Class(17);
     pub const MATH_OPERATOR: Class = Class(18);
     pub const IDEOGRAPHIC: Class = Class(19);
+    /// 親文字群中の文字（添え字付き）。
+    pub const SCRIPTED: Class = Class(21);
     pub const RUBY_BASE: Class = Class(22);
     pub const JUKUGO_RUBY_BASE: Class = Class(23);
     pub const GROUPED_NUMERAL: Class = Class(24);

@@ -427,6 +427,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
+            InlineKind::Scripted { base, sub, sup } => b.scripted(base, sub.as_deref(), sup.as_deref(), idx),
         }
     }
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
@@ -719,6 +720,73 @@ impl Builder<'_, '_> {
             if let Piece::Atom(a) = p {
                 a.jidori = Some(id);
             }
+        }
+    }
+
+    /// 添え字（JLReq §3.7.1）。親文字・下付き・上付きを、この順にベタで一つの箱に並べる（cl-21）。横書きで整形し、
+    /// 縦組では全体を 90° 回して置く。欧文の字は欧文のフォント、それ以外は和文のフォント。添え字の大きさと位置は、
+    /// 親文字の最初の字のフォントの OS/2 の値を、親文字の字の大きさに掛けたもの。
+    fn scripted(&mut self, base: &str, sub: Option<&str>, sup: Option<&str>, idx: u32) {
+        let cx = self.cx;
+        let latin_of = |c: char| jlreq::classify(c).is_western();
+        let base_latin = base.chars().next().is_some_and(latin_of);
+        let (metrics, base_size) = if base_latin { (cx.latin, cx.latin_size) } else { (cx.ja, cx.ja_size) };
+        let how = match cx.direction {
+            Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
+            Direction::Tate => Placement::Rotated,
+        };
+        let first = self.glyphs.len() as u32;
+        let mut pen = Sp::ZERO;
+        let parts = [(Some(base), None), (sub, Some(false)), (sup, Some(true))];
+        for (text, script) in parts {
+            let Some(text) = text.filter(|t| !t.is_empty()) else { continue };
+            // 添え字の字の大きさの比と、基準線から上げる量（下付きは負）。
+            let (scale, raise) = match script {
+                None => (Scaled::ONE, Sp::ZERO),
+                Some(sup) => {
+                    let (size, offset) = metrics.script(sup);
+                    let raise = metrics.to_sp(offset, base_size);
+                    (metrics.ratio(size), if sup { raise } else { -raise })
+                }
+            };
+            // 欧文と和文の部分に分ける。
+            let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+            for (i, c) in text.char_indices() {
+                let l = latin_of(c);
+                match runs.last_mut() {
+                    Some(r) if r.2 == l => r.1 = i + c.len_utf8(),
+                    _ => runs.push((i, i + c.len_utf8(), l)),
+                }
+            }
+            for (a, b, latin) in runs {
+                let s = &text[a..b];
+                let (sel, size0) = if latin { (FaceSel::Latin, cx.latin_size) } else { (FaceSel::Ja, cx.ja_size) };
+                let size = size0.scale(scale);
+                let shaped = self.face(sel).shape(s, Flow::Horizontal, !latin);
+                self.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
+                let src = self.source(s, RunRole::Text);
+                let (glyphs, advance) = self.place(sel, &shaped, size, (Sp::ZERO, pen), how, src);
+                pen += advance;
+                // 上げ下げ。回した字は、字の大きさごとに字の高さの中央を行の中心に置くので、親文字の大きさの
+                // 基準線に戻してから動かす。
+                let face = self.face(sel);
+                let half = |z: Sp| face.to_sp(face.ascender() + face.descender(), z).half();
+                let shift = match cx.direction {
+                    Direction::Yoko => -raise,
+                    Direction::Tate => raise + half(size) - half(size0),
+                };
+                for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+                    g.block += shift;
+                }
+            }
+        }
+        let glyphs = first..self.glyphs.len() as u32;
+        let unit = Unit { width: pen, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+        self.push_atom(unit, Class::SCRIPTED, Class::SCRIPTED, base_size, None, false, (Sp::ZERO, Sp::ZERO));
+        let last = [sup, sub, Some(base)].into_iter().flatten().find_map(|t| t.chars().last()).unwrap_or('\0');
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+            a.first = base.chars().next().unwrap_or('\0');
+            a.last = last;
         }
     }
 

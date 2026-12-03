@@ -370,3 +370,81 @@ fn blank_lines() {
         assert_eq!(body_err(src).len(), 1, "{src}");
     }
 }
+
+/// 見出し：`\heading{…}` のある段落は別行見出し。階層ごとの既定（字の大きさ、行取り、縦組の字下げ・横組の
+/// 中央そろえ）と、`\para` での上書き。
+#[test]
+fn headings() {
+    use waritsuke_core::{Align, Heading};
+    let heading = |front: &str, text: &str| -> Heading {
+        let d = doc(&format!("{front}{text}"));
+        match d.blocks.into_iter().next() {
+            Some(Block::Heading(h)) => h,
+            other => panic!("見出しでない：{other:?}"),
+        }
+    };
+    let h = heading(FRONT, "\\heading{}第一章");
+    assert_eq!((h.level, h.size, h.lines), (1, Scaled(65536 * 14 / 9), 5));
+    assert_eq!(h.paragraph.style.start_indent, Length::Zw(Scaled(4 * 65536)));
+    assert_eq!(h.paragraph.style.align, Align::Start);
+    let h = heading(FRONT, "\\heading{level=3, lines=1, size=1.2}小見出し");
+    assert_eq!((h.level, h.size.0, h.lines), (3, (1.2f64 * 65536.0).round() as i32, 1));
+    assert_eq!(h.paragraph.style.start_indent, Length::Zw(Scaled(8 * 65536)));
+    // 横組の大・中見出しは中央そろえ、字下げなし。`\para` は既定に重ねる（前に書いても後ろに書いても）。
+    let yoko = FRONT.replace("---\nchars", "---\ndirection = yoko\nchars");
+    let h = heading(&yoko, "\\heading{level=2}節");
+    assert_eq!((h.paragraph.style.align, h.paragraph.style.start_indent), (Align::Center, Length::default()));
+    let h = heading(&yoko, "\\para{start=2zw}\\heading{level=2}節");
+    assert_eq!(
+        (h.paragraph.style.align, h.paragraph.style.start_indent),
+        (Align::Center, Length::Zw(Scaled(2 * 65536)))
+    );
+    // 本文の段落は見出しにならない。
+    assert_eq!(body("\\heading{}見出し\n\n本文").len(), 1);
+    for src in [
+        r"\heading{level=0}a",
+        r"\heading{lines=x}a",
+        r"\heading{size=0}a",
+        r"\heading{color=red}a",
+        r"\heading{}\heading{}a",
+    ] {
+        assert_eq!(body_err(src).len(), 1, "{src}");
+    }
+}
+
+/// 添え字：`\sup`・`\sub`・`\subsup`。
+#[test]
+fn scripts() {
+    let s = |b: &str, sub: Option<&str>, sup: Option<&str>| InlineKind::Scripted {
+        base: b.into(),
+        sub: sub.map(Into::into),
+        sup: sup.map(Into::into),
+    };
+    assert_eq!(
+        body("25 \\sup{m}{2}、\\sub{H}{2}O、\\subsup{x}{i}{2}"),
+        vec![vec![
+            t("25 "),
+            s("m", None, Some("2")),
+            t("、"),
+            s("H", Some("2"), None),
+            t("O、"),
+            s("x", Some("i"), Some("2")),
+        ]]
+    );
+    for src in [r"\sup{m}{}", r"\subsup{x}{i}"] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn heading_front_matter() {
+    use waritsuke_core::HeadingLineGap;
+    let src = FRONT.replace("---\nchars", "---\nheadinggap = third\nheadingevenpageend = next\nchars");
+    let r = doc(&format!("{src}本文")).settings.rules;
+    assert_eq!((r.heading.line_gap, r.heading.keep_at_even_page_end), (HeadingLineGap::Third, false));
+    let r = doc(&format!("{FRONT}本文")).settings.rules;
+    assert_eq!(
+        (r.heading.line_gap, r.heading.keep_at_even_page_end, r.connect_dashes),
+        (HeadingLineGap::Half, true, false)
+    );
+}

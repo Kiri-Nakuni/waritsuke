@@ -15,6 +15,9 @@ pub(crate) struct Face {
     descender: i64,
     /// x の高さ（フォントの単位）。OS/2 になければ em の半分。
     x_height: i64,
+    /// 下付き・上付きの（字の大きさ、基準線からの距離）（フォントの単位。下付きは下へ、上付きは上へ正）。
+    /// OS/2 の値、なければ（0.6 em、0.075 em）・（0.6 em、0.35 em）。
+    scripts: [(i64, i64); 2],
 }
 
 /// 整形の方向。
@@ -48,7 +51,14 @@ impl Face {
         // 48.16 の固定小数点を、フォントの単位の整数に丸める。
         let (ascender, descender) = (line.ascender.round().to_bits() >> 16, line.descender.round().to_bits() >> 16);
         let x_height = m.x_height.map_or(upem / 2, |x| x.round().to_bits() >> 16);
-        Some(Face { font, upem, ascender, descender, x_height })
+        let style = font.style_metrics();
+        let script = |m: Option<&harfrust::font::metrics::ScriptMetrics>, offset: i64| {
+            m.map(|m| (m.y_size.round().to_bits() >> 16, m.y_offset.round().to_bits() >> 16))
+                .filter(|&(size, _)| size > 0)
+                .unwrap_or((upem * 3 / 5, upem * offset / 1000))
+        };
+        let scripts = [script(style.subscript.as_ref(), 75), script(style.superscript.as_ref(), 350)];
+        Some(Face { font, upem, ascender, descender, x_height, scripts })
     }
 
     /// フォントの単位の値を、字の大きさ `size` のときの sp にする。0 の方向へ切り捨てる。
@@ -66,6 +76,16 @@ impl Face {
 
     pub fn x_height(&self) -> i64 {
         self.x_height
+    }
+
+    /// 下付き（`sup = false`）・上付きの（字の大きさ、基準線からの距離）（フォントの単位）。
+    pub fn script(&self, sup: bool) -> (i64, i64) {
+        self.scripts[usize::from(sup)]
+    }
+
+    /// フォントの単位の値の、em に対する比。
+    pub fn ratio(&self, units: i64) -> crate::length::Scaled {
+        crate::length::Scaled((units * 65536 / self.upem) as i32)
     }
 
     /// 字形の墨の枠の中心（フォントの単位、y は上向き）。字形に墨がなければ `None`。

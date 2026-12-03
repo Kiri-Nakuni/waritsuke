@@ -23,14 +23,15 @@ pub use display::{
     Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair, RubyPosition,
-    SourceSpan, TcyPart,
+    Align, Block, Document, Heading, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair,
+    RubyPosition, SourceSpan, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    BracketOverhang, Direction, FontSet, GroupRubySpacing, JukugoMethod, Lang, LineSpacing, PageMode, PageSpec,
-    PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
+    BracketOverhang, Direction, FontSet, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang,
+    LineSpacing, PageMode, PageSpec, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings,
+    TcyFit,
 };

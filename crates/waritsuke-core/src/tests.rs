@@ -1061,3 +1061,137 @@ fn dashes() {
         }
     }
 }
+
+/// 字の位置（本文の字形の中で、文字列が `t` で始まる最初の字形の（ページ、x、y、大きさ、回転））。
+fn glyph_of(layout: &crate::Layout, t: &str) -> (usize, Sp, Sp, Sp, crate::Rotation) {
+    use crate::display::DisplayItem;
+    for (n, page) in layout.pages.iter().enumerate() {
+        for item in &page.items {
+            let DisplayItem::Glyphs(r) = item else { continue };
+            for (k, g) in r.glyphs.iter().enumerate() {
+                if r.glyph_text(k).trim_start_matches(['\n', ' ']).starts_with(t) {
+                    return (n, g.x, g.y, r.size, r.rotation);
+                }
+            }
+        }
+    }
+    panic!("`{t}` がない");
+}
+
+fn heading_of(text_: &str, lines: u32, size: Scaled) -> Block {
+    Block::Heading(crate::Heading { paragraph: para_of(vec![text(text_)]), level: 1, size, lines })
+}
+
+/// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
+#[test]
+fn heading_lines() {
+    let Some(f) = fonts() else { return };
+    let pitch = 10 * 65536 * 7 / 4;
+    let layout = |blocks| {
+        let doc = Document { settings: settings(f.clone(), Direction::Yoko, 9), blocks };
+        Engine::new().layout(&doc, Mode::Preview { focus: None })
+    };
+    // 三行取り：見出しは 2 行目（0 始まりで 1）の位置、続く本文は 4 行目。
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        heading_of("見", 3, Scaled::ONE),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    let (y0, yh, y1) = (glyph_of(&l, "前").2, glyph_of(&l, "見").2, glyph_of(&l, "後").2);
+    assert_eq!((yh.0 - y0.0, y1.0 - y0.0), (2 * pitch, 4 * pitch));
+    // 本文の二倍の字の二行（間は二分）：20 + 10 + 20 = 50 pt に要る四行取りに増やす。
+    let mut h = para_of(vec![text("見"), inline(InlineKind::LineBreak), text("出")]);
+    h.style.align = crate::Align::Start;
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Heading(crate::Heading { paragraph: h, level: 1, size: Scaled(2 * 65536), lines: 1 }),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    let (a, b) = (glyph_of(&l, "見"), glyph_of(&l, "出"));
+    assert_eq!((a.3, b.2.0 - a.2.0), (Sp(20 * 65536), 30 * 65536));
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 5 * pitch);
+}
+
+/// ページの末尾の見出し（JLReq §4.1.7）：行取りが残っていなければ、また後ろに本文が入らなければ次のページへ
+/// 送る。縦組の偶数ページは末尾に置いておく（設定で送れる）。
+#[test]
+fn heading_at_page_end() {
+    let Some(f) = fonts() else { return };
+    let page = |direction, blank: u32, lines: u32, keep: bool| {
+        let mut s = settings(f.clone(), direction, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: 4,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+        };
+        s.rules.heading.keep_at_even_page_end = keep;
+        let blocks = vec![
+            Block::BlankLines(blank),
+            heading_of("見", lines, Scaled::ONE),
+            Block::Paragraph(para_of(vec![text("後")])),
+        ];
+        let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+        glyph_of(&l, "見").0
+    };
+    for d in [Direction::Yoko, Direction::Tate] {
+        // 三行取りに二行しか残らない。
+        assert_eq!(page(d, 2, 3, true), 1, "{d:?}");
+        // 二行取りは収まるが、後ろに本文が入らない（一ページ目は奇数ページ）。
+        assert_eq!(page(d, 2, 2, true), 1, "{d:?}");
+        // 余裕があれば置く。
+        assert_eq!(page(d, 1, 2, true), 0, "{d:?}");
+    }
+    // 二ページ目（偶数ページ）の末尾：縦組は置いておく。
+    assert_eq!(page(Direction::Tate, 6, 2, true), 1);
+    assert_eq!(page(Direction::Tate, 6, 2, false), 2);
+    assert_eq!(page(Direction::Yoko, 6, 2, true), 2);
+}
+
+/// 添え字（JLReq §3.7.1）：親文字の後ろにベタで続け、字の大きさと位置はフォントの OS/2（原ノ味・TeX Gyre
+/// Termes は大きさ 0.6、上付き 0.35 字上げ、下付き 0.075 字下げ）。縦組では回して、上付きは右へ。
+#[test]
+fn scripts() {
+    let Some(f) = fonts() else { return };
+    let size = Sp(10 * 65536);
+    let small = Sp(10 * 39321); // 10 pt × 0.6（39321/65536）
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![
+                text("面積"),
+                inline(InlineKind::Scripted { base: "m".into(), sub: None, sup: Some("2".into()) }),
+                text("と"),
+                inline(InlineKind::Scripted { base: "H".into(), sub: Some("2".into()), sup: None }),
+            ]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let (m, two) = (glyph_of(&l, "m"), glyph_of(&l, "2"));
+        let h = glyph_of(&l, "H");
+        assert_eq!((m.3, two.3), (size, small), "{direction:?}");
+        match direction {
+            Direction::Yoko => {
+                assert_eq!(m.2.0 - two.2.0, 35 * 65536 / 10, "上付きは 3.5 pt 上");
+                assert!(two.1 > m.1);
+            }
+            Direction::Tate => {
+                assert_eq!(
+                    (m.4, two.4, h.4),
+                    (crate::Rotation::Clockwise90, crate::Rotation::Clockwise90, crate::Rotation::Clockwise90)
+                );
+                assert!(two.1 > m.1, "上付きは右");
+                assert!(two.2 > m.2);
+            }
+        }
+        // 文字列は親文字・添え字の順。
+        let all: String = l.pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                crate::display::DisplayItem::Glyphs(r) => Some(r.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(all.trim_start(), "面積m2とH2");
+    }
+}

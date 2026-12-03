@@ -324,6 +324,9 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
     const STATES: usize = 8; // 適合の組 4 × ハイフン 2
     let state = |fitness: u8, hyphen: bool| usize::from(fitness) * 2 + usize::from(hyphen);
     let n = p.units.len();
+    // 揃えない段落（行頭・中央・行末そろえ）は、行の悪さが詰めたときにしかないので、同じ費用の改行が多い。
+    // そのときは後ろの改行（前の行を長くする。行頭から詰める）を選ぶ。
+    let fill = !matches!(p.align, Align::Justify | Align::Distribute);
     // best[i][s]：前の行の状態が s のとき、箱 i から始まる残りの（費用、次の行の最後の箱、その行の状態）。
     let mut best: Vec<[(u64, usize, usize); STATES]> = vec![[(0, n, 0); STATES]; n + 1];
     for start in (0..n).rev() {
@@ -355,7 +358,7 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
                     total += FINAL_HYPHEN_DEMERITS;
                 }
                 let total = total.saturating_add(rest);
-                if slot.is_none_or(|(b, _, _)| total < b) {
+                if slot.is_none_or(|(b, _, _)| total < b || (fill && total == b)) {
                     *slot = Some((total, last, me));
                 }
             }
