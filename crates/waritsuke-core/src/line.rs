@@ -412,6 +412,21 @@ pub(crate) fn transition_demerits(prev: (u8, bool), next: (u8, bool), final_line
     t
 }
 
+/// 段落の全体を一行に組んだときの、調整しない長さ（割注・ぶら下げは考えない。ページの飾りの短い文字列用）。
+pub(crate) fn natural_width(p: &Para) -> Sp {
+    let n = p.units.len();
+    if n == 0 {
+        return Sp::ZERO;
+    }
+    let inner = p.seams[..n - 1].iter().enumerate().map(|(k, s)| if k + 2 == n { s.before_end } else { s.mid });
+    let gaps: Sp = std::iter::once(p.start)
+        .chain(inner)
+        .chain(std::iter::once(p.finish))
+        .map(|g| p.glue(g).natural + g.kern)
+        .sum();
+    gaps + p.units.iter().map(|u| u.width).sum::<Sp>()
+}
+
 /// 確定した行：各箱の行の方向の位置と、行がはみ出したかどうか。
 #[derive(Debug)]
 pub(crate) struct SetLine {

@@ -291,27 +291,126 @@ pub enum PageMode {
 ///
 /// ページには二つの番号がある。一つは本の中の物理的な位置（紙葉の表を奇数とする通し番号。左右はこれと
 /// 綴じ方で決まる）で、もう一つはノンブル（ページに印刷する番号）。ノンブルは物理的な位置とは別に数える
-/// （別ノンブル、ノンブルを付けないページなどのため）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// （別ノンブル、逆ノンブル、ノンブルを付けないページなどのため）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Pagination {
     pub binding: Binding,
     /// 最初のページの、本の中の物理的な位置（1 は最初の紙葉の表）。奇数なら表（おもて）のページ。
     pub first_page: u32,
-    /// 最初のページのノンブルの番号。
-    pub folio_start: u32,
-    pub folio_style: FolioStyle,
+    /// ページのノンブル（[`crate::Page::folio`]）の数え方。
+    pub folio: Numbering,
+    /// ノンブルを印刷する位置（JLReq §2.6.1）。空なら印刷しない。一つのページに複数置ける（逆ノンブルと通し
+    /// ノンブル、隠しノンブルなど。§2.6.3）。これ以外の飾り（柱、罫、画像など）は
+    /// [`crate::Engine::layout_with`] の [`crate::Decorate`] で置く。
+    pub folio_marks: Vec<FolioMark>,
 }
 
 impl Pagination {
     /// 書字方向に合う既定：縦組は右綴じ、横組は左綴じ。最初のページは 1 ページ目で、ノンブルは 1 から
-    /// アラビア数字。
+    /// アラビア数字で数え、印刷しない。
     pub fn for_direction(direction: crate::Direction) -> Pagination {
         let binding = match direction {
             crate::Direction::Tate => Binding::Right,
             crate::Direction::Yoko => Binding::Left,
         };
-        Pagination { binding, first_page: 1, folio_start: 1, folio_style: FolioStyle::Arabic }
+        Pagination { binding, first_page: 1, folio: Numbering::default(), folio_marks: Vec::new() }
     }
+}
+
+/// ノンブルの数え方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Numbering {
+    /// 文書の最初のページの番号。
+    pub start: u32,
+    pub style: FolioStyle,
+    pub order: FolioOrder,
+}
+
+impl Default for Numbering {
+    /// 1 から、アラビア数字で、増える順。
+    fn default() -> Numbering {
+        Numbering { start: 1, style: FolioStyle::Arabic, order: FolioOrder::Ascending }
+    }
+}
+
+impl Numbering {
+    /// 文書の `index` 番目（0 始まり）のページの番号。減る順で 0 より小さくなるページは `None`（印刷しない）。
+    pub fn number(self, index: usize) -> Option<u32> {
+        let i = u32::try_from(index).ok()?;
+        match self.order {
+            FolioOrder::Ascending => self.start.checked_add(i),
+            FolioOrder::Descending => self.start.checked_sub(i),
+        }
+    }
+}
+
+/// ノンブルの増え方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum FolioOrder {
+    /// ページを進むごとに 1 増える。
+    #[default]
+    Ascending,
+    /// ページを進むごとに 1 減る（逆ノンブル：本の流れと逆に数える部分。JLReq §2.6.3 の注）。
+    Descending,
+}
+
+/// 印刷するノンブル一つ（JLReq §2.6.1）。位置は版面からの相対で決める。字は文書のフォントで組む。
+///
+/// 天・地に置くもの（`*Top`・`*Bottom`）は横組にする。版面と天地方向に `distance` だけ空け、小口側・ノド側
+/// のものは、版面の小口側・ノド側の端の延長線から `indent`（入り）だけ内側に先頭（左ページの小口側）または
+/// 末尾を揃える。小口の余白に置くもの（`ForeEdgeSide*`）は縦組にする。版面と左右方向に `distance` だけ
+/// 空け、版面の天・地の端から `indent` だけ内側に先頭・末尾を揃える。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FolioMark {
+    pub position: FolioPosition,
+    /// 字の大きさ（本文の和文の字の大きさに対する比）。
+    pub size: Scaled,
+    /// 版面との空き。`None` は JLReq の目安：天・地は基本版面の字の大きさの全角、小口の余白は基本版面の行間。
+    pub distance: Option<Length>,
+    /// 入り（版面の端の延長線からの寄せ）。中央に置くものには効かない。
+    pub indent: Length,
+    /// 番号の前後に付ける文字列（括弧、章の接頭辞など）。
+    pub prefix: String,
+    pub suffix: String,
+    /// 数え方。`None` はページのノンブル（[`Pagination::folio`]）。逆ノンブルと通しノンブルを両方付けるとき
+    /// などに、別の数え方を指定する。
+    pub numbering: Option<Numbering>,
+}
+
+impl FolioMark {
+    /// `position` に、本文と同じ大きさで、ページのノンブルを置く（空きは JLReq の目安、入りなし）。
+    pub fn new(position: FolioPosition) -> FolioMark {
+        FolioMark {
+            position,
+            size: Scaled::ONE,
+            distance: None,
+            indent: Length::default(),
+            prefix: String::new(),
+            suffix: String::new(),
+            numbering: None,
+        }
+    }
+}
+
+/// ノンブルの位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FolioPosition {
+    /// 天の小口側（横組）。
+    ForeEdgeTop,
+    /// 地の小口側（横組）。
+    ForeEdgeBottom,
+    /// 天の中央（横組）。
+    CenterTop,
+    /// 地の中央（横組）。
+    CenterBottom,
+    /// 天のノド側（横組）。
+    GutterTop,
+    /// 地のノド側（横組。隠しノンブルの位置）。
+    GutterBottom,
+    /// 小口の余白の天寄り（縦組）。
+    ForeEdgeSideTop,
+    /// 小口の余白の地寄り（縦組。JLReq §2.6.1 の (e)）。
+    ForeEdgeSideBottom,
 }
 
 /// 綴じ方。

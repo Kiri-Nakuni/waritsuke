@@ -3,7 +3,7 @@
 //! 版面の中の位置は、版面の行送り方向の始まり（縦組は右端、横組は上端）からの距離で表す。基本版面の行の位置
 //! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。
 
-use crate::display::{Folio, PagePlace, PageSide};
+use crate::display::{Folio, PagePlace, PageSide, Rect};
 use crate::length::Sp;
 use crate::settings::{Binding, Direction, LineSpacing, PageMode, Pagination, Settings};
 
@@ -11,7 +11,7 @@ use crate::settings::{Binding, Direction, LineSpacing, PageMode, Pagination, Set
 const UNPAGED_CHUNK_LINES: usize = 20;
 
 /// 版面の寸法と、ページ・行の置き場所。
-pub(crate) struct Geometry {
+pub(crate) struct Geometry<'a> {
     direction: Direction,
     /// 行長。
     measure: Sp,
@@ -21,16 +21,16 @@ pub(crate) struct Geometry {
     ja_size: Sp,
     /// 一ページ（ページなしのモードでは一区画）の行数。
     lines_per_page: usize,
-    paged: Option<Paged>,
+    paged: Option<Paged<'a>>,
 }
 
 /// ページありのモードの紙と版面の位置。
-struct Paged {
+struct Paged<'a> {
     width: Sp,
     height: Sp,
     head: Sp,
     gutter: Sp,
-    pagination: Pagination,
+    pagination: &'a Pagination,
 }
 
 /// 版面の行送り方向に積む要素（本文の行、空き行、見出しの行取りの領域など）。
@@ -54,8 +54,8 @@ pub(crate) struct Placed {
     pub start: Sp,
 }
 
-impl Geometry {
-    pub fn new(s: &Settings, latin_ex: Sp) -> Geometry {
+impl<'a> Geometry<'a> {
+    pub fn new(s: &'a Settings, latin_ex: Sp) -> Geometry<'a> {
         let ja_size = s.ja_font_size();
         let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size, latin_ex);
         let pitch = match s.page.line_spacing {
@@ -63,10 +63,10 @@ impl Geometry {
             LineSpacing::Leading(l) => ja_size + resolve(l),
         };
         let measure = Sp(ja_size.0 * i64::from(s.page.chars_per_line));
-        let (lines_per_page, paged) = match s.page.mode {
+        let (lines_per_page, paged) = match &s.page.mode {
             PageMode::Paged { paper, lines_per_page, head, gutter, pagination } => (
-                (lines_per_page as usize).max(1),
-                Some(Paged { width: paper.width, height: paper.height, head, gutter, pagination }),
+                (*lines_per_page as usize).max(1),
+                Some(Paged { width: paper.width, height: paper.height, head: *head, gutter: *gutter, pagination }),
             ),
             PageMode::Unpaged => (UNPAGED_CHUNK_LINES, None),
         };
@@ -117,25 +117,39 @@ impl Geometry {
 
     /// ページ `page_no`（0 始まり）のノンブル。
     pub fn folio(&self, page_no: usize) -> Option<Folio> {
-        let p = &self.paged.as_ref()?.pagination;
-        let number = p.folio_start.saturating_add(u32::try_from(page_no).unwrap_or(u32::MAX));
-        Some(Folio { number, style: p.folio_style })
+        let n = self.paged.as_ref()?.pagination.folio;
+        Some(Folio { number: n.number(page_no)?, style: n.style })
+    }
+
+    /// ページありのモードの紙の大きさと、ページの左右とノンブルの決め方。
+    pub fn paper(&self) -> Option<(Sp, Sp, &'a Pagination)> {
+        self.paged.as_ref().map(|p| (p.width, p.height, p.pagination))
+    }
+
+    /// 基本版面の和文の字の大きさ。
+    pub fn ja_size(&self) -> Sp {
+        self.ja_size
+    }
+
+    /// ページ `page_no` の版面の矩形（ページの座標）。版面はノドから測る：左ページはノドが右、右ページは
+    /// ノドが左。ページなしのモードでは `None`。
+    pub fn text_block(&self, page_no: usize) -> Option<Rect> {
+        let p = self.paged.as_ref()?;
+        let left = self.place(page_no).is_some_and(|p| p.side == PageSide::Left);
+        let (w, h) = match self.direction {
+            Direction::Yoko => (self.measure, self.capacity()),
+            Direction::Tate => (self.capacity(), self.measure),
+        };
+        let x = if left { p.width - p.gutter - w } else { p.gutter };
+        Some(Rect { x, y: p.head, width: w, height: h })
     }
 
     /// ページ `page_no` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の位置と、
     /// 中心線の位置（ページの座標）。
     pub fn line_origin(&self, page_no: usize, center: Sp) -> (Sp, Sp) {
-        // 版面はノドから測る：左ページはノドが右、右ページはノドが左。
-        let left = self.place(page_no).is_some_and(|p| p.side == PageSide::Left);
-        match (&self.paged, self.direction) {
-            (Some(p), Direction::Yoko) => {
-                let x0 = if left { p.width - p.gutter - self.measure } else { p.gutter };
-                (x0, p.head + center)
-            }
-            (Some(p), Direction::Tate) => {
-                let right = if left { p.width - p.gutter } else { p.gutter + self.capacity() };
-                (p.head, right - center)
-            }
+        match (self.text_block(page_no), self.direction) {
+            (Some(b), Direction::Yoko) => (b.x, b.y + center),
+            (Some(b), Direction::Tate) => (b.y, b.x + b.width - center),
             // ページなしのモード：区画の端に行間の半分を空ける。
             (None, Direction::Yoko) => (Sp::ZERO, self.leading().half() + center),
             (None, Direction::Tate) => (Sp::ZERO, self.unpaged_width() - self.leading().half() - center),

@@ -4,9 +4,10 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Binding, BracketOverhang, Direction, FolioStyle, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod,
-    KinsokuLevel, Lang, Length, LineSpacing, PageMode, Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang,
-    RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
+    Binding, BracketOverhang, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
+    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineSpacing, Numbering, PageMode,
+    Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -84,6 +85,11 @@ struct Raw {
     first_page: Option<u32>,
     folio_start: Option<u32>,
     folio_style: Option<FolioStyle>,
+    folio_order: Option<FolioOrder>,
+    folio_positions: Option<Vec<FolioPosition>>,
+    folio_size: Option<Scaled>,
+    folio_distance: Option<Length>,
+    folio_indent: Option<Length>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -172,6 +178,36 @@ impl Raw {
                 .map_err(&err)?,
                 dup,
             ),
+            "folioorder" => put(
+                &mut self.folio_order,
+                choose(key, value, &[("ascending", FolioOrder::Ascending), ("descending", FolioOrder::Descending)])
+                    .map_err(&err)?,
+                dup,
+            ),
+            "foliopos" => {
+                const NAMES: [(&str, FolioPosition); 8] = [
+                    ("foreedge-top", FolioPosition::ForeEdgeTop),
+                    ("foreedge-bottom", FolioPosition::ForeEdgeBottom),
+                    ("center-top", FolioPosition::CenterTop),
+                    ("center-bottom", FolioPosition::CenterBottom),
+                    ("gutter-top", FolioPosition::GutterTop),
+                    ("gutter-bottom", FolioPosition::GutterBottom),
+                    ("foreedge-side-top", FolioPosition::ForeEdgeSideTop),
+                    ("foreedge-side-bottom", FolioPosition::ForeEdgeSideBottom),
+                ];
+                let list = value
+                    .split(',')
+                    .map(|v| choose(key, v.trim(), &NAMES))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&err)?;
+                put(&mut self.folio_positions, list, dup)
+            }
+            "foliosize" => match parse_scaled(value).map_err(&err)? {
+                k if k.0 <= 0 => Err(err(format!("`foliosize` は正の数：`{value}`"))),
+                k => put(&mut self.folio_size, k, dup),
+            },
+            "foliodistance" => put(&mut self.folio_distance, parse_length(value).map_err(&err)?, dup),
+            "folioindent" => put(&mut self.folio_indent, parse_length(value).map_err(&err)?, dup),
             "baselineskip" => put(&mut self.pitch, parse_length(value).map_err(&err)?, dup),
             "leading" => put(&mut self.leading, parse_length(value).map_err(&err)?, dup),
             "kinsoku" => {
@@ -326,8 +362,25 @@ impl Raw {
                 pagination: Pagination {
                     binding: self.binding.unwrap_or(default.binding),
                     first_page,
-                    folio_start: self.folio_start.unwrap_or(first_page),
-                    folio_style: self.folio_style.unwrap_or(default.folio_style),
+                    folio: Numbering {
+                        start: self.folio_start.unwrap_or(first_page),
+                        style: self.folio_style.unwrap_or(default.folio.style),
+                        order: self.folio_order.unwrap_or_default(),
+                    },
+                    folio_marks: self
+                        .folio_positions
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|position| {
+                            let d = FolioMark::new(position);
+                            FolioMark {
+                                size: self.folio_size.unwrap_or(d.size),
+                                distance: self.folio_distance.or(d.distance),
+                                indent: self.folio_indent.unwrap_or(d.indent),
+                                ..d
+                            }
+                        })
+                        .collect(),
                 },
             }
         } else {
@@ -340,6 +393,11 @@ impl Raw {
                 (self.first_page.is_some(), "firstpage"),
                 (self.folio_start.is_some(), "foliostart"),
                 (self.folio_style.is_some(), "folio"),
+                (self.folio_order.is_some(), "folioorder"),
+                (self.folio_positions.is_some(), "foliopos"),
+                (self.folio_size.is_some(), "foliosize"),
+                (self.folio_distance.is_some(), "foliodistance"),
+                (self.folio_indent.is_some(), "folioindent"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));

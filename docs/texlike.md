@@ -24,6 +24,11 @@
 | `firstpage` | 1 以上の整数 | `1` | 最初のページの本の中の位置（左右はこれで決まる） |
 | `foliostart` | 整数 | `firstpage` と同じ | 最初のページのノンブル（ページの位置とは別に数える） |
 | `folio` | `arabic`・`kanji`・`roman` | `arabic` | ノンブルの書き方（アラビア数字・漢数字の位取り・ローマ数字の小文字） |
+| `folioorder` | `ascending`・`descending` | `ascending` | ノンブルの増え方。`descending` はページを進むごとに減る（逆ノンブル。0 より小さくなるページには付けない） |
+| `foliopos` | 位置の `,` 区切りの並び | （なし） | ノンブルを印刷する位置（複数可）：`foreedge-top`・`foreedge-bottom`・`center-top`・`center-bottom`・`gutter-top`・`gutter-bottom`（天・地に横組）、`foreedge-side-top`・`foreedge-side-bottom`（小口の余白に縦組）。指定しなければ印刷しない |
+| `foliosize` | 正の数 | `1` | 印刷するノンブルの字の大きさ（本文に対する比） |
+| `foliodistance` | 長さ | 天・地は `1zw`、小口の余白は行間 | 版面とノンブルの間の空き |
+| `folioindent` | 長さ | `0pt` | 入り：版面の端の延長線から内側へ寄せる量（中央のものには効かない） |
 | `indent` | 長さ | `1zw` | 段落の字下げ |
 | `kinsoku` | `1`〜`4` | `3` | 禁則の段階（JLReq 附属書 C.3） |
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
@@ -46,8 +51,9 @@
 | `hyphenate` | `true`・`false` | `true` | 欧文の語の中で、ハイフンを付けて改行するか（英語の Liang のパターン） |
 | `jafont` / `font` | パス | （必須） | 和文 / 欧文のフォント（原稿からの相対パスも可） |
 
-`binding`・`firstpage`・`foliostart`・`folio` は `mode = paged` だけで指定できる。ノンブルは今はページに描かず、
-`Page::folio`（Qt では `pageLabel`）で読むだけ。
+`binding`・`firstpage`・`folio` で始まるキーは `mode = paged` だけで指定できる。`foliopos` の各位置は同じ大きさ・
+空き・入りで置く（位置ごとに変える、番号の前後に括弧を付ける、逆ノンブルと通しノンブルを両方付ける、などは
+コアの `FolioMark` で指定する）。柱など、ノンブル以外の飾りはこの記法では置けない（コアの `Decorate`）。
 
 長さの単位は TeX82 の `pt pc in bp cm mm dd cc sp`、pTeX の `Q H`、相対単位の `zw zh em ex`。換算と丸めは
 TeX・pTeX と同じ。

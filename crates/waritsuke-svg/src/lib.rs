@@ -47,7 +47,7 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
     writeln!(s, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#)
         .unwrap();
     writeln!(s, r#"<rect width="{w}" height="{h}" fill="white" stroke="gray" stroke-width="0.5"/>"#).unwrap();
-    for item in &page.items {
+    for item in page.all_items() {
         if let DisplayItem::Rule(r) = item {
             let (x, y, rw, rh) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));
             writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();

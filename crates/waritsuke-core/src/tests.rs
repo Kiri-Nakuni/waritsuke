@@ -1066,7 +1066,7 @@ fn dashes() {
 fn glyph_of(layout: &crate::Layout, t: &str) -> (usize, Sp, Sp, Sp, crate::Rotation) {
     use crate::display::DisplayItem;
     for (n, page) in layout.pages.iter().enumerate() {
-        for item in &page.items {
+        for item in page.all_items() {
             let DisplayItem::Glyphs(r) = item else { continue };
             for (k, g) in r.glyphs.iter().enumerate() {
                 if r.glyph_text(k).trim_start_matches(['\n', ' ']).starts_with(t) {
@@ -1233,11 +1233,10 @@ fn page_sides_and_folios() {
     // 2 ページ目から始めると左右が入れ替わる。ノンブルはページの位置と別に数える。
     let p = Pagination {
         first_page: 2,
-        folio_start: 5,
-        folio_style: FolioStyle::RomanLower,
+        folio: crate::Numbering { start: 5, style: FolioStyle::RomanLower, ..Default::default() },
         ..Pagination::for_direction(Direction::Tate)
     };
-    let l = layout(Direction::Tate, p);
+    let l = layout(Direction::Tate, p.clone());
     assert_eq!(places(&l), [Some((2, PageSide::Right)), Some((3, PageSide::Left))]);
     assert!(glyph_of(&l, "甲").1 < Sp(width.0 / 2));
     assert_eq!(l.pages.iter().map(|p| p.folio.unwrap().label()).collect::<Vec<_>>(), ["v", "vi"]);
@@ -1319,4 +1318,119 @@ fn quotes() {
     let end = 35 * pt + 2 * qsize + qlead;
     assert_eq!(y(&l, "引") - y(&l, "前"), mid + 35 * pt / 2 + (625 * pt / 10 - end));
     assert_eq!(y(&l, "用") - y(&l, "引"), qsize + qlead);
+}
+
+/// ページの飾り：組み込みのノンブル（JLReq §2.6.1）の位置、逆ノンブル、利用者の飾り（柱と罫）。
+#[test]
+fn folio_marks_and_decorations() {
+    use crate::{
+        Canvas, DisplayItem, FolioMark, FolioOrder, FolioPosition, FolioStyle, Numbering, PageInfo, PageSide,
+        Pagination, Rect, TextStyle,
+    };
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    // 横組・左綴じ、200 pt 四方、天とノド 10 pt、9 字 × 4 行。1 ページ目は右ページ。
+    let doc = |direction, marks: Vec<FolioMark>| {
+        let mut s = settings(f.clone(), direction, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * pt), height: Sp(200 * pt) },
+            lines_per_page: 4,
+            head: Sp(10 * pt),
+            gutter: Sp(10 * pt),
+            pagination: Pagination { folio_marks: marks, ..Pagination::for_direction(direction) },
+        };
+        let blocks = vec![
+            heading_of("章", 1, Scaled::ONE),
+            Block::Paragraph(para_of(vec![text("甲")])),
+            Block::BlankLines(4),
+            Block::Heading(crate::Heading {
+                paragraph: para_of(vec![text("節")]),
+                level: 2,
+                size: Scaled::ONE,
+                lines: 1,
+            }),
+            Block::Paragraph(para_of(vec![text("乙")])),
+        ];
+        Document { settings: s, blocks }
+    };
+    // 字形の並びのうち、文字列が `t` のもの（ページ、最初の字形の位置、字の大きさ）。
+    let runs = |l: &crate::Layout, t: &str| {
+        let mut v = Vec::new();
+        for (n, page) in l.pages.iter().enumerate() {
+            for item in page.all_items() {
+                if let DisplayItem::Glyphs(r) = item
+                    && r.text.trim_start_matches('\n') == t
+                {
+                    v.push((n, r.glyphs[0].x, r.glyphs[0].y, r.glyphs.last().unwrap().x));
+                }
+            }
+        }
+        v
+    };
+    // 版面：横 90 pt、縦 10 + 3 × 17.5 = 62.5 pt。右ページは x = 10、左ページは x = 100。天は 10。
+    let bottom = 10 * pt + 625 * pt / 10;
+    let marks = vec![
+        FolioMark::new(FolioPosition::ForeEdgeBottom),
+        FolioMark {
+            prefix: "(".into(),
+            suffix: ")".into(),
+            numbering: Some(Numbering { start: 100, style: FolioStyle::Arabic, order: FolioOrder::Descending }),
+            ..FolioMark::new(FolioPosition::CenterTop)
+        },
+        FolioMark { size: Scaled(65536 / 2), ..FolioMark::new(FolioPosition::GutterBottom) },
+    ];
+    let l = Engine::new().layout(&doc(Direction::Yoko, marks), Mode::Preview { focus: None });
+    assert_eq!(l.pages.len(), 2);
+    // 小口・地：右ページ（1）は版面の右端に末尾を、左ページ（2）は左端に先頭を揃える。地は全角（10 pt）空ける。
+    let one = runs(&l, "1");
+    let two = runs(&l, "2");
+    assert_eq!(one.len(), 2, "小口と隠しノンブル：{one:?}");
+    let fore1 = one.iter().find(|r| r.1 > Sp(50 * pt)).unwrap();
+    assert!(fore1.1 < Sp(100 * pt) && fore1.1 > Sp(90 * pt), "{fore1:?}");
+    assert!(fore1.2 > Sp(bottom + 10 * pt) && fore1.2 <= Sp(bottom + 20 * pt), "{fore1:?}");
+    let fore2 = two.iter().find(|r| r.1 < Sp(150 * pt)).unwrap();
+    assert_eq!(fore2.1, Sp(100 * pt));
+    // ノド・地（隠しノンブル）：右ページは左端（ノド側）に、半分の大きさで。
+    let hidden1 = one.iter().find(|r| r.1 < Sp(50 * pt)).unwrap();
+    assert_eq!(hidden1.1, Sp(10 * pt));
+    assert!(hidden1.2 < fore1.2);
+    // 逆ノンブル：100 から減る。天の中央、版面の上に全角空ける。
+    let (c1, c2) = (runs(&l, "(100)"), runs(&l, "(99)"));
+    assert_eq!((c1.len(), c2.len(), c1[0].0, c2[0].0), (1, 1, 0, 1));
+    assert!(c1[0].2 < Sp(0) + Sp(10 * pt) && c1[0].2 > Sp(-10 * pt), "{c1:?}");
+    let centre = |r: &(usize, Sp, Sp, Sp)| r.1.0 + (r.3.0 - r.1.0) / 2;
+    assert!((centre(&c1[0]) - 55 * pt).abs() < 5 * pt, "{c1:?}");
+
+    // 縦組の小口の余白（縦組の漢数字）：左ページ（1 ページ目）は版面の左の外に、行間だけ空けて。
+    let mark = FolioMark::new(FolioPosition::ForeEdgeSideBottom);
+    let mut d = doc(Direction::Tate, vec![mark]);
+    if let PageMode::Paged { pagination, .. } = &mut d.settings.page.mode {
+        pagination.folio.style = FolioStyle::Kanji;
+    }
+    let l = Engine::new().layout(&d, Mode::Preview { focus: None });
+    let k = glyph_of(&l, "一");
+    // 版面は x = 200 - 10 - 62.5 = 127.5 から。行間は 7.5 pt、字の中心は 127.5 - 7.5 - 5 = 115。
+    assert_eq!(k.0, 0);
+    assert!((k.1.0 - 115 * pt).abs() < 6 * pt, "{k:?}");
+    assert!(k.2 > Sp(10 * pt + 80 * pt) && k.2 <= Sp(100 * pt), "{k:?}");
+
+    // 利用者の飾り：柱（左ページに章、右ページに節）と、その下の罫。
+    let deco = |page: &PageInfo<'_>, canvas: &mut Canvas<'_>| {
+        let level = if page.place().side == PageSide::Left { 1 } else { 2 };
+        let Some(h) = page.heading(level) else { return };
+        let t = canvas.typeset(&format!("柱{h}"), TextStyle { direction: crate::Direction::Yoko, size: Scaled::ONE });
+        let b = page.text_block();
+        let y = b.y - Sp(20 * pt);
+        canvas.put(&t, (page.fore_edge_x(), y));
+        canvas.rule(Rect { x: b.x, y: y + t.thickness(), width: b.width, height: Sp(pt / 4) });
+        assert_eq!(page.headings_here().count(), 1);
+    };
+    let l = Engine::new().layout_with(&doc(Direction::Yoko, vec![]), Mode::Preview { focus: None }, &deco);
+    // 1 ページ目（右ページ）は節がまだないので柱なし。2 ページ目（左ページ）は章。
+    assert!(runs(&l, "柱章").iter().all(|r| r.0 == 1) && runs(&l, "柱章").len() == 1);
+    assert!(runs(&l, "柱節").is_empty());
+    let rules = |n: usize| l.pages[n].decorations.iter().filter(|i| matches!(i, DisplayItem::Rule(_))).count();
+    assert_eq!((rules(0), rules(1)), (0, 1));
+    // 飾りは本文の表示リストに入れない。
+    assert!(l.pages.iter().all(|p| p.items.iter().all(|i| !matches!(i, DisplayItem::Rule(_)))));
 }

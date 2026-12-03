@@ -93,8 +93,7 @@ pub fn register_fonts(layout: &Layout) {
 /// ページの罫を、`scale`（px / pt）で px の x, y, 幅, 高さ の列にする。
 pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
-    page.items
-        .iter()
+    page.all_items()
         .filter_map(|item| match item {
             DisplayItem::Rule(r) => Some([px(r.x), px(r.y), px(r.width), px(r.height)]),
             _ => None,
@@ -108,7 +107,7 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut runs: Vec<PaintRun> = Vec::new();
     let mut glyphs = Vec::new();
-    for item in &page.items {
+    for item in page.all_items() {
         let DisplayItem::Glyphs(run) = item else { continue };
         let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
         let x_scale = f64::from(run.x_scale.0) / 65536.0;

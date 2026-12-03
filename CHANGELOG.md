@@ -11,8 +11,18 @@
   `PageSide`）と `Page::folio`（ノンブル `Folio`。`Folio::label` で印刷する文字列：アラビア数字・漢数字の位取り・
   ローマ数字の小文字）。ノンブルはページの数とは別に数える。ページなしのモードではどちらも `None`。
 - 設定 `PageMode::Paged::pagination`（`Pagination`：綴じ方 `Binding`、最初のページの位置 `first_page`、ノンブルの
-  始まり `folio_start` と書き方 `folio_style`。既定は `Pagination::for_direction`）。テスト用の記法のキー
-  `binding`・`firstpage`・`foliostart`・`folio`。
+  数え方 `folio`（`Numbering`：始まり・書き方・増える順か減る順か。減る順は逆ノンブル）、印刷する位置
+  `folio_marks`。既定は `Pagination::for_direction`）。テスト用の記法のキー `binding`・`firstpage`・`foliostart`・
+  `folio`・`folioorder`・`foliopos`・`foliosize`・`foliodistance`・`folioindent`。
+- ノンブルの印刷（JLReq §2.6.1）：`FolioMark` で、天・地の小口側・中央・ノド側（隠しノンブル）に横組で、小口の
+  余白に縦組で置く。版面からの空きと入り、字の大きさ、前後の文字列、別の数え方（逆ノンブルと通しノンブルを
+  両方付けるとき）を指定できる。一つのページに複数置ける。既定では印刷しない。
+- ページの飾り：`Engine::layout_with` に `Decorate`（`Fn(&PageInfo, &mut Canvas)` でよい）を渡すと、ページごとに
+  柱・罫などを描ける。`PageInfo` はページの位置と左右、ノンブル、紙と版面の矩形（`Rect`）、柱に掲げる見出し
+  （`heading(level)`・`headings_here`）を、`Canvas` は文字列を文書のフォントで一行に組んで置くこと（`typeset`・
+  `put`。組方向は文書と別に選べる）と、塗りつぶした矩形（`rule`）を描くことを与える。飾りは
+  `Page::decorations` に本文と分けて入る（`Page::all_items` は両方）。Qt のプレビューと SVG は飾りも描き、文字の
+  選択は本文だけ。
 - Qt：`pageLabel`・`pageSide`（`TypesetDocument` はページの番号を取る、`TypesetView` は今のページ）。
 - 別行の引用（`Block::Quote`、JLReq §4.5.3・§4.2.4）：字を小さくし行間を狭めて組み、前後の本文との間に基本版面の
   行間を取り、後ろの本文を基本版面の行の位置に戻す。版面の末尾に来た引用は末尾に接するように送る。テスト用の
@@ -22,7 +32,7 @@
 
 - 版面のノドの側を、ページの番号の偶奇でなく見開きの左右から決める。縦組の偶数ページの末尾の見出し（§4.1.7）は、
   本の中の位置で偶数ページかを決める。`firstpage` が偶数なら、組版の結果が変わる（今までと同じ結果は既定の 1）。
-- `PageMode::Paged` に `pagination` を足した（互換を壊す）。
+- `PageMode::Paged` に `pagination` を、`Page` に `decorations` を足した（互換を壊す）。
 - ページ分割を、行の枠の数でなく行送り方向の位置で行う（`page.rs`）。今までの原稿の組版の結果は変わらない。
 
 ## 0.6.0（2026-12-03）

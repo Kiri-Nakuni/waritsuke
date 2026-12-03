@@ -28,13 +28,24 @@ impl Layout {
 pub struct Page {
     pub width: Sp,
     pub height: Sp,
+    /// 本文（版面の中のもの）。
     pub items: Vec<DisplayItem>,
+    /// ページの飾り（柱・ノンブルなど版面の外のもの。[`crate::Decorate`]）。文字の選択・コピーの対象にせず、
+    /// PDF では本文の構造に入れない（`Artifact`）。
+    pub decorations: Vec<DisplayItem>,
     /// 本の中の位置と左右。ページなしのモードでは `None`。
     pub place: Option<PagePlace>,
     /// ノンブル。ページなしのモードと、ノンブルを付けないページでは `None`。
     pub folio: Option<Folio>,
     /// ページの内容のハッシュ。前の結果と比べて、描き直すページを決めるのに使う。
     pub fingerprint: u64,
+}
+
+impl Page {
+    /// 描く順の表示の要素：本文、飾り。
+    pub fn all_items(&self) -> impl Iterator<Item = &DisplayItem> {
+        self.items.iter().chain(&self.decorations)
+    }
 }
 
 /// ページの本の中の位置。
@@ -113,13 +124,23 @@ impl Folio {
 #[non_exhaustive]
 pub enum DisplayItem {
     Glyphs(GlyphRun),
-    /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋める（[`crate::Rules::connect_dashes`]）。
+    /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
+    /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
     Rule(Rule),
 }
 
 /// 塗りつぶした矩形。位置はページの左上からの左上の角。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rule {
+    pub x: Sp,
+    pub y: Sp,
+    pub width: Sp,
+    pub height: Sp,
+}
+
+/// 矩形。位置はページの左上からの左上の角。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rect {
     pub x: Sp,
     pub y: Sp,
     pub width: Sp,

@@ -1,8 +1,9 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Direction, Document, FolioStyle, InlineKind, Lang, Length, LineSpacing, PageMode, Pagination,
-    PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, Sp, TcyPart,
+    Binding, Block, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang, Length,
+    LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, Sp,
+    TcyPart,
 };
 use waritsuke_texlike::{ParseError, parse};
 
@@ -47,7 +48,8 @@ fn pairs(v: &[(&str, &str)]) -> Vec<RubyPair> {
 #[test]
 fn front_matter_full() {
     let src = "---\n# 注釈\nlang = en\ndirection = yoko\nfontsize = 13Q\njafontscale = 0.962216\n\
-               paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nbinding = right\nfirstpage = 2\nfolio = kanji\nchars = 40\nleading = 0.75zw\n\
+               paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nbinding = right\nfirstpage = 2\nfolio = kanji\nfolioorder = descending\n\
+               foliopos = foreedge-side-bottom, gutter-bottom\nfoliosize = 0.8\nfolioindent = 1zw\nchars = 40\nleading = 0.75zw\n\
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
@@ -66,8 +68,10 @@ fn front_matter_full() {
             pagination: Pagination {
                 binding: Binding::Right,
                 first_page: 2,
-                folio_start: 2,
-                folio_style: FolioStyle::Kanji,
+                folio: Numbering { start: 2, style: FolioStyle::Kanji, order: FolioOrder::Descending },
+                folio_marks: [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
+                    .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
+                    .to_vec(),
             },
         }
     );
@@ -478,12 +482,7 @@ fn quotes() {
     let Block::Quote(q) = &b[0] else { panic!() };
     assert_eq!(
         (q.size, q.leading, q.start_indent, q.end_indent),
-        (
-            Scaled(49152),
-            Some(Length::Zw(Scaled(32768))),
-            Length::Zw(Scaled(3 * 65536)),
-            Length::Zw(Scaled(65536))
-        )
+        (Scaled(49152), Some(Length::Zw(Scaled(32768))), Length::Zw(Scaled(3 * 65536)), Length::Zw(Scaled(65536)))
     );
     for src in [
         r"\begin{quote}引",

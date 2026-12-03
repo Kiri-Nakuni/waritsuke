@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod decor;
 mod display;
 mod doc;
 mod engine;
@@ -20,8 +21,9 @@ mod shape;
 #[cfg(test)]
 mod tests;
 
+pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph, Rect,
     Rotation, Rule, RunRole,
 };
 pub use doc::{
@@ -33,7 +35,7 @@ pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    Binding, BracketOverhang, Direction, FolioStyle, FontSet, GroupRubySpacing, HeadingLineGap, HeadingRules,
-    JukugoMethod, Lang, LineSpacing, PageMode, PageSpec, Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach,
-    RubyRules, Rules, Settings, TcyFit,
+    Binding, BracketOverhang, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontSet, GroupRubySpacing,
+    HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineSpacing, Numbering, PageMode, PageSpec, Pagination,
+    PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
 };

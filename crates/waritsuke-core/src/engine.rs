@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::decor::{Canvas, Decorate, HeadingMark, PageInfo};
 use crate::display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
     RunRole,
@@ -49,8 +50,13 @@ impl Engine {
         Engine::default()
     }
 
-    /// 文書を組む。
+    /// 文書を組む。ページの飾りは組み込みのノンブル（[`crate::Pagination::folio_marks`]）だけ。
     pub fn layout(&mut self, doc: &Document, mode: Mode) -> Layout {
+        self.layout_with(doc, mode, &|_: &PageInfo<'_>, _: &mut Canvas<'_>| {})
+    }
+
+    /// 文書を組み、ページありのモードでは、各ページに組み込みのノンブルと `decorate` の飾り（柱など）を描く。
+    pub fn layout_with(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
         self.generation += 1;
         let s = &doc.settings;
         let mut diagnostics = Vec::new();
@@ -241,8 +247,15 @@ impl Engine {
         }
 
         // 表示リストを作る。
-        let emit = Emit { s, faces: &self.faces, ja: s.fonts.ja.id(), latin: s.fonts.latin.id() };
+        let emit = Emit {
+            direction: s.direction,
+            connect_dashes: s.rules.connect_dashes,
+            faces: &self.faces,
+            ja: s.fonts.ja.id(),
+            latin: s.fonts.latin.id(),
+        };
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
+        let mut headings = Vec::new();
         for ((row, piece), &Placed { page: page_no, start }) in rows.iter().zip(&pieces).zip(&placed) {
             let items = &mut items_of[page_no];
             match row {
@@ -255,6 +268,11 @@ impl Engine {
                 }
                 Row::Heading { para: pi, lines, .. } => {
                     let Kind::Heading(h) = paragraphs[*pi].1 else { unreachable!("見出しの行の並び") };
+                    headings.push(HeadingMark {
+                        page: page_no,
+                        level: h.level,
+                        text: HeadingMark::text_of(&h.paragraph),
+                    });
                     let (size, gap) = heading_metrics(s, h);
                     // 行取りの領域の中央に、見出しの行の全体の中央を合わせる。
                     let (origin, mid) = geometry.line_origin(page_no, start + piece.extent.half());
@@ -271,10 +289,30 @@ impl Engine {
         }
         let mut pages = Vec::with_capacity(page_count);
         for (page_no, items) in items_of.into_iter().enumerate() {
+            let mut decorations = Vec::new();
             let (width, height) = geometry.page_size(used[page_no]);
             let (place, folio) = (geometry.place(page_no), geometry.folio(page_no));
-            let fingerprint = fingerprint((width, height, place, folio), &items);
-            pages.push(Page { width, height, items, place, folio, fingerprint });
+            if let (Some(place), Some(text_block), Some((pw, ph, pagination))) =
+                (place, geometry.text_block(page_no), geometry.paper())
+            {
+                let info = PageInfo {
+                    index: page_no,
+                    count: page_count,
+                    place,
+                    folio,
+                    paper: (pw, ph),
+                    text_block,
+                    direction: s.direction,
+                    ja_size: geometry.ja_size(),
+                    leading: geometry.leading(),
+                    headings: &headings,
+                };
+                let mut canvas = Canvas::new(s, &self.faces, latin_ex, &mut decorations);
+                canvas.folio_marks(&info, pagination);
+                decorate.decorate(&info, &mut canvas);
+            }
+            let fingerprint = fingerprint((width, height, place, folio), items.iter().chain(&decorations));
+            pages.push(Page { width, height, items, decorations, place, folio, fingerprint });
         }
         Layout { pages, fonts, diagnostics }
     }
@@ -321,17 +359,20 @@ fn heading_metrics(s: &Settings, h: &Heading) -> (Sp, Sp) {
 }
 
 /// 行の字形を表示リストに足すのに要るもの。
-struct Emit<'a> {
-    s: &'a Settings,
-    faces: &'a HashMap<FontId, Face>,
-    ja: FontId,
-    latin: FontId,
+pub(crate) struct Emit<'a> {
+    /// 行の組方向（ページの飾りの字は、文書と違う向きに組むことがある）。
+    pub direction: Direction,
+    /// 続くダッシュの間を罫で埋めるか（[`Rules::connect_dashes`]）。
+    pub connect_dashes: bool,
+    pub faces: &'a HashMap<FontId, Face>,
+    pub ja: FontId,
+    pub latin: FontId,
 }
 
 impl Emit<'_> {
     /// 確定した行一つの字形と罫を足す。`origin` は行頭の行の方向の位置、`center` は行の中心線、`ja_size` はその
     /// 段落の和文の字の大きさ（割注の組み直しに使う）。
-    fn line(
+    pub fn line(
         &self,
         para: &Para,
         p: &Paragraph,
@@ -340,10 +381,9 @@ impl Emit<'_> {
         ja_size: Sp,
         items: &mut Vec<DisplayItem>,
     ) {
-        let s = self.s;
         // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
         let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
-        shifts.extend(para::warichu_layout(para, set.start, set.last, &set.positions, s.direction, ja_size));
+        shifts.extend(para::warichu_layout(para, set.start, set.last, &set.positions, self.direction, ja_size));
         // 熟語の中で改行した熟語ルビを、この行の部分だけで組み直す。
         for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
             shifts.entry(gi).or_default().0 += d;
@@ -378,7 +418,7 @@ impl Emit<'_> {
                 let rotation = if g.rotated { Rotation::Clockwise90 } else { Rotation::Upright };
                 let inline = origin + pos + g.inline + shift_inline;
                 let block = center + g.block + shift_block;
-                let (x, y) = match s.direction {
+                let (x, y) = match self.direction {
                     Direction::Yoko => (inline, block),
                     Direction::Tate => (block, inline),
                 };
@@ -414,7 +454,7 @@ impl Emit<'_> {
                 let r = &mut open[k];
                 let (a, b) = para.glyph_text[gi as usize];
                 if g.role == RunRole::Text && a < b {
-                    let ink = (s.rules.connect_dashes && is_dash(&para.text[a as usize..b as usize]))
+                    let ink = (self.connect_dashes && is_dash(&para.text[a as usize..b as usize]))
                         .then(|| self.faces[&font].ink_box(g.gid))
                         .flatten()
                         .map(|(bx, by, w, h)| {
@@ -429,7 +469,7 @@ impl Emit<'_> {
                             }
                         });
                     if let (Some(prev), Some(cur)) = (dash, ink) {
-                        rules.extend(dash_join(prev, cur, s.direction, g.size));
+                        rules.extend(dash_join(prev, cur, self.direction, g.size));
                     }
                     dash = ink;
                 }
@@ -513,8 +553,11 @@ fn break_key(para: u128, measure: Sp, method: Method) -> u128 {
     h.digest128()
 }
 
-/// ページの内容のハッシュ。`frame` はページの大きさ、本の中の位置、ノンブル。
-fn fingerprint(frame: (Sp, Sp, Option<PagePlace>, Option<Folio>), items: &[DisplayItem]) -> u64 {
+/// ページの内容のハッシュ。`frame` はページの大きさ、本の中の位置、ノンブル。`items` は本文と飾り。
+fn fingerprint<'a>(
+    frame: (Sp, Sp, Option<PagePlace>, Option<Folio>),
+    items: impl Iterator<Item = &'a DisplayItem>,
+) -> u64 {
     let mut h = Xxh3::new();
     frame.hash(&mut h);
     for item in items {
