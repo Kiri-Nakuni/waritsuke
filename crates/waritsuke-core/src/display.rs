@@ -5,6 +5,7 @@
 use crate::doc::SourceSpan;
 use crate::font::{FontData, FontId};
 use crate::length::{Scaled, Sp};
+use crate::settings::FolioStyle;
 
 /// 組版の結果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,8 +29,83 @@ pub struct Page {
     pub width: Sp,
     pub height: Sp,
     pub items: Vec<DisplayItem>,
+    /// 本の中の位置と左右。ページなしのモードでは `None`。
+    pub place: Option<PagePlace>,
+    /// ノンブル。ページなしのモードと、ノンブルを付けないページでは `None`。
+    pub folio: Option<Folio>,
     /// ページの内容のハッシュ。前の結果と比べて、描き直すページを決めるのに使う。
     pub fingerprint: u64,
+}
+
+/// ページの本の中の位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PagePlace {
+    /// 本の中の物理的な位置（1 は最初の紙葉の表。[`crate::Pagination::first_page`] から数える）。
+    pub number: u32,
+    /// 見開きの左右。`number` と綴じ方から決まる。
+    pub side: PageSide,
+}
+
+impl PagePlace {
+    /// 紙葉の表（おもて）のページ（奇数ページ）か。
+    pub fn is_recto(self) -> bool {
+        self.number % 2 == 1
+    }
+}
+
+/// 見開きの左右。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageSide {
+    Left,
+    Right,
+}
+
+/// ノンブル（ページに印刷する番号）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Folio {
+    pub number: u32,
+    pub style: FolioStyle,
+}
+
+impl Folio {
+    /// 印刷する文字列。ローマ数字では 0 は空文字列、4000 以上はアラビア数字で書く。
+    pub fn label(self) -> String {
+        let n = self.number;
+        match self.style {
+            FolioStyle::Arabic => n.to_string(),
+            FolioStyle::Kanji => n
+                .to_string()
+                .chars()
+                .map(|d| ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'][d as usize - '0' as usize])
+                .collect(),
+            FolioStyle::RomanLower if n >= 4000 => n.to_string(),
+            FolioStyle::RomanLower => {
+                const R: [(u32, &str); 13] = [
+                    (1000, "m"),
+                    (900, "cm"),
+                    (500, "d"),
+                    (400, "cd"),
+                    (100, "c"),
+                    (90, "xc"),
+                    (50, "l"),
+                    (40, "xl"),
+                    (10, "x"),
+                    (9, "ix"),
+                    (5, "v"),
+                    (4, "iv"),
+                    (1, "i"),
+                ];
+                let (mut n, mut s) = (n, String::new());
+                for (v, r) in R {
+                    while n >= v {
+                        s.push_str(r);
+                        n -= v;
+                    }
+                }
+                s
+            }
+        }
+    }
 }
 
 /// 表示の要素。後の版で、罫、パス、画像を足す。

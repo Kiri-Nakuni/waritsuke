@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use waritsuke_core::{Engine, Layout, Mode, Page};
+use waritsuke_core::{Engine, Layout, Mode, Page, PageSide};
 
 use crate::paint::ffi::{paint_paper, paint_rules, paint_runs};
 use crate::paint::{PaintGlyph, PaintRun, page_rules, page_runs};
@@ -197,4 +197,19 @@ fn typeset(source: &Source, focus: Option<usize>, engine: &Mutex<Engine>) -> Res
     let doc = manuscript.into_document(|p| std::fs::read(base.join(p))).map_err(|e| format!("フォント：{e}"))?;
     let mut engine = engine.lock().map_err(|_| "エンジンが使えない".to_owned())?;
     Ok(Arc::new(engine.layout(&doc, Mode::Preview { focus })))
+}
+
+/// ページのノンブルの文字列。ページかノンブルがなければ空。
+pub fn folio_label(page: Option<&Page>) -> cxx_qt_lib::QString {
+    page.and_then(|p| p.folio).map_or_else(Default::default, |f| cxx_qt_lib::QString::from(f.label().as_str()))
+}
+
+/// ページの見開きの左右の名前（`"left"`・`"right"`）。ページか左右がなければ空。
+pub fn side_name(page: Option<&Page>) -> cxx_qt_lib::QString {
+    let name = match page.and_then(|p| p.place).map(|p| p.side) {
+        Some(PageSide::Left) => "left",
+        Some(PageSide::Right) => "right",
+        None => "",
+    };
+    cxx_qt_lib::QString::from(name)
 }

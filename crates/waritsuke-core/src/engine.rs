@@ -9,14 +9,15 @@ use std::hash::{Hash, Hasher};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph,
+    Rotation, Rule, RunRole,
 };
 use crate::doc::{Block, Document, Heading, Paragraph, SourceSpan};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
 use crate::para::{self, Ctx, FaceSel, Para};
-use crate::settings::{Direction, HeadingLineGap, LineSpacing, PageMode, Rules, Settings};
+use crate::settings::{Binding, Direction, HeadingLineGap, LineSpacing, PageMode, Pagination, Rules, Settings};
 use crate::shape::Face;
 
 /// 組み方。
@@ -207,7 +208,7 @@ impl Engine {
                 (page, k) = (page + 1, 0);
             } else if k > 0 && k + need == per_page && matches!(row, Row::Heading { .. }) && n + 1 < rows.len() {
                 // 行取りは収まるが、後ろに本文が入らない：次のページへ送る（縦組の偶数ページは置いておける）。
-                let even = geometry.paged.is_some() && s.direction == Direction::Tate && page % 2 == 1;
+                let even = s.direction == Direction::Tate && geometry.place(page).is_some_and(|p| !p.is_recto());
                 if !(even && s.rules.heading.keep_at_even_page_end) {
                     (page, k) = (page + 1, 0);
                 }
@@ -257,8 +258,9 @@ impl Engine {
         let mut pages = Vec::with_capacity(page_count);
         for (page_no, items) in items_of.into_iter().enumerate() {
             let (width, height) = geometry.page_size(used[page_no]);
-            let fingerprint = fingerprint(width, height, &items);
-            pages.push(Page { width, height, items, fingerprint });
+            let (place, folio) = (geometry.place(page_no), geometry.folio(page_no));
+            let fingerprint = fingerprint((width, height, place, folio), &items);
+            pages.push(Page { width, height, items, place, folio, fingerprint });
         }
         Layout { pages, fonts, diagnostics }
     }
@@ -466,7 +468,16 @@ struct Geometry {
     pitch: Sp,
     ja_size: Sp,
     lines_per_page: usize,
-    paged: Option<(Sp, Sp, Sp, Sp)>, // (紙の幅, 紙の高さ, 天, ノド)
+    paged: Option<Paged>,
+}
+
+/// ページありのモードの版面。
+struct Paged {
+    width: Sp,
+    height: Sp,
+    head: Sp,
+    gutter: Sp,
+    pagination: Pagination,
 }
 
 impl Geometry {
@@ -479,9 +490,10 @@ impl Geometry {
         };
         let measure = Sp(ja_size.0 * i64::from(s.page.chars_per_line));
         let (lines_per_page, paged) = match s.page.mode {
-            PageMode::Paged { paper, lines_per_page, head, gutter } => {
-                (lines_per_page as usize, Some((paper.width, paper.height, head, gutter)))
-            }
+            PageMode::Paged { paper, lines_per_page, head, gutter, pagination } => (
+                lines_per_page as usize,
+                Some(Paged { width: paper.width, height: paper.height, head, gutter, pagination }),
+            ),
             PageMode::Unpaged => (UNPAGED_CHUNK_LINES, None),
         };
         Geometry { direction: s.direction, measure, pitch, ja_size, lines_per_page, paged }
@@ -493,7 +505,7 @@ impl Geometry {
     }
 
     fn check(&self, s: &Settings) -> Option<String> {
-        let (w, h, head, gutter) = self.paged?;
+        let &Paged { width: w, height: h, head, gutter, .. } = self.paged.as_ref()?;
         let PageMode::Paged { lines_per_page, .. } = s.page.mode else { return None };
         let block = self.block_extent(lines_per_page as usize);
         let (need_w, need_h) = match self.direction {
@@ -503,20 +515,39 @@ impl Geometry {
         (need_w > w || need_h > h).then(|| "版面がページに収まらない".to_owned())
     }
 
+    /// ページ `page_no`（0 始まり）の本の中の位置。ページなしのモードでは `None`。
+    fn place(&self, page_no: usize) -> Option<PagePlace> {
+        let p = &self.paged.as_ref()?.pagination;
+        let number = p.first_page.saturating_add(u32::try_from(page_no).unwrap_or(u32::MAX));
+        let recto = number % 2 == 1;
+        let side = match (p.binding, recto) {
+            (Binding::Right, true) | (Binding::Left, false) => PageSide::Left,
+            (Binding::Right, false) | (Binding::Left, true) => PageSide::Right,
+        };
+        Some(PagePlace { number, side })
+    }
+
+    /// ページ `page_no`（0 始まり）のノンブル。
+    fn folio(&self, page_no: usize) -> Option<Folio> {
+        let p = &self.paged.as_ref()?.pagination;
+        let number = p.folio_start.saturating_add(u32::try_from(page_no).unwrap_or(u32::MAX));
+        Some(Folio { number, style: p.folio_style })
+    }
+
     /// ページ `page_no`（0 始まり）の `k` 行目の、行頭の行の方向の位置と、行の中心線の位置。
     fn line_origin(&self, page_no: usize, k: usize) -> (Sp, Sp) {
         let k = k as i64;
-        match (self.paged, self.direction) {
-            (Some((w, _, head, gutter)), Direction::Yoko) => {
-                // 左綴じ：奇数ページ（右ページ）はノドが左。
-                let x0 = if page_no % 2 == 0 { gutter } else { w - gutter - self.measure };
-                (x0, head + self.ja_size.half_() + Sp(self.pitch.0 * k))
+        // 版面はノドから測る：左ページはノドが右、右ページはノドが左。
+        let left = |place: Option<PagePlace>| place.is_some_and(|p| p.side == PageSide::Left);
+        match (&self.paged, self.direction) {
+            (Some(p), Direction::Yoko) => {
+                let x0 = if left(self.place(page_no)) { p.width - p.gutter - self.measure } else { p.gutter };
+                (x0, p.head + self.ja_size.half_() + Sp(self.pitch.0 * k))
             }
-            (Some((w, _, head, gutter)), Direction::Tate) => {
-                // 右綴じ：奇数ページ（左ページ）はノドが右。
+            (Some(p), Direction::Tate) => {
                 let block = self.block_extent(self.lines_per_page);
-                let right = if page_no % 2 == 0 { w - gutter } else { gutter + block };
-                (head, right - self.ja_size.half_() - Sp(self.pitch.0 * k))
+                let right = if left(self.place(page_no)) { p.width - p.gutter } else { p.gutter + block };
+                (p.head, right - self.ja_size.half_() - Sp(self.pitch.0 * k))
             }
             (None, Direction::Yoko) => (Sp::ZERO, Sp(self.pitch.0 * k) + self.pitch.half_()),
             (None, Direction::Tate) => {
@@ -528,8 +559,8 @@ impl Geometry {
 
     /// ページ（区画）の大きさ。区画は `n` 行。
     fn page_size(&self, n: usize) -> (Sp, Sp) {
-        match (self.paged, self.direction) {
-            (Some((w, h, _, _)), _) => (w, h),
+        match (&self.paged, self.direction) {
+            (Some(p), _) => (p.width, p.height),
             (None, Direction::Yoko) => (self.measure, Sp(self.pitch.0 * n as i64)),
             (None, Direction::Tate) => (Sp(self.pitch.0 * self.lines_per_page as i64), self.measure),
         }
@@ -575,10 +606,10 @@ fn break_key(para: u128, measure: Sp, method: Method) -> u128 {
     h.digest128()
 }
 
-fn fingerprint(w: Sp, hgt: Sp, items: &[DisplayItem]) -> u64 {
+/// ページの内容のハッシュ。`frame` はページの大きさ、本の中の位置、ノンブル。
+fn fingerprint(frame: (Sp, Sp, Option<PagePlace>, Option<Folio>), items: &[DisplayItem]) -> u64 {
     let mut h = Xxh3::new();
-    w.hash(&mut h);
-    hgt.hash(&mut h);
+    frame.hash(&mut h);
     for item in items {
         match item {
             DisplayItem::Glyphs(r) => {

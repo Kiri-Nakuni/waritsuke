@@ -1124,6 +1124,7 @@ fn heading_at_page_end() {
             lines_per_page: 4,
             head: Sp(10 * 65536),
             gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(direction),
         };
         s.rules.heading.keep_at_even_page_end = keep;
         let blocks = vec![
@@ -1194,4 +1195,79 @@ fn scripts() {
             .collect();
         assert_eq!(all.trim_start(), "面積m2とH2");
     }
+}
+
+/// ページの左右（JLReq §2.6.1）とノンブル：左右は本の中の物理的な位置と綴じ方で決まり、版面はノドから測る。
+/// ノンブルはページの数とは別に数える。
+#[test]
+fn page_sides_and_folios() {
+    use crate::{Binding, Folio, FolioStyle, PagePlace, PageSide, Pagination};
+    let Some(f) = fonts() else { return };
+    let gutter = Sp(10 * 65536);
+    let width = Sp(200 * 65536);
+    let layout = |direction, pagination: Pagination| {
+        let mut s = settings(f.clone(), direction, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width, height: Sp(200 * 65536) },
+            lines_per_page: 4,
+            head: Sp(10 * 65536),
+            gutter,
+            pagination,
+        };
+        let blocks = vec![
+            Block::Paragraph(para_of(vec![text("甲")])),
+            Block::BlankLines(3),
+            Block::Paragraph(para_of(vec![text("乙")])),
+        ];
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let places = |l: &crate::Layout| l.pages.iter().map(|p| p.place.map(|p| (p.number, p.side))).collect::<Vec<_>>();
+
+    // 縦組・右綴じ：1 ページ目は左ページで、ノドは右。最初の行（甲）は右端の近く。
+    let l = layout(Direction::Tate, Pagination::for_direction(Direction::Tate));
+    assert_eq!(places(&l), [Some((1, PageSide::Left)), Some((2, PageSide::Right))]);
+    let (x1, x2) = (glyph_of(&l, "甲").1, glyph_of(&l, "乙").1);
+    assert!(x1 > Sp(width.0 / 2) && x2 < Sp(width.0 / 2), "{x1:?} {x2:?}");
+    assert_eq!(l.pages[1].folio, Some(Folio { number: 2, style: FolioStyle::Arabic }));
+
+    // 2 ページ目から始めると左右が入れ替わる。ノンブルはページの位置と別に数える。
+    let p = Pagination {
+        first_page: 2,
+        folio_start: 5,
+        folio_style: FolioStyle::RomanLower,
+        ..Pagination::for_direction(Direction::Tate)
+    };
+    let l = layout(Direction::Tate, p);
+    assert_eq!(places(&l), [Some((2, PageSide::Right)), Some((3, PageSide::Left))]);
+    assert!(glyph_of(&l, "甲").1 < Sp(width.0 / 2));
+    assert_eq!(l.pages.iter().map(|p| p.folio.unwrap().label()).collect::<Vec<_>>(), ["v", "vi"]);
+    assert!(!l.pages[0].place.unwrap().is_recto());
+
+    // 横組・左綴じ：1 ページ目は右ページで、ノドは左。
+    let l = layout(Direction::Yoko, Pagination::for_direction(Direction::Yoko));
+    assert_eq!(places(&l), [Some((1, PageSide::Right)), Some((2, PageSide::Left))]);
+    assert_eq!(glyph_of(&l, "甲").1, gutter + Sp(10 * 65536)); // 字下げ一字
+    assert!(glyph_of(&l, "乙").1 > Sp(width.0 / 2));
+    // 横組を右綴じにする（縦組の本の後ろの索引など）：1 ページ目は左ページ。
+    let p = Pagination { binding: Binding::Right, ..Pagination::for_direction(Direction::Yoko) };
+    assert_eq!(layout(Direction::Yoko, p).pages[0].place, Some(PagePlace { number: 1, side: PageSide::Left }));
+
+    // ページなしのモードには左右もノンブルもない。
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Unpaged;
+    let blocks = vec![Block::Paragraph(para_of(vec![text("甲")]))];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    assert_eq!((l.pages[0].place, l.pages[0].folio), (None, None));
+}
+
+/// ノンブルの書き方。
+#[test]
+fn folio_labels() {
+    use crate::{Folio, FolioStyle};
+    let label = |number, style| Folio { number, style }.label();
+    assert_eq!(label(107, FolioStyle::Arabic), "107");
+    assert_eq!(label(107, FolioStyle::Kanji), "一〇七");
+    assert_eq!(label(1994, FolioStyle::RomanLower), "mcmxciv");
+    assert_eq!(label(4, FolioStyle::RomanLower), "iv");
+    assert_eq!(label(0, FolioStyle::RomanLower), "");
 }

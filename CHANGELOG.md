@@ -3,6 +3,24 @@
 版の付け方は [docs/requirements.md §4.1](docs/requirements.md)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+### 追加
+
+- ページの左右とノンブル（JLReq §2.6）：`Page::place`（本の中の物理的な位置 `PagePlace::number` と見開きの左右
+  `PageSide`）と `Page::folio`（ノンブル `Folio`。`Folio::label` で印刷する文字列：アラビア数字・漢数字の位取り・
+  ローマ数字の小文字）。ノンブルはページの数とは別に数える。ページなしのモードではどちらも `None`。
+- 設定 `PageMode::Paged::pagination`（`Pagination`：綴じ方 `Binding`、最初のページの位置 `first_page`、ノンブルの
+  始まり `folio_start` と書き方 `folio_style`。既定は `Pagination::for_direction`）。テスト用の記法のキー
+  `binding`・`firstpage`・`foliostart`・`folio`。
+- Qt：`pageLabel`・`pageSide`（`TypesetDocument` はページの番号を取る、`TypesetView` は今のページ）。
+
+### 変更
+
+- 版面のノドの側を、ページの番号の偶奇でなく見開きの左右から決める。縦組の偶数ページの末尾の見出し（§4.1.7）は、
+  本の中の位置で偶数ページかを決める。`firstpage` が偶数なら、組版の結果が変わる（今までと同じ結果は既定の 1）。
+- `PageMode::Paged` に `pagination` を足した（互換を壊す）。
+
 ## 0.6.0（2026-12-03）
 
 ### 追加

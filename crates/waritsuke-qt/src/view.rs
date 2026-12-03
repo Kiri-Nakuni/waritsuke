@@ -68,6 +68,14 @@ pub mod qobject {
         #[qinvokable]
         fn glyph_at(self: &TypesetView, x: f64, y: f64) -> i32;
 
+        /// 今のページのノンブルの文字列（ページの数とは別に数える）。ノンブルがなければ空。
+        #[qinvokable]
+        fn page_label(self: &TypesetView) -> QString;
+
+        /// 今のページの見開きの左右：`"left"`・`"right"`。ページなしのモードでは空。
+        #[qinvokable]
+        fn page_side(self: &TypesetView) -> QString;
+
         /// 今のページの本文の字の数。
         #[qinvokable]
         fn text_glyph_count(self: &TypesetView) -> i32;
@@ -249,6 +257,14 @@ impl qobject::TypesetView {
     fn glyph_at(&self, x: f64, y: f64) -> i32 {
         let Some(page) = self.page_ref() else { return -1 };
         glyph_at(page, self.view(), x, y).map_or(-1, |k| k as i32)
+    }
+
+    fn page_label(&self) -> QString {
+        crate::preview::folio_label(self.page_ref())
+    }
+
+    fn page_side(&self) -> QString {
+        crate::preview::side_name(self.page_ref())
     }
 
     fn text_glyph_count(&self) -> i32 {

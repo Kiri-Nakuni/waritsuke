@@ -47,6 +47,14 @@ pub mod qobject {
         #[qinvokable]
         fn reload(self: Pin<&mut TypesetDocument>);
 
+        /// `page` 番目のページのノンブルの文字列（ページの数とは別に数える）。ノンブルがなければ空。
+        #[qinvokable]
+        fn page_label(self: &TypesetDocument, page: i32) -> QString;
+
+        /// `page` 番目のページの見開きの左右：`"left"`・`"right"`。ページなしのモードでは空。
+        #[qinvokable]
+        fn page_side(self: &TypesetDocument, page: i32) -> QString;
+
         /// `page` 番目のページの大きさ（pt）。ページがなければ 0。
         #[qinvokable]
         fn page_width_pt(self: &TypesetDocument, page: i32) -> f64;
@@ -188,6 +196,14 @@ impl qobject::TypesetDocument {
     fn page(&self, page: i32) -> Option<&waritsuke_core::Page> {
         let layout = self.preview.layout.as_ref()?;
         usize::try_from(page).ok().and_then(|p| layout.pages.get(p))
+    }
+
+    fn page_label(&self, page: i32) -> QString {
+        crate::preview::folio_label(self.page(page))
+    }
+
+    fn page_side(&self, page: i32) -> QString {
+        crate::preview::side_name(self.page(page))
     }
 
     fn page_width_pt(&self, page: i32) -> f64 {

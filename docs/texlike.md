@@ -20,6 +20,10 @@
 | `paper` | `<幅> x <高さ>` | （`paged` で必須） | 紙の大きさ |
 | `lines` | 整数 | （`paged` で必須） | 行数 |
 | `head` / `gutter` | 長さ | （`paged` で必須） | 天 / ノド |
+| `binding` | `right`・`left` | 縦組は `right`、横組は `left` | 綴じ方。右綴じは奇数ページ（紙葉の表）が左ページ、左綴じは右ページ（JLReq §2.6.1） |
+| `firstpage` | 1 以上の整数 | `1` | 最初のページの本の中の位置（左右はこれで決まる） |
+| `foliostart` | 整数 | `firstpage` と同じ | 最初のページのノンブル（ページの位置とは別に数える） |
+| `folio` | `arabic`・`kanji`・`roman` | `arabic` | ノンブルの書き方（アラビア数字・漢数字の位取り・ローマ数字の小文字） |
 | `indent` | 長さ | `1zw` | 段落の字下げ |
 | `kinsoku` | `1`〜`4` | `3` | 禁則の段階（JLReq 附属書 C.3） |
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
@@ -41,6 +45,9 @@
 | `widow` | 整数 | `0` | 段落の最終行の字数の下限（JLReq §3.5.4）。最終行の字の幅の和がこの字数より短くなる分け方を避ける（`0` で避けない） |
 | `hyphenate` | `true`・`false` | `true` | 欧文の語の中で、ハイフンを付けて改行するか（英語の Liang のパターン） |
 | `jafont` / `font` | パス | （必須） | 和文 / 欧文のフォント（原稿からの相対パスも可） |
+
+`binding`・`firstpage`・`foliostart`・`folio` は `mode = paged` だけで指定できる。ノンブルは今はページに描かず、
+`Page::folio`（Qt では `pageLabel`）で読むだけ。
 
 長さの単位は TeX82 の `pt pc in bp cm mm dd cc sp`、pTeX の `Q H`、相対単位の `zw zh em ex`。換算と丸めは
 TeX・pTeX と同じ。

@@ -4,9 +4,9 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    BracketOverhang, Direction, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang,
-    Length, LineSpacing, PageMode, PaperSize, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach,
-    RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
+    Binding, BracketOverhang, Direction, FolioStyle, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod,
+    KinsokuLevel, Lang, Length, LineSpacing, PageMode, Pagination, PaperSize, Reduction, RubyLineEdge, RubyOverhang,
+    RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -80,6 +80,10 @@ struct Raw {
     lines: Option<u32>,
     head: Option<Sp>,
     gutter: Option<Sp>,
+    binding: Option<Binding>,
+    first_page: Option<u32>,
+    folio_start: Option<u32>,
+    folio_style: Option<FolioStyle>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -148,6 +152,26 @@ impl Raw {
             "chars" => put(&mut self.chars, uint()?, dup),
             "head" => put(&mut self.head, abs(value)?, dup),
             "gutter" => put(&mut self.gutter, abs(value)?, dup),
+            "binding" => put(
+                &mut self.binding,
+                choose(key, value, &[("right", Binding::Right), ("left", Binding::Left)]).map_err(&err)?,
+                dup,
+            ),
+            "firstpage" => match uint()? {
+                0 => Err(err("`firstpage` は 1 以上".into())),
+                n => put(&mut self.first_page, n, dup),
+            },
+            "foliostart" => put(&mut self.folio_start, uint()?, dup),
+            "folio" => put(
+                &mut self.folio_style,
+                choose(
+                    key,
+                    value,
+                    &[("arabic", FolioStyle::Arabic), ("kanji", FolioStyle::Kanji), ("roman", FolioStyle::RomanLower)],
+                )
+                .map_err(&err)?,
+                dup,
+            ),
             "baselineskip" => put(&mut self.pitch, parse_length(value).map_err(&err)?, dup),
             "leading" => put(&mut self.leading, parse_length(value).map_err(&err)?, dup),
             "kinsoku" => {
@@ -290,12 +314,21 @@ impl Raw {
                 LineSpacing::Pitch(l)
             }
         };
+        let direction = self.direction.unwrap_or(Direction::Tate);
         let mode = if self.paged.unwrap_or(true) {
+            let default = Pagination::for_direction(direction);
+            let first_page = self.first_page.unwrap_or(default.first_page);
             PageMode::Paged {
                 paper: required(self.paper, "paper", &mut report),
                 lines_per_page: required(self.lines, "lines", &mut report),
                 head: required(self.head, "head", &mut report),
                 gutter: required(self.gutter, "gutter", &mut report),
+                pagination: Pagination {
+                    binding: self.binding.unwrap_or(default.binding),
+                    first_page,
+                    folio_start: self.folio_start.unwrap_or(first_page),
+                    folio_style: self.folio_style.unwrap_or(default.folio_style),
+                },
             }
         } else {
             let given = [
@@ -303,6 +336,10 @@ impl Raw {
                 (self.lines.is_some(), "lines"),
                 (self.head.is_some(), "head"),
                 (self.gutter.is_some(), "gutter"),
+                (self.binding.is_some(), "binding"),
+                (self.first_page.is_some(), "firstpage"),
+                (self.folio_start.is_some(), "foliostart"),
+                (self.folio_style.is_some(), "folio"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));
@@ -311,7 +348,7 @@ impl Raw {
         };
         FrontMatter {
             lang: self.lang.unwrap_or(Lang::Ja),
-            direction: self.direction.unwrap_or(Direction::Tate),
+            direction,
             font_size: self.font_size.unwrap_or(Sp::PT.scale(Scaled(10 * 65536))),
             ja_font_scale: self.ja_font_scale.unwrap_or(Scaled::ONE),
             mode,

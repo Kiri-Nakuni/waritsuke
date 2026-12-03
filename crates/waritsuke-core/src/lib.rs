@@ -20,7 +20,8 @@ mod shape;
 mod tests;
 
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph,
+    Rotation, Rule, RunRole,
 };
 pub use doc::{
     Align, Block, Document, Heading, Inline, InlineKind, Paragraph, ParagraphStyle, Ruby, RubyKind, RubyPair,
@@ -31,7 +32,7 @@ pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    BracketOverhang, Direction, FontSet, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang,
-    LineSpacing, PageMode, PageSpec, PaperSize, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings,
-    TcyFit,
+    Binding, BracketOverhang, Direction, FolioStyle, FontSet, GroupRubySpacing, HeadingLineGap, HeadingRules,
+    JukugoMethod, Lang, LineSpacing, PageMode, PageSpec, Pagination, PaperSize, RubyLineEdge, RubyOverhang, RubyReach,
+    RubyRules, Rules, Settings, TcyFit,
 };

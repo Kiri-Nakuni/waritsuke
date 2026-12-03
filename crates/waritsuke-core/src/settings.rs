@@ -280,9 +280,58 @@ pub enum PageMode {
         head: Sp,
         /// ノド（綴じ側の端から版面までの距離）。
         gutter: Sp,
+        /// ページの左右とノンブル。
+        pagination: Pagination,
     },
     /// 行を途切れなく並べる（スクロール表示）。
     Unpaged,
+}
+
+/// ページの左右とノンブルの決め方（JLReq §2.6）。
+///
+/// ページには二つの番号がある。一つは本の中の物理的な位置（紙葉の表を奇数とする通し番号。左右はこれと
+/// 綴じ方で決まる）で、もう一つはノンブル（ページに印刷する番号）。ノンブルは物理的な位置とは別に数える
+/// （別ノンブル、ノンブルを付けないページなどのため）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pagination {
+    pub binding: Binding,
+    /// 最初のページの、本の中の物理的な位置（1 は最初の紙葉の表）。奇数なら表（おもて）のページ。
+    pub first_page: u32,
+    /// 最初のページのノンブルの番号。
+    pub folio_start: u32,
+    pub folio_style: FolioStyle,
+}
+
+impl Pagination {
+    /// 書字方向に合う既定：縦組は右綴じ、横組は左綴じ。最初のページは 1 ページ目で、ノンブルは 1 から
+    /// アラビア数字。
+    pub fn for_direction(direction: crate::Direction) -> Pagination {
+        let binding = match direction {
+            crate::Direction::Tate => Binding::Right,
+            crate::Direction::Yoko => Binding::Left,
+        };
+        Pagination { binding, first_page: 1, folio_start: 1, folio_style: FolioStyle::Arabic }
+    }
+}
+
+/// 綴じ方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Binding {
+    /// 右綴じ（縦組の本）。表のページは左ページ。
+    Right,
+    /// 左綴じ（横組の本）。表のページは右ページ。
+    Left,
+}
+
+/// ノンブルの数字の書き方（JLReq §2.6.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FolioStyle {
+    /// アラビア数字（1, 2, 3）。
+    Arabic,
+    /// 漢数字の位取り（一、二、…、一〇、一一）。縦に組むノンブル向け。
+    Kanji,
+    /// ローマ数字の小文字（i, ii, iii）。前付けの別ノンブル向け。
+    RomanLower,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

@@ -1,8 +1,8 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Block, Direction, Document, InlineKind, Lang, Length, LineSpacing, PageMode, PaperSize, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, Sp, TcyPart,
+    Binding, Block, Direction, Document, FolioStyle, InlineKind, Lang, Length, LineSpacing, PageMode, Pagination,
+    PaperSize, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, Sp, TcyPart,
 };
 use waritsuke_texlike::{ParseError, parse};
 
@@ -47,7 +47,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<RubyPair> {
 #[test]
 fn front_matter_full() {
     let src = "---\n# 注釈\nlang = en\ndirection = yoko\nfontsize = 13Q\njafontscale = 0.962216\n\
-               paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nchars = 40\nleading = 0.75zw\n\
+               paper = 105mm x 173mm\nlines = 16\nhead = 15mm\ngutter = 12mm\nbinding = right\nfirstpage = 2\nfolio = kanji\nchars = 40\nleading = 0.75zw\n\
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
@@ -63,6 +63,12 @@ fn front_matter_full() {
             lines_per_page: 16,
             head: Sp(2797019),   // TeX: 15mm
             gutter: Sp(2237615), // TeX: 12mm
+            pagination: Pagination {
+                binding: Binding::Right,
+                first_page: 2,
+                folio_start: 2,
+                folio_style: FolioStyle::Kanji,
+            },
         }
     );
     assert_eq!(s.page.chars_per_line, 40);
