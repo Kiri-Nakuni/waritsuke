@@ -5,8 +5,12 @@
 
 ## 未公開
 
+## 0.7.0（2026-12-03）
+
 ### 追加
 
+- CI（GitHub Actions）：整形、clippy、試験（Linux は Qt 6.8 と 6.10、Windows・macOS は Qt 6.10）、
+  `cargo-semver-checks` による版の上げ方の検査。
 - ページの左右とノンブル（JLReq §2.6）：`Page::place`（本の中の物理的な位置 `PagePlace::number` と見開きの左右
   `PageSide`）と `Page::folio`（ノンブル `Folio`。`Folio::label` で印刷する文字列：アラビア数字・漢数字の位取り・
   ローマ数字の小文字）。ノンブルはページの数とは別に数える。ページなしのモードではどちらも `None`。

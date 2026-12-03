@@ -1,0 +1,78 @@
+# 整形・clippy・試験（docs/requirements.md §4）と、版の上げ方の検査（§4.1）。
+#
+# 組版の試験は原ノ味明朝と TeX Gyre Termes を使い、なければ黙って飛ばす。CI では必ず CTAN から取ってきて、
+# 環境変数で渡す（取れなければ失敗する）。
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  test:
+    name: test (${{ matrix.os }}, Qt ${{ matrix.qt }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Qt 6 の最も古い保守中の LTS と最新の版（§4）。Windows・macOS は最新だけ。
+          - { os: ubuntu-latest, qt: "6.8.*" }
+          - { os: ubuntu-latest, qt: "6.10.*" }
+          - { os: windows-latest, qt: "6.10.*" }
+          - { os: macos-latest, qt: "6.10.*" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: qt-${{ matrix.qt }}
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt }}
+          cache: true
+      - name: Test fonts
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/fonts"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/ja.otf" https://mirrors.ctan.org/fonts/haranoaji/HaranoAjiMincho-Regular.otf
+          curl -fsSL --retry 3 -o "$dir/latin.otf" https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-regular.otf
+          echo "WARITSUKE_TEST_JA_FONT=$dir/ja.otf" >> "$GITHUB_ENV"
+          echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  semver:
+    # Qt の層は Qt が要るので除く。基準は直前の版のタグ。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: Check version bump
+        shell: bash
+        run: |
+          base=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
+          cargo semver-checks --workspace --exclude waritsuke-qt --baseline-rev "$base"
