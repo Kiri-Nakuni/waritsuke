@@ -13,29 +13,53 @@
 //! - 環境：`\begin{quote}[size=0.8, leading=0.5zw, start=2zw, end=0zw]` 〜 `\end{quote}`（別行の引用。中は段落だけ）。
 //! - 命令：`\footnote{中身}`・`\endnote{中身}`・`\sidenote{中身}`・`\headnote{中身}`（注。中身は本文と同じに書け、空行で段落を分ける。
 //!   注の中に注は書けない）、`\endnotes`（ここに後注を置く）。
-//! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
+//! - 命令：`\textstyle{family=sans, weight=bold, shape=italic, size=1.2, raise=0.2zw}{中身}`（書体。キーはどれも
+//!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
+//!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`、`\textgt` は `gothic`、`\textmc` は主のファミリー）、
+//!   `\raise{長さ}{中身}`（`raise=長さ` の略記）。中身は本文と同じに書け、入れ子にできる。
+//! - 添え字：`a^2`・`a_i`（直前の字が親文字）、`a^1_2`（上下に重ねる）、`a^1{}_2`（空の `{}` で区切って横に
+//!   並べる）、`^^1__2x`（x の前に付ける）、`{xy}^2`（`{}` でまとめた親文字）。添え字は一字か `{…}`。
+//! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`、`\^`、`\_`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, HeadingSpan, Inline, InlineKind, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
+    TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
 use crate::dimen::{parse_length, parse_scaled};
+use crate::heading::{HeadingLevels, HeadingSpec, level_of};
+use crate::style::{StyleDelta, StyleKeys};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut Vec<ParseError>) -> Vec<Block> {
+pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Vec<Block> {
     let mut sc = Scanner { src, pos: start };
-    let mut b = Builder { direction: Some(direction), ..Builder::default() };
+    let mut b = Builder { levels: defaults.headings.clone(), align: defaults.align, ..Builder::default() };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
     if let Some((_, at, end)) = &b.quote {
         errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
         b.end_quote();
     }
+    if let Some(t) = &b.title_page {
+        errors.push(ParseError::new(t.at, t.end, "`\\begin{titlepage}` に対応する `\\end{titlepage}` がない"));
+        if let Err(e) = b.end_title_page() {
+            errors.push(e);
+        }
+    }
     b.blocks
+}
+
+/// フロントマターで決まる本文の既定。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyDefaults {
+    /// 見出しの階層ごとの既定。
+    pub headings: HeadingLevels,
+    /// 見出しでない段落のそろえ（`\para{align=…}` で段落ごとに上書きする）。
+    pub align: Align,
 }
 
 /// `sc` の末尾まで読んで `b` に足す。
@@ -57,6 +81,21 @@ fn run(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) {
             }
             '\\' => {
                 if let Err(e) = command(sc, b, errors) {
+                    errors.push(e);
+                }
+            }
+            '^' | '_' => {
+                if let Err(e) = scripts(sc, b) {
+                    errors.push(e);
+                    // 誤りでも先へ進める（同じ所を読み続けない）。
+                    if sc.pos == at {
+                        sc.bump();
+                    }
+                }
+            }
+            // `{…}` の後ろに添え字があれば、その中身を親文字にする。
+            '{' if group_base(sc).is_some() => {
+                if let Err(e) = scripts(sc, b) {
                     errors.push(e);
                 }
             }
@@ -128,6 +167,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                         RubyKind::Group { base, .. } => base.clone(),
                         RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
                     },
+                    TcyPart::Scripted(s) => s.text(),
                 })
                 .collect();
             if text.is_empty() {
@@ -184,8 +224,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "begin" | "end" => {
             let env = read_arg(sc, false)?.pieces.concat();
+            if env == "titlepage" {
+                return title_page(sc, b, name == "end", at);
+            }
             if env != "quote" {
-                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote` だけ）")));
+                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote`・`titlepage`）")));
             }
             if name == "end" {
                 if b.quote.is_none() {
@@ -208,10 +251,41 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "引用の中に見出しは書けない"));
             }
             let arg = read_arg(sc, false)?.pieces.concat();
-            let h = heading_options(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
-            if b.heading.replace(h).is_some() {
+            let level = level_of(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let mut spec = b.levels.spec(level);
+            spec.apply(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.heading.replace((level, spec)).is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\heading` が一つの段落に二度ある"));
             }
+            Ok(())
+        }
+        "subtitle" => {
+            let (from, to) = balanced_arg(sc)?;
+            let Some((_, spec)) = &b.heading else {
+                return Err(ParseError::new(at, sc.pos, "`\\subtitle` は `\\heading` の後ろに書く"));
+            };
+            if b.subtitle.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\subtitle` が一つの見出しに二度ある"));
+            }
+            if spec.form == waritsuke_core::HeadingForm::RunIn {
+                return Err(ParseError::new(at, sc.pos, "同行見出しに副題は付けられない"));
+            }
+            // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体。
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            let mut nb = Builder {
+                levels: b.levels.clone(),
+                align: b.align,
+                in_note: b.in_note,
+                base_face: Some(spec.inline_style()),
+                ..Builder::default()
+            };
+            run(&mut inner, &mut nb, errors);
+            nb.end_paragraph();
+            let mut blocks = nb.blocks.into_iter();
+            let (Some(Block::Paragraph(p)), None) = (blocks.next(), blocks.next()) else {
+                return Err(ParseError::new(at, sc.pos, "副題は空でない段落一つ"));
+            };
+            b.subtitle = Some(p);
             Ok(())
         }
         "sup" | "sub" | "subsup" => {
@@ -232,7 +306,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let chars: Vec<char> =
                 [Some(&base), sub.as_ref(), sup.as_ref()].into_iter().flatten().flat_map(|s| s.chars()).collect();
             let (first, last) = (chars.first().copied(), chars.last().copied());
-            b.push_inline(InlineKind::Scripted { base, sub, sup }, span(at, sc.pos), first, last);
+            // `\subsup` は下付き・上付きの順に横に並べる。
+            let after = sub.into_iter().map(ScriptColumn::sub).chain(sup.map(ScriptColumn::sup)).collect();
+            b.push_inline(
+                InlineKind::Scripted(Scripts { base, before: Vec::new(), after }),
+                span(at, sc.pos),
+                first,
+                last,
+            );
             Ok(())
         }
         "par" => {
@@ -310,7 +391,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             // 引数の中は本文と同じに読む（命令を書ける。空行で段落を分ける）。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
-            let mut nb = Builder { direction: b.direction, in_note: true, ..Builder::default() };
+            let mut nb = Builder { levels: b.levels.clone(), align: b.align, in_note: true, ..Builder::default() };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
             let mut body = Vec::new();
@@ -326,12 +407,40 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.push_inline(InlineKind::Note(Note { kind, body }), span(at, sc.pos), None, None);
             Ok(())
         }
+        "nofolio" => {
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\nofolio` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::NoFolio);
+            Ok(())
+        }
         "endnotes" => {
             if b.quote.is_some() || b.in_note {
                 return Err(ParseError::new(at, sc.pos, "後注は引用・注の中に置けない"));
             }
             b.end_paragraph();
             b.blocks.push(Block::Endnotes);
+            Ok(())
+        }
+        "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt"
+        | "textmc" | "textgt" | "raise" => {
+            let delta = if name == "textstyle" || name == "raise" {
+                let arg = read_arg(sc, false)?.pieces.concat();
+                let arg = if name == "raise" { format!("raise={arg}") } else { arg };
+                StyleDelta::parse(&arg, StyleKeys::All).map_err(|m| ParseError::new(at, sc.pos, m))?
+            } else {
+                StyleDelta::shorthand(name).expect("略記の命令")
+            };
+            let style = b.inline_style.then(&delta).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
+            // 中身は本文と同じに読み、書体だけを替える。
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
             Ok(())
         }
         "warichu" => {
@@ -354,6 +463,128 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             Err(ParseError::new(at, sc.pos, format!("知らない命令：`\\{name}`")))
         }
+    }
+}
+
+/// `sc` の位置の `{…}` の後ろに後ろの添え字（`^`・`_`。`^^`・`__` ではない）が続けば、その中身。
+fn group_base(sc: &Scanner<'_>) -> Option<String> {
+    let mut probe = Scanner { src: sc.src, pos: sc.pos };
+    let arg = read_arg(&mut probe, false).ok()?.pieces.concat();
+    (!arg.is_empty() && single_mark(&sc.src[probe.pos..]).is_some()).then_some(arg)
+}
+
+/// `rest` が一つだけの `^`・`_` で始まれば、上付きか。
+fn single_mark(rest: &str) -> Option<bool> {
+    let mut cs = rest.chars();
+    let c = cs.next()?;
+    (matches!(c, '^' | '_') && cs.next() != Some(c)).then_some(c == '^')
+}
+
+/// `rest` が `^^`・`__` で始まれば、上付きか。
+fn double_mark(rest: &str) -> Option<bool> {
+    if rest.starts_with("^^") {
+        Some(true)
+    } else if rest.starts_with("__") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 添え字（JLReq §3.7.1）。`sc` は `^`・`_`（直前の字が親文字）、`^^`・`__`（前に付く添え字。後ろの字が親文字）、
+/// または後ろに添え字の続く `{…}`（中身が親文字）の位置にある。
+///
+/// - `a^1_2`・`a_2^1`：上下に重ねる。`a^1{}_2`：空の `{}` で区切り、書いた順に横に並べる。
+/// - `^^1__2x`：x の前に重ねる。`^^1{}__2x`：前の列を外側から書く（`2` が x に近い）。
+/// - 添え字・前の添え字の親文字は一字か `{…}`。
+fn scripts(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
+    let mut start = sc.pos;
+    let scripts = read_scripts(sc, || {
+        b.pop_char().map(|(c, at)| {
+            start = at;
+            c
+        })
+    })?;
+    let chars = |c: &ScriptColumn| c.sup.clone().into_iter().chain(c.sub.clone()).collect::<String>();
+    let first = scripts.before.last().map(chars).unwrap_or_else(|| scripts.base.clone()).chars().next();
+    let last = scripts.after.last().map(chars).unwrap_or_else(|| scripts.base.clone()).chars().last();
+    // 親文字は書きかけの文字列から取り出したので、空白の扱いはそのまま続ける。
+    b.push_inline(InlineKind::Scripted(scripts), span(start, sc.pos), first, last);
+    Ok(())
+}
+
+/// 添え字を一つ読む（[`scripts`] の書き方）。`^`・`_` で始まれば、`prev` で直前の字を取り出して親文字にする。
+fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<Scripts, ParseError> {
+    let at = sc.pos;
+    let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
+    let (base, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
+        let mut before = script_columns(sc, true)?;
+        before.reverse();
+        let base = script_arg(sc).map_err(|m| err(sc, &format!("前に付く添え字の親文字：{m}")))?;
+        (base, before)
+    } else if sc.peek() == Some('{') {
+        (read_arg(sc, false)?.pieces.concat(), Vec::new())
+    } else {
+        let c = prev().ok_or_else(|| err(sc, "添え字の親文字がない（直前に字がない）"))?;
+        (c.to_string(), Vec::new())
+    };
+    let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
+    Ok(Scripts { base, before, after })
+}
+
+/// 添え字の列を、書いた順に読む（`double` なら `^^`・`__`）。空の `{}` で次の列に移る。後ろの添え字の後ろの
+/// 空の `{}`（区切りでないもの）は、添え字の終わりとして読み捨てる。
+fn script_columns(sc: &mut Scanner<'_>, double: bool) -> Result<Vec<ScriptColumn>, ParseError> {
+    let mark = |rest: &str| if double { double_mark(rest) } else { single_mark(rest) };
+    let n = if double { 2 } else { 1 };
+    let mut cols = vec![ScriptColumn::default()];
+    loop {
+        let at = sc.pos;
+        let rest = &sc.src[sc.pos..];
+        if let Some(sup) = mark(rest) {
+            sc.pos += n;
+            let t = script_arg(sc).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let col = cols.last_mut().expect("空でない");
+            let slot = if sup { &mut col.sup } else { &mut col.sub };
+            if slot.replace(t).is_some() {
+                let what = if sup { "上付き" } else { "下付き" };
+                return Err(ParseError::new(at, sc.pos, format!("一つの列に{what}が二つある（`{{}}` で区切る）")));
+            }
+        } else if let Some(after) = rest.strip_prefix("{}") {
+            sc.pos += 2;
+            if mark(after).is_some() {
+                cols.push(ScriptColumn::default());
+            } else if double {
+                return Err(ParseError::new(at, sc.pos, "前に付く添え字の後ろの `{}` の後ろに親文字がない"));
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(cols)
+}
+
+/// 添え字・前の添え字の親文字一つ：一字（エスケープも可）か `{…}`（中は文字列だけ）。
+fn script_arg(sc: &mut Scanner<'_>) -> Result<String, String> {
+    match sc.peek() {
+        Some('{') => {
+            let t = read_arg(sc, false).map_err(|e| e.message)?.pieces.concat();
+            if t.is_empty() { Err("中身が空".into()) } else { Ok(t) }
+        }
+        Some('\\') => {
+            sc.bump();
+            match sc.bump() {
+                Some(c) if is_escapable(c) => Ok(c.to_string()),
+                _ => Err("命令は書けない（`{…}` に文字列を書く）".into()),
+            }
+        }
+        Some(c) if !c.is_whitespace() && !matches!(c, '}' | '^' | '_') => {
+            sc.bump();
+            Ok(c.to_string())
+        }
+        _ => Err("字がない".into()),
     }
 }
 
@@ -429,7 +660,7 @@ fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError>
 /// `\para` の引数：`キー=値` をコンマで区切った列。キーは `align`（`justify`・`start`・`center`・`end`・
 /// `distribute`）、`start`（字下げ）、`end`（字上げ）、`first`（先頭行の字下げ。字下げからの量）。
 /// `\para` の引数を読み、`base` に重ねる。
-fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<ParagraphStyle, String> {
+pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<ParagraphStyle, String> {
     let mut style = base;
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -476,6 +707,15 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     let mut text = String::new();
     loop {
         let here = sc.pos;
+        // 添え字（JLReq §3.7.1 の注）。`^`・`_` の親文字は直前の字。
+        if matches!(sc.peek(), Some('^' | '_')) || (sc.peek() == Some('{') && group_base(sc).is_some()) {
+            let scripts = read_scripts(sc, || text.pop()).inspect_err(|_| skip_to_close(sc, 0))?;
+            if !text.is_empty() {
+                parts.push(TcyPart::Text(std::mem::take(&mut text)));
+            }
+            parts.push(TcyPart::Scripted(scripts));
+            continue;
+        }
         let Some(c) = sc.bump() else {
             return Err(ParseError::new(at, sc.pos, "引数の終わりの `}` がない"));
         };
@@ -539,7 +779,7 @@ fn skip_to_close(sc: &mut Scanner<'_>, mut depth: usize) {
 }
 
 fn is_escapable(c: char) -> bool {
-    matches!(c, '{' | '}' | '|' | '/' | '\\')
+    matches!(c, '{' | '}' | '|' | '/' | '\\' | '^' | '_')
 }
 
 /// 命令の引数（`{…}`）の中身。
@@ -659,15 +899,29 @@ struct Builder {
     /// 段落の整形（`\para`）と、その引数（見出しの既定に重ね直すため）。
     style: Option<(ParagraphStyle, String)>,
     /// 見出しの指定（`\heading`）。
-    heading: Option<HeadingOptions>,
-    /// 書字方向（見出しの既定のため。`None` は縦組）。
-    direction: Option<Direction>,
+    heading: Option<(u8, HeadingSpec)>,
+    /// 見出しの階層ごとの既定。
+    levels: HeadingLevels,
+    /// 見出しでない段落のそろえの既定。
+    align: Align,
+    /// 見出しの副題（`\subtitle`）。
+    subtitle: Option<Paragraph>,
+    /// 見出しでない段落の既定の書体（副題の中身を読むとき、見出しの書体）。`None` は主の書体。
+    base_face: Option<InlineStyle>,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
+    /// 書きかけの扉（`\begin{titlepage}`）。
+    title_page: Option<OpenTitlePage>,
     /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。
     in_note: bool,
+    /// 今の書体（`\textstyle` などの中）。段落の終わりに、段落の既定の書体（見出しなら階層の書体）に重ねる。
+    inline_style: StyleDelta,
+    /// `inlines` の要素ごとの書体。
+    styles: Vec<StyleDelta>,
+    /// 書きかけの文字列の最後の字の、原稿での始まり（添え字の親文字として取り出すため）。
+    last_start: usize,
 }
 
 impl Builder {
@@ -690,9 +944,22 @@ impl Builder {
     }
 
     fn push_char(&mut self, c: char, start: usize, end: usize) {
+        self.last_start = start;
         self.resolve_ws(Some(c));
         self.append_text(c, span(start, end));
         self.last_char = Some(c);
+    }
+
+    /// 書きかけの文字列の最後の字を、添え字の親文字として取り出す（字と、その原稿での始まり）。直前が字でなければ
+    /// （空白・命令の後ろ）`None`。
+    fn pop_char(&mut self) -> Option<(char, usize)> {
+        if self.pending_ws.is_some() || self.last_char.is_none() {
+            return None;
+        }
+        let c = self.text.pop()?;
+        self.text_span.end = self.last_start as u32;
+        self.last_char = self.text.chars().last();
+        Some((c, self.last_start))
     }
 
     fn append_text(&mut self, c: char, s: SourceSpan) {
@@ -708,14 +975,16 @@ impl Builder {
     fn push_inline(&mut self, kind: InlineKind, source: SourceSpan, first: Option<char>, last: Option<char>) {
         self.resolve_ws(first);
         self.flush_text();
-        self.inlines.push(Inline { kind, source });
+        self.inlines.push(Inline::new(kind, source));
+        self.styles.push(self.inline_style.clone());
         self.last_char = last;
     }
 
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
-            self.inlines.push(Inline { kind: InlineKind::Text(text), source: self.text_span });
+            self.inlines.push(Inline::new(InlineKind::Text(text), self.text_span));
+            self.styles.push(self.inline_style.clone());
         }
     }
 
@@ -739,9 +1008,10 @@ impl Builder {
         self.flush_text();
         self.pending_ws = None;
         self.last_char = None;
-        let heading =
-            self.heading.take().map(|h| (h, heading_defaults(h.level, self.direction.unwrap_or(Direction::Tate))));
-        let base = heading.map_or_else(ParagraphStyle::default, |(_, (style, ..))| style);
+        let heading = self.heading.take();
+        let base = heading
+            .as_ref()
+            .map_or_else(|| ParagraphStyle { align: self.align, ..ParagraphStyle::default() }, |(_, h)| h.style);
         // `\para` の引数は読んだときに確かめてある。
         let mut style = match self.style.take() {
             Some((_, arg)) => paragraph_style(&arg, base).unwrap_or(base),
@@ -750,8 +1020,17 @@ impl Builder {
         if std::mem::take(&mut self.noindent) {
             style.first_indent = Some(Length::default());
         }
-        if !self.inlines.is_empty() {
-            let inlines = std::mem::take(&mut self.inlines);
+        // 要素ごとの書体を、段落の既定の書体に当てる。
+        let face = match &heading {
+            Some((_, h)) => h.inline_style(),
+            None => self.base_face.clone().unwrap_or_default(),
+        };
+        let subtitle = self.subtitle.take();
+        let mut inlines = std::mem::take(&mut self.inlines);
+        for (i, d) in inlines.iter_mut().zip(std::mem::take(&mut self.styles)) {
+            i.style = d.apply(&face);
+        }
+        if !inlines.is_empty() {
             let paragraph = Paragraph { inlines, style };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
@@ -759,13 +1038,23 @@ impl Builder {
             }
             self.blocks.push(match heading {
                 None => Block::Paragraph(paragraph),
-                Some((h, (_, size, lines))) => Block::Heading(Heading {
-                    paragraph,
-                    level: h.level,
-                    size: h.size.unwrap_or(size),
-                    lines: h.lines.unwrap_or(lines),
-                    span: h.span,
-                }),
+                Some((level, h)) => {
+                    let subtitle = subtitle.map(|mut p| {
+                        p.style = h.subtitle_style(p.style);
+                        Subtitle { paragraph: p, size: h.subtitle_size() }
+                    });
+                    Block::Heading(Heading {
+                        paragraph,
+                        level,
+                        size: h.size,
+                        lines: h.lines,
+                        span: h.span,
+                        subtitle,
+                        form: h.form,
+                        punctuation: h.punct,
+                        lines_after_heading: h.afterlines,
+                    })
+                }
             });
         }
     }
@@ -780,6 +1069,83 @@ impl Builder {
         {
             self.blocks.push(Block::Quote(q));
         }
+    }
+}
+
+/// 書きかけの扉。中身は `Builder::blocks` の `start` から後ろに積み、`\end{titlepage}` で取り出す。
+#[derive(Debug)]
+struct OpenTitlePage {
+    kind: TitlePageKind,
+    folio: bool,
+    start: usize,
+    /// `\begin{titlepage}[…]` の範囲。
+    at: usize,
+    end: usize,
+}
+
+/// `\begin{titlepage}[kind=…, folio=…]`・`\end{titlepage}` を読む。
+fn title_page(sc: &mut Scanner<'_>, b: &mut Builder, end: bool, at: usize) -> Result<(), ParseError> {
+    if end {
+        if b.title_page.is_none() {
+            return Err(ParseError::new(at, sc.pos, "`\\end{titlepage}` に対応する `\\begin{titlepage}` がない"));
+        }
+        if b.quote.is_some() {
+            return Err(ParseError::new(at, sc.pos, "引用を閉じずに扉を閉じた"));
+        }
+        return b.end_title_page();
+    }
+    let opts = read_option(sc)?.unwrap_or_default();
+    let (kind, folio) = title_page_options(&opts).map_err(|m| ParseError::new(at, sc.pos, m))?;
+    if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+        return Err(ParseError::new(at, sc.pos, "扉は引用・注・扉の中に置けない"));
+    }
+    b.end_paragraph();
+    b.title_page = Some(OpenTitlePage { kind, folio, start: b.blocks.len(), at, end: sc.pos });
+    Ok(())
+}
+
+/// 扉の指定：`kind=full|half`（中扉・半扉、既定は中扉）と `folio=true|false`（既定は置かない）。
+fn title_page_options(arg: &str) -> Result<(TitlePageKind, bool), String> {
+    let (mut kind, mut folio) = (TitlePageKind::Full, false);
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match (key, value) {
+            ("kind", "full") => kind = TitlePageKind::Full,
+            ("kind", "half") => kind = TitlePageKind::Half,
+            ("kind", _) => return Err(format!("`kind` は `full`・`half` のどちらか：`{value}`")),
+            ("folio", "true") => folio = true,
+            ("folio", "false") => folio = false,
+            ("folio", _) => return Err(format!("`folio` は `true`・`false` のどちらか：`{value}`")),
+            _ => return Err(format!("`titlepage` の知らないキー：`{key}`")),
+        }
+    }
+    Ok((kind, folio))
+}
+
+impl Builder {
+    /// 扉を終える。中身は見出し・段落・空き行だけ。
+    fn end_title_page(&mut self) -> Result<(), ParseError> {
+        self.end_paragraph();
+        let Some(t) = self.title_page.take() else { return Ok(()) };
+        let mut content = Vec::new();
+        for block in self.blocks.drain(t.start..) {
+            content.push(match block {
+                Block::Heading(h) => TitleItem::Heading(h),
+                Block::Paragraph(p) => TitleItem::Paragraph(p),
+                Block::BlankLines(n) => TitleItem::BlankLines(n),
+                _ => return Err(ParseError::new(t.at, t.end, "扉の中には見出し・段落・空き行だけを書く")),
+            });
+        }
+        self.blocks.push(Block::TitlePage(TitlePage { content, kind: t.kind, folio: t.folio }));
+        Ok(())
     }
 }
 
@@ -812,73 +1178,6 @@ fn quote_options(arg: &str) -> Result<Quote, String> {
         }
     }
     Ok(q)
-}
-
-/// `\heading` の指定。
-#[derive(Clone, Copy, Debug)]
-struct HeadingOptions {
-    level: u8,
-    size: Option<Scaled>,
-    lines: Option<u32>,
-    span: HeadingSpan,
-}
-
-/// `\heading` の引数（`level`・`lines`・`size`・`span`）を読む。
-fn heading_options(arg: &str) -> Result<HeadingOptions, String> {
-    let mut h = HeadingOptions { level: 1, size: None, lines: None, span: HeadingSpan::Column };
-    let mut seen = Vec::new();
-    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let Some((key, value)) = item.split_once('=') else {
-            return Err(format!("`キー=値` の形でない：`{item}`"));
-        };
-        let (key, value) = (key.trim(), value.trim());
-        if seen.contains(&key) {
-            return Err(format!("`{key}` が二度指定された"));
-        }
-        seen.push(key);
-        let count = |what: &str| match value.parse::<u32>() {
-            Ok(n) if n >= 1 => Ok(n),
-            _ => Err(format!("{what}は 1 以上の整数：`{value}`")),
-        };
-        match key {
-            "level" => h.level = count("見出しの階層")?.min(u32::from(u8::MAX)) as u8,
-            "lines" => h.lines = Some(count("行取りの行数")?),
-            "size" => {
-                let s = parse_scaled(value)?;
-                if s.0 <= 0 {
-                    return Err(format!("見出しの字の大きさは正の数：`{value}`"));
-                }
-                h.size = Some(s);
-            }
-            "span" => {
-                h.span = match value {
-                    "all" => HeadingSpan::All,
-                    "column" => HeadingSpan::Column,
-                    _ => return Err(format!("`span` は `all`・`column` のどちらか：`{value}`")),
-                }
-            }
-            _ => return Err(format!("`\\heading` の知らないキー：`{key}`")),
-        }
-    }
-    Ok(h)
-}
-
-/// 見出しの階層ごとの既定（整形、字の大きさ、行取り）。JLReq §4.1.5 の例（本文 9 ポイントに対して大見出し 14、
-/// 中見出し 12、小見出し 10 ポイント。縦組は行頭そろえで、本文の字の大きさの 4・6・8 字下げ。横組の大・中見出しは
-/// 中央そろえ）による。行取りは 5・3・2 行。4 以下の階層は小見出しと同じ。
-fn heading_defaults(level: u8, direction: Direction) -> (ParagraphStyle, Scaled, u32) {
-    let k = usize::from(level.clamp(1, 3) - 1);
-    let size = Scaled(65536 * [14, 12, 10][k] / 9);
-    let lines = [5, 3, 2][k];
-    let align = match direction {
-        Direction::Yoko if k < 2 => Align::Center,
-        _ => Align::Start,
-    };
-    let start_indent = match direction {
-        Direction::Tate => Length::Zw(Scaled(65536 * [4, 6, 8][k])),
-        _ => Length::default(),
-    };
-    (ParagraphStyle { align, start_indent, ..ParagraphStyle::default() }, size, lines)
 }
 
 /// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。

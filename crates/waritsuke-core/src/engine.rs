@@ -14,7 +14,7 @@ use crate::display::{
     RunRole,
 };
 use crate::doc::{
-    Block, Document, Heading, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
+    Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
 };
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
@@ -29,7 +29,9 @@ use crate::shape::{Face, Fonts};
 #[non_exhaustive]
 pub enum Mode {
     /// プレビュー：`focus` の段落（エディタのカーソルがある段落）は `Settings::focus_breaking`（既定は貪欲法）、
-    /// それ以外は段落最適化で行分割する。
+    /// それ以外は段落最適化で行分割する。`focus` は文書の段落の番号で、ブロックの順に、段落、見出しの文字列と
+    /// 副題（[`crate::Heading::paragraphs`]）、引用の中の段落を一つずつ数える（同行見出しと一つにした段落は、
+    /// 後ろの段落の番号）。
     /// ページ分割は先頭から詰める。
     Preview { focus: Option<usize> },
 }
@@ -66,7 +68,11 @@ impl Engine {
         // 文書のフォント（重複を除く。上書き・代替のフォントも、使ったかによらず全部）。
         let mut fonts: Vec<crate::FontData> = Vec::new();
         let set = &s.fonts;
-        for f in [&set.ja, &set.latin].into_iter().chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font)) {
+        let all = [&set.ja, &set.latin]
+            .into_iter()
+            .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+            .chain(set.faces.iter().map(|f| &f.font));
+        for f in all {
             if !fonts.contains(f) {
                 fonts.push(f.clone());
             }
@@ -108,7 +114,26 @@ impl Engine {
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         // 注の番号と後注のブロック。文書の段落は、下の並べ方と同じ順に数える。
-        let notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
+        let mut notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
+        // 同行見出し（JLReq §4.1.9）は、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
+        let run_ins = run_in_paragraphs(doc);
+        {
+            // 一つにする段落の注を、後ろの段落にまとめる（文書の段落の番号は下の並べ方と同じに数える）。
+            let mut k = 0;
+            for (bi, b) in doc.blocks.iter().enumerate() {
+                if let (Some((_, true)), Block::Heading(h)) = (run_ins.get(&bi), b) {
+                    notes.join(k, k + h.paragraphs().count());
+                }
+                k += match b {
+                    Block::Paragraph(_) => 1,
+                    Block::Heading(h) => h.paragraphs().count(),
+                    Block::Quote(q) => q.paragraphs.len(),
+                    Block::TitlePage(t) => t.all_paragraphs().count(),
+                    _ => 0,
+                };
+            }
+        }
+
         // 段落（見出しの文字列も）ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。三つ目は文書の
         // 段落の番号（`Mode::Preview::focus` と注の番号の添え字。後注の本文の段落は `None`）。
         let mut paragraphs: Vec<(&Paragraph, Kind, Option<usize>)> = Vec::new();
@@ -116,17 +141,41 @@ impl Engine {
         let mut order = Vec::with_capacity(doc.blocks.len());
         let mut doc_para = 0;
         let mut endnotes = 0;
-        for b in &doc.blocks {
+        // 同行見出しと一つにした段落のブロックの番号と、同行見出しの段落（`paragraphs` の番号）の見出し。
+        let mut joined: Vec<usize> = Vec::new();
+        let mut run_in_marks: HashMap<usize, &Heading> = HashMap::new();
+        for (bi, b) in doc.blocks.iter().enumerate() {
             match b {
+                Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
                 Block::Paragraph(p) => {
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((p, Kind::Body, Some(doc_para)));
                     doc_para += 1;
                 }
+                Block::Heading(h) if h.form == HeadingForm::RunIn => {
+                    // 段落の番号は、見出しと後ろの段落の二つ分を数える（後ろの段落の番号で組む）。
+                    let (p, with_next) = &run_ins[&bi];
+                    // 副題は使わない（段落の番号だけ数える）。
+                    doc_para += h.paragraphs().count();
+                    let k = if *with_next {
+                        joined.push(bi + 1);
+                        doc_para
+                    } else {
+                        doc_para - h.paragraphs().count()
+                    };
+                    run_in_marks.insert(paragraphs.len(), h);
+                    order.push(Slot::Para(paragraphs.len()));
+                    paragraphs.push((p, Kind::Body, Some(k)));
+                }
                 Block::Heading(h) => {
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
                     doc_para += 1;
+                    // 副題は見出しのすぐ後ろの段落（行の並びには入れず、見出しの行取りの中に置く）。
+                    if let Some(sub) = &h.subtitle {
+                        paragraphs.push((&sub.paragraph, Kind::Subtitle(h), Some(doc_para)));
+                        doc_para += 1;
+                    }
                 }
                 Block::Quote(q) => {
                     for p in &q.paragraphs {
@@ -146,6 +195,31 @@ impl Engine {
                 }
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
+                Block::NoFolio => order.push(Slot::NoFolio),
+                Block::TitlePage(t) => {
+                    order.push(Slot::Break(PageBreak::Recto));
+                    order.push(Slot::TitleStart);
+                    for item in &t.content {
+                        match item {
+                            crate::TitleItem::Heading(h) => {
+                                order.push(Slot::Para(paragraphs.len()));
+                                paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
+                                doc_para += 1;
+                                if let Some(sub) = &h.subtitle {
+                                    paragraphs.push((&sub.paragraph, Kind::Subtitle(h), Some(doc_para)));
+                                    doc_para += 1;
+                                }
+                            }
+                            crate::TitleItem::Paragraph(p) => {
+                                order.push(Slot::Para(paragraphs.len()));
+                                paragraphs.push((p, Kind::Body, Some(doc_para)));
+                                doc_para += 1;
+                            }
+                            crate::TitleItem::BlankLines(n) => order.push(Slot::Blank(*n)),
+                        }
+                    }
+                    order.push(Slot::TitleEnd(t));
+                }
             }
         }
         for q in notes.endnotes(endnotes).into_iter().chain(notes.trailing_footnotes()) {
@@ -182,20 +256,25 @@ impl Engine {
         for (i, (p, kind, doc_para)) in paragraphs.iter().enumerate() {
             let measure = shapes[i].0;
             let scale = kind.scale();
-            let heading = matches!(kind, Kind::Heading(_));
+            let heading = match kind {
+                Kind::Heading(h) | Kind::Subtitle(h) => Some(h.punctuation),
+                _ => None,
+            };
             let numbers = doc_para.map_or(&[][..], |k| notes.numbers(k));
             let key = paragraph_key(p, ctx_key, scale, heading, numbers);
             let entry = self.paras.entry(key).or_insert_with(|| {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
-                let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
+                let rules =
+                    if heading.is_some() { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
                 let cx = Ctx {
-                    fonts: &faces,
+                    fonts: faces.view(),
                     direction: s.direction,
                     ja_size: s.ja_font_size().scale(scale),
                     latin_size: s.font_size.scale(scale),
                     rules,
                     notes: &s.notes,
                     numbers,
+                    heading_punctuation: heading.unwrap_or_default(),
                 };
                 Cached { value: para::build(p, &cx), used: generation }
             });
@@ -240,6 +319,17 @@ impl Engine {
                     if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
                 diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
             }
+            // 大きさ・位置を変えた字が、隣の行の字の枠に掛かるか（行送りは変えない）。
+            let reach = geometry.block_extent(2) - geometry.ja_size() - s.ja_font_size().half();
+            for &(inline, before, after) in &para.extents {
+                if before.max(after) > reach {
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Input,
+                        source: p.inlines[inline as usize].source,
+                        message: "大きさ・位置を変えた字が隣の行に掛かる（行送りは変えない）".into(),
+                    });
+                }
+            }
             let mut start = 0;
             let mut set_lines = Vec::new();
             for &last in &self.breaks[bkey].value {
@@ -261,9 +351,50 @@ impl Engine {
         let mut piece_notes: Vec<Vec<usize>> = Vec::new();
         // 改ページ：その後ろの最初の要素の番号と始め方。
         let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
+        // 中扉の中身の最初の要素の番号と、ノンブルを置かないページの最初の要素の番号。
+        let mut title_start = 0;
+        let mut no_folio: Vec<usize> = Vec::new();
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
+                Slot::TitleStart => {
+                    title_start = pieces.len();
+                    continue;
+                }
+                Slot::TitleEnd(t) => {
+                    // 中身の全体を版面の中央に置く：前に空き行を入れる。
+                    let content = pieces[title_start..]
+                        .iter()
+                        .enumerate()
+                        .fold(Sp::ZERO, |end, (k, p)| end + if k == 0 { Sp::ZERO } else { p.gap } + p.extent);
+                    let mut slots = 1;
+                    while geometry.block_extent(slots) < content {
+                        slots += 1;
+                    }
+                    let k = match s.page.mode {
+                        crate::PageMode::Paged { .. } => geometry.lines_per_page().saturating_sub(slots) / 2,
+                        crate::PageMode::Unpaged => 0,
+                    };
+                    for _ in 0..k {
+                        rows.insert(title_start, Row::Blank);
+                        pieces.insert(title_start, body);
+                    }
+                    piece_notes.resize(title_start, Vec::new());
+                    piece_notes.resize(pieces.len(), Vec::new());
+                    if !t.folio {
+                        no_folio.push(title_start);
+                    }
+                    let after = match t.kind {
+                        crate::TitlePageKind::Full => PageBreak::Recto,
+                        crate::TitlePageKind::Half => PageBreak::Page,
+                    };
+                    breaks.push((pieces.len(), after));
+                    continue;
+                }
+                Slot::NoFolio => {
+                    no_folio.push(pieces.len());
+                    continue;
+                }
                 Slot::Break(b) => {
                     breaks.push((pieces.len(), b));
                     continue;
@@ -309,15 +440,17 @@ impl Engine {
                         rows.push(Row::Line(i, set));
                     }
                 }
+                Kind::Subtitle(_) => unreachable!("副題は見出しと一緒に置く"),
                 Kind::Heading(h) => {
-                    let (size, gap) = heading_metrics(s, h);
-                    let k = set_lines.len().max(1) as i64;
-                    let extent = Sp(size.0 * k + gap.0 * (k - 1));
-                    let mut slots = h.lines.max(1) as usize;
+                    let sub = h.subtitle.is_some().then(|| (i + 1, set_lines_of(i + 1, &mut diagnostics)));
+                    let (_, extent) = heading_stack(s, h, set_lines.len(), sub.as_ref().map(|(_, l)| l.len()));
+                    let after_heading = matches!(rows.last(), Some(Row::Heading { .. }));
+                    let lines = if after_heading { h.lines_after_heading.unwrap_or(h.lines) } else { h.lines };
+                    let mut slots = lines.max(1) as usize;
                     while geometry.block_extent(slots) < extent {
                         slots += 1;
                     }
-                    rows.push(Row::Heading { para: i, lines: set_lines });
+                    rows.push(Row::Heading { para: i, lines: set_lines, sub });
                     pieces.push(Piece {
                         extent: geometry.block_extent(slots),
                         keep_with_body: true,
@@ -433,6 +566,13 @@ impl Engine {
         let mut used = vec![Sp::ZERO; page_count];
         // 要素のないページ（改丁などで入れた白ページ）。
         let mut blank = vec![true; page_count];
+        // ノンブルを置かないページ（中扉と `Block::NoFolio`）：その要素の置かれたページ。
+        let mut folio_hidden = vec![false; page_count];
+        for &n in &no_folio {
+            if let Some(p) = placed.get(n).map(|p| p.page).or(page_count.checked_sub(1)) {
+                folio_hidden[p] = true;
+            }
+        }
         for (piece, p) in pieces.iter().zip(placed) {
             used[p.page] = used[p.page].max(p.start + piece.extent);
             blank[p.page] = false;
@@ -454,28 +594,37 @@ impl Engine {
             match row {
                 Row::Blank => {}
                 Row::Line(pi, set) => {
+                    if set.start == 0
+                        && let Some(h) = run_in_marks.get(pi)
+                    {
+                        headings.push(HeadingMark {
+                            page: page_no,
+                            level: h.level,
+                            text: HeadingMark::text_of(&h.paragraph),
+                        });
+                    }
                     let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent.half());
                     let para = &self.paras[&keys[*pi].0].value;
                     let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
                     emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, items);
                 }
-                Row::Heading { para: pi, lines, .. } => {
+                Row::Heading { para: pi, lines, sub } => {
                     let Kind::Heading(h) = paragraphs[*pi].1 else { unreachable!("見出しの行の並び") };
                     headings.push(HeadingMark {
                         page: page_no,
                         level: h.level,
                         text: HeadingMark::text_of(&h.paragraph),
                     });
-                    let (size, gap) = heading_metrics(s, h);
-                    // 行取りの領域の中央に、見出しの行の全体の中央を合わせる。
+                    // 行取りの領域の中央に、見出しの行（と副題の行）の全体の中央を合わせる。
                     let (origin, mid) = geometry.line_origin(page_no, column, start + piece.extent.half());
                     let sign = if s.direction == Direction::Tate { -1 } else { 1 };
-                    let pitch = (size + gap).0;
-                    let n = lines.len() as i64;
-                    let para = &self.paras[&keys[*pi].0].value;
-                    for (j, set) in lines.iter().enumerate() {
-                        let center = Sp(mid.0 + sign * (2 * j as i64 - (n - 1)) * pitch / 2);
-                        emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, items);
+                    let (centers, extent) = heading_stack(s, h, lines.len(), sub.as_ref().map(|(_, l)| l.len()));
+                    let all =
+                        lines.iter().map(|l| (*pi, l)).chain(sub.iter().flat_map(|(si, l)| l.iter().map(|l| (*si, l))));
+                    for ((p, set), (c, size)) in all.zip(centers) {
+                        let center = Sp(mid.0 + sign * (c - extent.half()).0);
+                        let para = &self.paras[&keys[p].0].value;
+                        emit.line(para, paragraphs[p].0, set, (origin + shapes[p].1, center), size, items);
                     }
                 }
             }
@@ -529,6 +678,7 @@ impl Engine {
                     place,
                     folio,
                     blank: blank[page_no],
+                    folio_hidden: folio_hidden[page_no],
                     paper: (pw, ph),
                     text_block,
                     direction: s.direction,
@@ -553,8 +703,8 @@ enum Row {
     Line(usize, SetLine),
     /// 空き行一行。
     Blank,
-    /// 見出し：行取りの領域の中央に見出しの行（`lines`）を置く。
-    Heading { para: usize, lines: Vec<SetLine> },
+    /// 見出し：行取りの領域の中央に見出しの行（`lines`）と、副題があれば副題（段落の番号と行）を置く。
+    Heading { para: usize, lines: Vec<SetLine>, sub: Option<(usize, Vec<SetLine>)> },
 }
 
 /// 段落の種類。
@@ -562,13 +712,15 @@ enum Row {
 enum Kind<'a> {
     Body,
     Heading(&'a Heading),
+    /// 見出しの副題。
+    Subtitle(&'a Heading),
     Quote(&'a Quote),
 }
 
 impl Kind<'_> {
     /// 段抜きの見出しか（段組のときだけ）。
     fn spans(self, geometry: &Geometry<'_>) -> bool {
-        matches!(self, Kind::Heading(h) if h.span == HeadingSpan::All) && geometry.columns() > 1
+        matches!(self, Kind::Heading(h) | Kind::Subtitle(h) if h.span == HeadingSpan::All) && geometry.columns() > 1
     }
 
     /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。
@@ -576,20 +728,83 @@ impl Kind<'_> {
         let size = match self {
             Kind::Body => return Scaled::ONE,
             Kind::Heading(h) => h.size,
+            Kind::Subtitle(h) => h.subtitle.as_ref().map_or(h.size, |s| s.size),
             Kind::Quote(q) => q.size,
         };
         if size.0 > 0 { size } else { Scaled::ONE }
     }
 }
 
-/// 見出しの和文の字の大きさと、折り返したときの行間。
-fn heading_metrics(s: &Settings, h: &Heading) -> (Sp, Sp) {
-    let size = s.ja_font_size().scale(Kind::Heading(h).scale());
-    let gap = match s.rules.heading.line_gap {
+/// 同行見出しのブロックの番号ごとの、組む段落と、すぐ後ろの段落と一つにしたか。段落は、見出しの文字列（字の
+/// 大きさを見出しの大きさにする）、本文の字の大きさの全角の空き、後ろの段落の要素の順で、後ろの段落の整形を使う。
+fn run_in_paragraphs(doc: &Document) -> HashMap<usize, (Paragraph, bool)> {
+    let mut out = HashMap::new();
+    for (bi, b) in doc.blocks.iter().enumerate() {
+        let Block::Heading(h) = b else { continue };
+        if h.form != HeadingForm::RunIn {
+            continue;
+        }
+        let scale = Kind::Heading(h).scale();
+        let mut inlines: Vec<crate::Inline> = h
+            .paragraph
+            .inlines
+            .iter()
+            .map(|i| {
+                let mut i = i.clone();
+                i.style.size = Scaled(((i64::from(i.style.size.0) * i64::from(scale.0)) >> 16) as i32);
+                i
+            })
+            .collect();
+        let next = match doc.blocks.get(bi + 1) {
+            Some(Block::Paragraph(p)) => Some(p),
+            _ => None,
+        };
+        let style = match next {
+            Some(p) => {
+                let end = inlines
+                    .last()
+                    .map_or(SourceSpan::default(), |i| SourceSpan { start: i.source.end, end: i.source.end });
+                inlines.push(crate::Inline::new(InlineKind::Kern(Length::Zw(Scaled::ONE)), end));
+                inlines.extend(p.inlines.iter().cloned());
+                p.style
+            }
+            None => h.paragraph.style,
+        };
+        out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
+    }
+    out
+}
+
+/// 見出しの行（`main` 行）と副題の行（`sub` 行）を行送りの方向に積んだときの、各行の中心の位置（積んだ全体の
+/// 始まりから）と和文の字の大きさ、全体の大きさ。折り返した行の間は字の大きさの二分（または三分）、主見出しと副題の
+/// 間は主見出しの字の大きさの二分（JLReq §4.1.6）。
+fn heading_stack(s: &Settings, h: &Heading, main: usize, sub: Option<usize>) -> (Vec<(Sp, Sp)>, Sp) {
+    let gap_of = |size: Sp| match s.rules.heading.line_gap {
         HeadingLineGap::Half => Sp(size.0 / 2),
         HeadingLineGap::Third => Sp(size.0 / 3),
     };
-    (size, gap)
+    let mut centers = Vec::new();
+    let mut end = Sp::ZERO;
+    let mut stack = |size: Sp, n: usize, before: Sp| {
+        let gap = gap_of(size);
+        let mut at = end + before;
+        for j in 0..n.max(1) {
+            if j > 0 {
+                at += gap;
+            }
+            if j < n {
+                centers.push((at + size.half(), size));
+            }
+            at += size;
+        }
+        end = at;
+    };
+    let size = s.ja_font_size().scale(Kind::Heading(h).scale());
+    stack(size, main, Sp::ZERO);
+    if let Some(n) = sub {
+        stack(s.ja_font_size().scale(Kind::Subtitle(h).scale()), n, size.half());
+    }
+    (centers, end)
 }
 
 /// 行の字形を表示リストに足すのに要るもの。
@@ -730,9 +945,14 @@ impl Emit<'_> {
 }
 
 /// 行の並びの元。
-enum Slot {
+enum Slot<'a> {
     /// 段落（`paragraphs` の番号）。
     Para(usize),
+    /// 中扉の中身の始まりと終わり。
+    TitleStart,
+    TitleEnd(&'a crate::TitlePage),
+    /// 次の要素のページにノンブルを置かない。
+    NoFolio,
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。
@@ -778,6 +998,10 @@ fn context_key(s: &Settings) -> u128 {
             r.chars.hash(&mut h);
         }
     }
+    s.fonts.faces.len().hash(&mut h);
+    for f in &s.fonts.faces {
+        (&f.family, f.weight, f.width, f.shape, f.script, f.font.id()).hash(&mut h);
+    }
     s.font_size.hash(&mut h);
     s.ja_font_scale.hash(&mut h);
     s.rules.hash(&mut h);
@@ -787,7 +1011,13 @@ fn context_key(s: &Settings) -> u128 {
 
 /// 段落（見出しの文字列も）の中間表現の鍵。原稿の範囲（`source`）は含めない。
 /// 注は種類だけを含め（本文は段落の組み方に影響しない）、番号（`numbers`）を含める。
-fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool, numbers: &[u32]) -> u128 {
+fn paragraph_key(
+    p: &Paragraph,
+    ctx: u128,
+    scale: Scaled,
+    heading: Option<crate::HeadingPunctuation>,
+    numbers: &[u32],
+) -> u128 {
     let mut h = Xxh3::new();
     ctx.hash(&mut h);
     scale.hash(&mut h);
@@ -798,6 +1028,7 @@ fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool, numbers
             InlineKind::Note(n) => n.kind.hash(&mut h),
             kind => kind.hash(&mut h),
         }
+        i.style.hash(&mut h);
     }
     numbers.hash(&mut h);
     h.digest128()

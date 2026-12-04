@@ -49,14 +49,12 @@ impl HeadingMark {
                         match part {
                             TcyPart::Text(s) => t.push_str(s),
                             TcyPart::Ruby(r) => push_base(&mut t, &r.kind),
+                            TcyPart::Scripted(s) => t.push_str(&s.text()),
                         }
                     }
                 }
                 InlineKind::Emphasis { text, .. } | InlineKind::Jidori { text, .. } => t.push_str(text),
-                InlineKind::Scripted { base, sub, sup } => {
-                    t.push_str(base);
-                    t.extend(sub.iter().chain(sup).map(String::as_str));
-                }
+                InlineKind::Scripted(s) => t.push_str(&s.text()),
                 _ => {}
             }
         }
@@ -78,6 +76,7 @@ pub struct PageInfo<'a> {
     pub(crate) place: PagePlace,
     pub(crate) folio: Option<Folio>,
     pub(crate) blank: bool,
+    pub(crate) folio_hidden: bool,
     pub(crate) paper: (Sp, Sp),
     pub(crate) text_block: Rect,
     pub(crate) direction: Direction,
@@ -112,6 +111,12 @@ impl PageInfo<'_> {
     /// 置かない（JLReq §2.6.3）。柱も置かないのが普通。
     pub fn is_blank(&self) -> bool {
         self.blank
+    }
+
+    /// ノンブルを置かないと指定したページ（中扉・半扉、[`crate::Block::NoFolio`]）か。組み込みのノンブルは
+    /// 置かない。柱をどうするかは飾りの側で決める。
+    pub fn folio_hidden(&self) -> bool {
+        self.folio_hidden
     }
 
     /// 紙の幅と高さ。
@@ -237,16 +242,21 @@ impl<'a> Canvas<'a> {
         let scale = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         let s = self.s;
         let cx = Ctx {
-            fonts: self.fonts,
+            fonts: self.fonts.view(),
             direction: style.direction,
             ja_size: s.ja_font_size().scale(scale),
             latin_size: s.font_size.scale(scale),
             rules: Rules { indent: Length::Abs(Sp::ZERO), hanging: false, ..s.rules },
             notes: &s.notes,
             numbers: &[],
+            heading_punctuation: Default::default(),
         };
         let source = Paragraph {
-            inlines: vec![Inline { kind: InlineKind::Text(text.replace('\n', " ")), source: SourceSpan::default() }],
+            inlines: vec![Inline {
+                kind: InlineKind::Text(text.replace('\n', " ")),
+                source: SourceSpan::default(),
+                style: Default::default(),
+            }],
             style: ParagraphStyle {
                 align: Align::Start,
                 first_indent: Some(Length::Abs(Sp::ZERO)),
@@ -277,7 +287,7 @@ impl<'a> Canvas<'a> {
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描く。
     pub(crate) fn folio_marks(&mut self, info: &PageInfo<'_>, p: &Pagination) {
-        if info.blank {
+        if info.blank || info.folio_hidden {
             return;
         }
         let b = info.text_block;

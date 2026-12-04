@@ -3,6 +3,50 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 0.9.0（2026-12-05）
+
+### 追加
+
+- 書体（NFSS にならう）：インライン要素ごとの書体 `Inline::style`（`InlineStyle`：ファミリー、太さ `FontWeight`、
+  幅 `FontWidth`、形 `FontShape`、字の大きさの比、行と直角の方向の位置 `raise`）。書体のフォントは
+  `FontSet::faces`（`StyledFont`：ファミリー、書体、文字の種類 `Script`）で宣言する。
+  - 頼んだ書体がなければ、同じファミリーの近いものか、主のファミリーで組み、診断を返す。
+  - 字の大きさと位置を変えても行送りは変えない。隣の行に掛かれば診断を返す。TeX のロゴのように、字を上下にずらして組める。
+- 添え字（§3.7.1）：上下に重ねる添え字と、親文字の前に付く添え字（`Scripts`・`ScriptColumn`）。
+- 見出し：副題 `Heading::subtitle`（`Subtitle`、JLReq §4.1.6）、同行見出し `HeadingForm::RunIn`（§4.1.9）、
+  見出しの中の約物の空き `HeadingPunctuation`（§4.1.2）、続けて掲げるときの行取り `Heading::lines_after_heading`
+  （§4.1.6）。続けて掲げた見出しは、まとめて次の段・ページへ送る。
+- テスト用の記法：`\subtitle{…}`、見出しのキー `form`・`punct`・`afterlines`・`subsize`・`subindent` と書体のキー、
+  フロントマターの `heading1`〜`heading9`（階層ごとの既定）。
+- テスト用の記法：添え字の `^`・`_`・`^^`・`__`（`x^1_2`、`x^1{}_2`、`^^a__bx` など）とエスケープ `\^`・`\_`。
+- テスト用の記法：`\textstyle{…}{中身}` と略記 `\textbf`・`\textit`・`\textsf`・`\textgt`・`\textmc` など、`\raise{長さ}{中身}`、
+  フロントマターの `face`。
+- 扉（JLReq §4.1.2）：`Block::TitlePage`（`TitlePage`・`TitlePageKind`、中身は `TitleItem` の並びで、見出し・段落・空き行。
+  画像は外部オブジェクトと一緒に `TitleItem` に足す）。改丁して中身を版面の中央に置き、中扉は裏を
+  白ページにする。扉のページにはノンブルを置かない（`TitlePage::folio` で置く）。
+- ノンブルを置かないページの指定 `Block::NoFolio`（§2.6.3）と、飾りから読む `PageInfo::folio_hidden`。
+- 縦中横の中の添え字 `TcyPart::Scripted`（JLReq §3.7.1 の注）：縦組で、横組と同じに組んで縦中横にする。`Scripts::text`。
+- テスト用の記法：`\tatechuyoko{…}` の中の添え字（`\tatechuyoko{H_2O}`）。
+- テスト用の記法：`\begin{titlepage}[kind=…, folio=…]`・`\nofolio`、フロントマターの `align`（段落のそろえの既定）。
+
+### 変更（互換を壊す）
+
+- `Heading` にフィールド `subtitle`・`form`・`punctuation`・`lines_after_heading` を足した。`Mode::Preview` の
+  `focus` の段落の番号は、副題も一つと数える。
+- `Block` に `TitlePage`・`NoFolio` を、`TcyPart` に `Scripted` を足した。
+- `InlineKind::Scripted` を `Scripted(Scripts)` にした（親文字の前・後ろの列の並び）。
+- テスト用の記法：本文の `^`・`_` は添え字の記号になった。字として書くには `\^`・`\_`。
+- `Inline` にフィールド `style` を足した（`Inline::new(kind, source)` は既定の書体で作る）。`FontSet` に
+  フィールド `faces` を足した。
+
+### 変更（組版の結果が変わる）
+
+- 段落最適化の、空ける行の悪さの式を変えた。今までは段階ごとに、その段階の容量に対する使った量の比で測って
+  いたので、容量の小さい段階（欧文間隔一つなど）を使い切るだけで悪さが 100 増え、行を延ばすと悪さが増える
+  ことがあった（欧文間隔を含む行を避け、もっと空いた行を選ぶ）。今は、段階 k 以降に回る量を行の重みの四分で
+  測って足す。行を延ばしても悪さは増えない。第 1〜3 段階の容量のない行（和文だけの行など）の悪さは変わらない。
+  欧文間隔・和欧間・第 3 段階の字間を含む段落は、改行の位置が変わることがある。
+
 ## 0.8.0（2026-12-05）
 
 ### 追加

@@ -230,6 +230,18 @@ fn tatechuyoko() {
             TcyPart::Ruby(Ruby::new(RubyKind::Group { base: "2".into(), ruby: "に".into() })),
         ])]]
     );
+    // 添え字：直前の字か `{…}` が親文字。
+    use waritsuke_core::{ScriptColumn, Scripts};
+    let s = |base: &str, after| TcyPart::Scripted(Scripts { base: base.into(), after, ..Default::default() });
+    assert_eq!(
+        body(r"\tatechuyoko{H_2O}"),
+        vec![vec![InlineKind::TateChuYoko(vec![s("H", vec![ScriptColumn::sub("2")]), TcyPart::Text("O".into())])]]
+    );
+    assert_eq!(
+        body(r"\tatechuyoko{{cm}^2}"),
+        vec![vec![InlineKind::TateChuYoko(vec![s("cm", vec![ScriptColumn::sup("2")])])]]
+    );
+    assert!(parse(&format!("{FRONT}\\tatechuyoko{{^2}}")).is_err());
     // 縦中横の前後の空白は、中身の最初・最後の字で決める。
     assert_eq!(
         body(r"a \tatechuyoko{b} c"),
@@ -437,23 +449,42 @@ fn headings() {
 /// 添え字：`\sup`・`\sub`・`\subsup`。
 #[test]
 fn scripts() {
-    let s = |b: &str, sub: Option<&str>, sup: Option<&str>| InlineKind::Scripted {
-        base: b.into(),
-        sub: sub.map(Into::into),
-        sup: sup.map(Into::into),
-    };
+    use waritsuke_core::{ScriptColumn as C, Scripts};
+    let sc = |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(Scripts { base: b.into(), before, after });
+    let both = |sup: &str, sub: &str| C { sup: Some(sup.into()), sub: Some(sub.into()) };
     assert_eq!(
         body("25 \\sup{m}{2}、\\sub{H}{2}O、\\subsup{x}{i}{2}"),
         vec![vec![
             t("25 "),
-            s("m", None, Some("2")),
+            sc("m", vec![], vec![C::sup("2")]),
             t("、"),
-            s("H", Some("2"), None),
+            sc("H", vec![], vec![C::sub("2")]),
             t("O、"),
-            s("x", Some("i"), Some("2")),
+            sc("x", vec![], vec![C::sub("i"), C::sup("2")]),
         ]]
     );
     for src in [r"\sup{m}{}", r"\subsup{x}{i}"] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+    // TeX 風の記法。
+    assert_eq!(body("m^2"), vec![vec![sc("m", vec![], vec![C::sup("2")])]]);
+    assert_eq!(body("H_2O"), vec![vec![sc("H", vec![], vec![C::sub("2")]), t("O")]]);
+    assert_eq!(body("面積a^{12}"), vec![vec![t("面積"), sc("a", vec![], vec![C::sup("12")])]]);
+    for src in ["x^1_2", "x_2^1"] {
+        assert_eq!(body(src), vec![vec![sc("x", vec![], vec![both("1", "2")])]], "{src}");
+    }
+    assert_eq!(body("x^1{}_2"), vec![vec![sc("x", vec![], vec![C::sup("1"), C::sub("2")])]]);
+    assert_eq!(body("x_2{}^1"), vec![vec![sc("x", vec![], vec![C::sub("2"), C::sup("1")])]]);
+    assert_eq!(body("x^1{}y"), vec![vec![sc("x", vec![], vec![C::sup("1")]), t("y")]]);
+    assert_eq!(body("{xy}^2"), vec![vec![sc("xy", vec![], vec![C::sup("2")])]]);
+    // 前に付く添え字：列は親文字に近い方から持つ。
+    assert_eq!(body("^^ax"), vec![vec![sc("x", vec![C::sup("a")], vec![])]]);
+    assert_eq!(body("__ax"), vec![vec![sc("x", vec![C::sub("a")], vec![])]]);
+    assert_eq!(body("^^a__bx"), vec![vec![sc("x", vec![both("a", "b")], vec![])]]);
+    assert_eq!(body("^^a{}__bx"), vec![vec![sc("x", vec![C::sub("b"), C::sup("a")], vec![])]]);
+    assert_eq!(body("^^{14}__6C^+"), vec![vec![sc("C", vec![both("14", "6")], vec![C::sup("+")])]]);
+    assert_eq!(body("a\\^b\\_c"), vec![vec![t("a^b_c")]]);
+    for src in ["^2", "a ^2", "x^1^2", "x^", "x^{}", "^^a", "^^a{} x"] {
         assert!(!body_err(src).is_empty(), "{src}");
     }
 }
@@ -635,4 +666,183 @@ fn notes() {
         (waritsuke_core::ParallelArea::Margin, waritsuke_core::SidenoteSide::Right, 18, Length::Zw(Scaled(3 * 65536)))
     );
     assert_eq!(s.notes.headnote.size, Scaled(45875));
+}
+
+#[test]
+fn inline_styles() {
+    use waritsuke_core::{FontShape, FontWeight, InlineStyle};
+    let d = doc(&format!(
+        "{FRONT}あ\\textbf{{い\\textit{{Ab}}}}う\\textstyle{{family=sans, size=1.5, raise=1pt}}{{\\ruby{{漢}}{{かん}}}}"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let styles: Vec<(&InlineKind, &InlineStyle)> = p.inlines.iter().map(|i| (&i.kind, &i.style)).collect();
+    assert_eq!(styles.len(), 5, "{styles:?}");
+    assert_eq!(styles[0].1, &InlineStyle::default());
+    assert_eq!(styles[1], (&t("い"), &InlineStyle { weight: FontWeight::BOLD, ..Default::default() }));
+    assert_eq!(styles[2].1, &InlineStyle { weight: FontWeight::BOLD, shape: FontShape::Italic, ..Default::default() });
+    assert_eq!(styles[3], (&t("う"), &InlineStyle::default()));
+    assert!(matches!(styles[4].0, InlineKind::Ruby(_)));
+    assert_eq!(
+        styles[4].1,
+        &InlineStyle {
+            family: "sans".into(),
+            size: Scaled(65536 * 3 / 2),
+            raise: Length::Abs(Sp(65536)),
+            ..Default::default()
+        }
+    );
+    let d = doc(&format!("{FRONT}\\textgt{{あ\\textmc{{い}}}}\\raise{{1pt}}{{\\raise{{1pt}}{{E}}}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let s: Vec<&InlineStyle> = p.inlines.iter().map(|i| &i.style).collect();
+    assert_eq!(s[0].family, "gothic");
+    assert_eq!(s[1], &InlineStyle::default());
+    assert_eq!(s[2].raise, Length::Abs(Sp(2 * 65536)));
+    assert!(!body_err("\\textstyle{shape=bold}{a}").is_empty());
+    assert!(!body_err("\\textstyle{color=red}{a}").is_empty());
+}
+
+#[test]
+fn front_matter_faces() {
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\n---\n本文";
+    let f = doc(src).settings.fonts;
+    assert_eq!(f.faces.len(), 2);
+    assert_eq!(f.faces[0].font.bytes(), b"S:700:false");
+    assert_eq!(f.faces[1].family, "sans");
+}
+
+#[test]
+fn heading_levels_and_faces() {
+    use waritsuke_core::{FontWeight, Heading, InlineStyle};
+    let front = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+                 heading1 = family=gothic, weight=bold, lines=4\nheading3 = size=1\n---\n";
+    let heading = |body: &str| -> Heading {
+        match doc(&format!("{front}{body}")).blocks.into_iter().next() {
+            Some(Block::Heading(h)) => h,
+            other => panic!("{other:?}"),
+        }
+    };
+    // 階層の既定の書体が、見出しの文字列の書体になる。中の命令はその上に重ねる。
+    let h = heading("\\heading{}見出し\\textmc{本文体}");
+    assert_eq!(h.lines, 4);
+    let gothic = InlineStyle { family: "gothic".into(), weight: FontWeight::BOLD, ..Default::default() };
+    assert_eq!(h.paragraph.inlines[0].style, gothic);
+    assert_eq!(h.paragraph.inlines[1].style, InlineStyle { family: String::new(), ..gothic.clone() });
+    // `\heading` の引数で上書きする。
+    let h = heading("\\heading{level=1, family=rm, lines=2}見出し");
+    assert_eq!((h.lines, h.paragraph.inlines[0].style.family.as_str()), (2, ""));
+    assert_eq!(h.paragraph.inlines[0].style.weight, FontWeight::BOLD);
+    // 階層 4 以上は、指定がなければ階層 3（フロントマターの指定を含む）と同じ。
+    let h = heading("\\heading{level=5}見出し");
+    assert_eq!(h.size, Scaled::ONE);
+    assert_eq!(h.paragraph.inlines[0].style, InlineStyle::default());
+    // 誤り。
+    assert!(parse(&front.replace("heading3 = size=1", "heading3 = level=2")).is_err());
+    assert!(parse(&front.replace("heading3 = size=1", "heading3 = raise=1pt")).is_err());
+    assert!(!body_err("\\heading{shape=round}見出し").is_empty());
+}
+
+#[test]
+fn heading_subtitles() {
+    use waritsuke_core::{Align, Heading};
+    let heading = |front_extra: &str, body: &str| -> Heading {
+        let src = format!(
+            "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n{front_extra}---\n{body}"
+        );
+        match doc(&src).blocks.into_iter().next() {
+            Some(Block::Heading(h)) => h,
+            other => panic!("{other:?}"),
+        }
+    };
+    // 縦組の大見出し（4 字下げ、行頭そろえ）：副題は 2/3 の大きさで、さらに 2 字下げる。
+    let h = heading("", "\\heading{level=1}第一章\\subtitle{\\textbf{序}論}");
+    let sub = h.subtitle.expect("副題");
+    assert_eq!(sub.size, Scaled(h.size.0 * 2 / 3));
+    assert_eq!(sub.paragraph.style.start_indent, Length::Zw(Scaled(65536 * 6)));
+    assert_eq!(sub.paragraph.inlines.len(), 2);
+    // 横組の大見出し（中央そろえ）：副題も中央そろえ。大きさと下げは指定できる。
+    let h = heading("direction = yoko\n", "\\heading{subsize=1.1}題\\subtitle{副}");
+    let sub = h.subtitle.expect("副題");
+    assert_eq!((sub.size, sub.paragraph.style.align), (Scaled(72090), Align::Center));
+    // 見出しの書体を受け継ぐ。
+    let h = heading("heading1 = family=gothic\n", "\\heading{}題\\subtitle{副}");
+    assert_eq!(h.subtitle.unwrap().paragraph.inlines[0].style.family, "gothic");
+    for src in [
+        "題\\subtitle{副}",
+        "\\heading{}題\\subtitle{a}\\subtitle{b}",
+        "\\heading{}題\\subtitle{}",
+        "\\heading{start=1mm}題",
+    ] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn run_in_headings() {
+    use waritsuke_core::HeadingForm;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+               heading4 = form=runin, size=1, family=gothic\n---\n\\heading{level=4}見出し\n\n本文";
+    let d = doc(src);
+    let Some(Block::Heading(h)) = d.blocks.first() else { panic!("{:?}", d.blocks) };
+    assert_eq!((h.form, h.size), (HeadingForm::RunIn, Scaled::ONE));
+    assert!(matches!(d.blocks[1], Block::Paragraph(_)));
+    assert!(!body_err("\\heading{form=runin}見\\subtitle{副}").is_empty());
+    assert!(!body_err("\\heading{form=inline}見").is_empty());
+}
+
+#[test]
+fn heading_punct_and_afterlines() {
+    use waritsuke_core::HeadingPunctuation;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+               heading2 = punct=quarter, afterlines=2\n---\n\\heading{level=2}「見」\n\n\\heading{level=2, punct=solid}見";
+    let hs: Vec<_> = doc(src)
+        .blocks
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Heading(h) => Some(h),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((hs[0].punctuation, hs[0].lines_after_heading), (HeadingPunctuation::Quarter, Some(2)));
+    assert_eq!(hs[1].punctuation, HeadingPunctuation::Solid);
+    assert!(!body_err("\\heading{punct=eighth}見").is_empty());
+}
+
+#[test]
+fn default_align() {
+    use waritsuke_core::Align;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nalign = center\n---\n\
+               一\n\n\\para{align=end}二\n\n\\heading{}見\n\n\\begin{quote}引\\end{quote}";
+    let aligns: Vec<Align> = doc(src)
+        .blocks
+        .iter()
+        .flat_map(|b| match b {
+            Block::Paragraph(p) => vec![p.style.align],
+            Block::Heading(h) => vec![h.paragraph.style.align],
+            Block::Quote(q) => q.paragraphs.iter().map(|p| p.style.align).collect(),
+            _ => vec![],
+        })
+        .collect();
+    // 段落は既定、`\para` で上書き、見出しは見出しの既定（縦組の大見出しは行頭そろえ）、引用も既定。
+    assert_eq!(aligns, vec![Align::Center, Align::End, Align::Start, Align::Center]);
+    assert!(parse(&src.replace("align = center", "align = left")).is_err());
+}
+
+#[test]
+fn title_page_and_nofolio() {
+    use waritsuke_core::TitlePageKind;
+    let src =
+        format!("{FRONT}前\n\n\\begin{{titlepage}}[kind=half]\\heading{{}}扉\n\n著\\end{{titlepage}}\\nofolio 後");
+    let d = doc(&src);
+    let [Block::Paragraph(_), Block::TitlePage(t), Block::NoFolio, Block::Paragraph(_)] = d.blocks.as_slice() else {
+        panic!("{:?}", d.blocks);
+    };
+    assert_eq!((t.kind, t.folio, t.content.len(), t.all_paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
+    let t = |body: &str| parse(&format!("{FRONT}{body}"));
+    assert!(t("\\begin{titlepage}[folio=true]\\heading{}扉\\end{titlepage}").is_ok());
+    // 見出しはなくてもよい。中身は見出し・段落・空き行だけ。閉じる。知らない指定。
+    assert!(t("\\begin{titlepage}扉\\blankline 著\\end{titlepage}").is_ok());
+    assert!(t("\\begin{titlepage}\\heading{}扉\n\n\\newpage 著\\end{titlepage}").is_err());
+    assert!(t("\\begin{titlepage}\\heading{}扉").is_err());
+    assert!(t("\\begin{titlepage}[kind=quarter]\\heading{}扉\\end{titlepage}").is_err());
+    assert!(t("\\begin{quote}\\nofolio\\end{quote}").is_err());
 }

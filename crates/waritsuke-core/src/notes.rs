@@ -33,6 +33,19 @@ impl Prepared {
         self.numbers.get(k).map_or(&[], Vec::as_slice)
     }
 
+    /// 段落 `from` の注を段落 `to` の注の前に移す（同行見出しを後ろの段落と一つに組むとき）。
+    pub fn join(&mut self, from: usize, to: usize) {
+        fn join<T>(v: &mut [Vec<T>], from: usize, to: usize) {
+            if to < v.len() {
+                let mut head = std::mem::take(&mut v[from]);
+                head.append(&mut v[to]);
+                v[to] = head;
+            }
+        }
+        join(&mut self.numbers, from, to);
+        join(&mut self.footnote_ids, from, to);
+    }
+
     /// `k` 番目の段落の注の、脚注の領域に置く脚注の番号（注の出てくる順。ほかの注は `None`）。
     pub fn footnote_ids(&self, k: usize) -> &[Option<usize>] {
         self.footnote_ids.get(k).map_or(&[], Vec::as_slice)
@@ -76,8 +89,8 @@ pub(crate) fn prepare(
     let mut endnotes = Vec::new();
     let mut footnotes = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: &[Paragraph] = match b {
-            Block::Paragraph(p) => std::slice::from_ref(p),
+        let paragraphs: Vec<&Paragraph> = match b {
+            Block::Paragraph(p) => vec![p],
             Block::Heading(h) => {
                 for (k, kind) in KINDS.iter().enumerate() {
                     if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
@@ -86,14 +99,30 @@ pub(crate) fn prepare(
                         st.counters[k] = 0;
                     }
                 }
-                std::slice::from_ref(&h.paragraph)
+                h.paragraphs().collect()
             }
-            Block::Quote(q) => &q.paragraphs,
+            Block::Quote(q) => q.paragraphs.iter().collect(),
+            Block::TitlePage(t) => {
+                let levels = t.content.iter().filter_map(|i| match i {
+                    crate::TitleItem::Heading(h) => Some(h.level),
+                    _ => None,
+                });
+                if let Some(level) = levels.min() {
+                    for (k, kind) in KINDS.iter().enumerate() {
+                        if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
+                            && level <= at
+                        {
+                            st.counters[k] = 0;
+                        }
+                    }
+                }
+                t.all_paragraphs().collect()
+            }
             Block::Endnotes => {
                 endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
                 continue;
             }
-            Block::BlankLines(_) | Block::PageBreak(_) => continue,
+            Block::BlankLines(_) | Block::PageBreak(_) | Block::NoFolio => continue,
         };
         for p in paragraphs {
             let mut nums = Vec::new();
@@ -172,10 +201,11 @@ pub(crate) fn placement(direction: crate::Direction, kind: NoteKind) -> Option<P
 pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
     let mut kinds = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: &[Paragraph] = match b {
-            Block::Paragraph(p) => std::slice::from_ref(p),
-            Block::Heading(h) => std::slice::from_ref(&h.paragraph),
-            Block::Quote(q) => &q.paragraphs,
+        let paragraphs: Vec<&Paragraph> = match b {
+            Block::Paragraph(p) => vec![p],
+            Block::Heading(h) => h.paragraphs().collect(),
+            Block::Quote(q) => q.paragraphs.iter().collect(),
+            Block::TitlePage(t) => t.all_paragraphs().collect(),
             _ => continue,
         };
         for i in paragraphs.iter().flat_map(|p| &p.inlines) {
@@ -240,10 +270,14 @@ fn note_block(
                     } else {
                         InlineKind::Text(run.into())
                     };
-                    inlines.push(Inline { kind, source: mark.source });
+                    inlines.push(Inline { kind, source: mark.source, style: Default::default() });
                     rest = tail;
                 }
-                inlines.push(Inline { kind: InlineKind::Kern(Length::Abs(kern)), source: mark.source });
+                inlines.push(Inline {
+                    kind: InlineKind::Kern(Length::Abs(kern)),
+                    source: mark.source,
+                    style: Default::default(),
+                });
             }
             inlines.extend(body.inlines.iter().filter(|i| !matches!(i.kind, InlineKind::Note(_))).cloned());
             let first_indent = match parallel {

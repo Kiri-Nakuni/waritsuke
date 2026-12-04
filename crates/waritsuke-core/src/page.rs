@@ -195,6 +195,11 @@ impl<'a> Geometry<'a> {
         Sp(self.pitch.0 * (n.max(1) as i64 - 1)) + self.ja_size
     }
 
+    /// 版面の行数（ページなしのモードでは区画の行数）。
+    pub fn lines_per_page(&self) -> usize {
+        self.lines_per_page
+    }
+
     /// 版面（ページなしのモードでは区画）の行送り方向の大きさ。
     pub fn capacity(&self) -> Sp {
         self.block_extent(self.lines_per_page)
@@ -602,10 +607,18 @@ impl Flow<'_, '_> {
 
     /// `n` の要素（見出し）を `end` まで置いたとき、後ろに本文の行が入らないか（後ろに要素がなければ入る）。
     /// 偶数ページの最後の段の末尾では、`keep_at_verso` なら入るとみなす。
+    /// 要素 `n`（`end` で終わる）の後ろに、続けて掲げる `keep_with_body` の要素（続く見出し、§4.1.6）と本文の
+    /// 行一行が入らないか。
     fn leaves_no_body(&self, n: usize, end: Sp) -> bool {
         let g = self.g;
         let body = g.body_line();
-        n + 1 < self.pieces.len()
+        let mut end = end;
+        let mut m = n + 1;
+        while let Some(p) = self.pieces.get(m).filter(|p| p.keep_with_body && p.break_before.is_none()) {
+            end = g.after(end, p) + p.extent;
+            m += 1;
+        }
+        m < self.pieces.len()
             && g.after(end, &body) + body.extent > g.capacity()
             && !(self.keep_at_verso
                 && self.column + 1 == g.columns

@@ -1,7 +1,10 @@
 //! 組版の全体を通す試験。和文のフォントは `WARITSUKE_TEST_JA_FONT`（既定は TeX Live の原ノ味明朝）、
 //! 欧文のフォントは `WARITSUKE_TEST_LATIN_FONT`（既定は TeX Live の TeX Gyre Termes）。なければ飛ばす。
 
-use crate::doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan};
+use crate::doc::{
+    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts,
+    SourceSpan,
+};
 use crate::engine::{Engine, Mode};
 use crate::font::FontData;
 use crate::jlreq::{self, Class, KinsokuLevel};
@@ -43,7 +46,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
 }
 
 fn text(s: &str) -> Inline {
-    Inline { kind: InlineKind::Text(s.into()), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Text(s.into()), source: SourceSpan::default(), style: Default::default() }
 }
 
 fn para_of(inlines: Vec<Inline>) -> Paragraph {
@@ -56,17 +59,19 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
     let faces: std::collections::HashMap<_, _> = [&set.ja, &set.latin]
         .into_iter()
         .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+        .chain(set.faces.iter().map(|f| &f.font))
         .map(|f| (f.id(), Face::load(f).unwrap()))
         .collect();
     let fonts = Fonts::new(set, &faces);
     let cx = Ctx {
-        fonts: &fonts,
+        fonts: fonts.view(),
         direction: s.direction,
         ja_size: s.ja_font_size(),
         latin_size: s.font_size,
         rules: s.rules,
         notes: &s.notes,
         numbers: &[],
+        heading_punctuation: Default::default(),
     };
     para::build(p, &cx)
 }
@@ -149,6 +154,7 @@ fn group_ruby_distribution() {
     let ruby = |base: &str, r: &str| Inline {
         kind: InlineKind::Ruby(Ruby::new(RubyKind::Group { base: base.into(), ruby: r.into() })),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     // 親文字三字（3 em）にルビ二字（1 em）：余り 2 em を 1:2:1 → 前後 0.5 em、間 1 em。
     let para = build(&s, &para_of(vec![ruby("山茶花", "かな")]));
@@ -172,6 +178,7 @@ fn mono_ruby_overhang() {
     let mono = |b: &str, r: &str| Inline {
         kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]))),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     // 「頁」に三字のルビ（1.5 em）：はみ出し 0.25 em ずつ。前の平仮名、後ろの漢字。
     let para = build(&s, &para_of(vec![text("の"), mono("頁", "ぺえじ"), text("数")]));
@@ -181,6 +188,60 @@ fn mono_ruby_overhang() {
 }
 
 /// 段落最適化の結果は、改行の位置の全ての組み合わせの中で費用が最小（小さな段落で全数探索と比べる）。
+/// 行の悪さの単調性：同じ行頭から、改行の位置を後ろにして行を延ばすと、空ける行の悪さは増えず、詰める行の
+/// 悪さは減らない。欧文間隔（第 1 段階）・和欧間（第 2 段階）・行頭行末の字間の差し替え・ぶら下げ・割注・
+/// ルビを含む段落で、収まる行の全ての組を確かめる。
+#[test]
+fn badness_is_monotone_in_line_length() {
+    let Some(f) = fonts() else { return };
+    let samples: Vec<Vec<Inline>> = vec![
+        vec![text("吾輩は猫である。名前はまだ無い。「どこで生れたか」とんと見当がつかぬ。")],
+        vec![text(
+            "和文の後ろに the quick brown fox jumps over the lazy dog と続け、また和文、そして English words again です。",
+        )],
+        vec![
+            text("これは"),
+            inline(InlineKind::Warichu("割注の中身がここに入ります".into())),
+            text("という文で、Latin text と和文、"),
+            inline(InlineKind::Ruby(Ruby::new(RubyKind::Group {
+                base: "東京".into(), ruby: "とうきょう".into()
+            }))),
+            text("の話を続ける。"),
+        ],
+        vec![text("a b c d e f g h i j k l m n o p q r s t u v w x y z、あいうえお、かきくけこ。")],
+    ];
+    for direction in [Direction::Yoko, Direction::Tate] {
+        for hanging in [false, true] {
+            for chars in [7, 11, 16] {
+                let mut s = settings(f.clone(), direction, chars);
+                s.rules.hanging = hanging;
+                let measure = Sp(s.ja_font_size().0 * chars as i64);
+                for inlines in &samples {
+                    let para = build(&s, &para_of(inlines.clone()));
+                    let n = para.units.len();
+                    for start in 0..n {
+                        let lines: Vec<(usize, u64, Sp)> = (start..n)
+                            .filter_map(|last| {
+                                line::single_line_badness(&para, measure, start, last).map(|(b, need)| (last, b, need))
+                            })
+                            .collect();
+                        for w in lines.windows(2) {
+                            let ((l0, b0, n0), (l1, b1, n1)) = (w[0], w[1]);
+                            let ctx = format!("{direction:?} hanging={hanging} chars={chars} {start}..={l0} / ..={l1}");
+                            if n0 > Sp::ZERO && n1 > Sp::ZERO {
+                                assert!(b1 <= b0, "空ける行の悪さが増えた：{b0} → {b1}（{ctx}）");
+                            }
+                            if n0 < Sp::ZERO && n1 < Sp::ZERO {
+                                assert!(b1 >= b0, "詰める行の悪さが減った：{b0} → {b1}（{ctx}）");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn optimal_matches_brute_force() {
     let Some(f) = fonts() else { return };
@@ -252,6 +313,7 @@ fn incremental_equals_full() {
                     base: "山茶花".into(), ruby: "さざんか".into()
                 })),
                 source,
+                style: Default::default(),
             },
             1 => Inline {
                 kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![
@@ -259,11 +321,20 @@ fn incremental_equals_full() {
                     RubyPair { base: "子".into(), ruby: "こ".into() },
                 ]))),
                 source,
+                style: Default::default(),
             },
-            2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source },
-            3 => Inline { kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]), source },
-            4 => Inline { kind: InlineKind::LineBreak, source },
-            k => Inline { kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()), source },
+            2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source, style: Default::default() },
+            3 => Inline {
+                kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]),
+                source,
+                style: Default::default(),
+            },
+            4 => Inline { kind: InlineKind::LineBreak, source, style: Default::default() },
+            k => Inline {
+                kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()),
+                source,
+                style: Default::default(),
+            },
         }
     };
     for direction in [Direction::Tate, Direction::Yoko] {
@@ -308,6 +379,7 @@ fn tatechuyoko_box() {
     let tcy = Inline {
         kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let para = build(&s, &para_of(vec![text("第"), tcy, text("回")]));
     assert_eq!(para.units.len(), 3);
@@ -357,6 +429,7 @@ fn warichu_two_rows() {
     let wari = Inline {
         kind: InlineKind::Warichu("ここは割注の中身ですがとても長い説明が続きます".into()),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let doc = Document {
         settings: s.clone(),
@@ -441,12 +514,16 @@ fn ex_is_x_height() {
 
 fn mono_ruby(b: &str, r: &str, position: Option<RubyPosition>) -> Inline {
     let kind = RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]);
-    Inline { kind: InlineKind::Ruby(Ruby { kind, position }), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Ruby(Ruby { kind, position }), source: SourceSpan::default(), style: Default::default() }
 }
 
 fn jukugo(pairs: &[(&str, &str)]) -> Inline {
     let pairs = pairs.iter().map(|(b, r)| RubyPair { base: (*b).into(), ruby: (*r).into() }).collect();
-    Inline { kind: InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs))), source: SourceSpan::default() }
+    Inline {
+        kind: InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs))),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    }
 }
 
 /// 平仮名一字を挟む二つのルビ：前のルビは平仮名にルビ一字分まで掛け、後ろのルビは、平仮名に前から掛かった
@@ -570,7 +647,7 @@ fn jukugo_split() {
 }
 
 fn tcy_of(parts: Vec<crate::doc::TcyPart>) -> Inline {
-    Inline { kind: InlineKind::TateChuYoko(parts), source: SourceSpan::default() }
+    Inline { kind: InlineKind::TateChuYoko(parts), source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 縦中横の中身が一字分より広いとき：縮める設定なら一字分に収め、縮めない設定なら箱は一字分のまま中身が
@@ -620,7 +697,7 @@ fn tatechuyoko_partial_ruby() {
 }
 
 fn warichu_of(s: &str) -> Inline {
-    Inline { kind: InlineKind::Warichu(s.into()), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Warichu(s.into()), source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 割注の前後の括弧は割注始め・終わり括弧類（cl-28・cl-29）：全角の箱で、前・後ろの漢字・仮名とベタ。
@@ -686,7 +763,7 @@ fn warichu_latin() {
 }
 
 fn inline(kind: InlineKind) -> Inline {
-    Inline { kind, source: SourceSpan::default() }
+    Inline { kind, source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 圏点：和文の字ごとに半分の大きさの記号を、横組では上に置く。句読点には付けない。
@@ -910,7 +987,11 @@ fn ruby_base_line_edges() {
     let tail = || para_of(vec![text("の"), mono_ruby("頁", "ぺえじい", None)]);
     let group = || {
         let kind = RubyKind::Group { base: "頁頁".into(), ruby: "ぺえじぺえじ".into() };
-        para_of(vec![Inline { kind: InlineKind::Ruby(Ruby::new(kind)), source: SourceSpan::default() }])
+        para_of(vec![Inline {
+            kind: InlineKind::Ruby(Ruby::new(kind)),
+            source: SourceSpan::default(),
+            style: Default::default(),
+        }])
     };
     let h = Sp(em.0 / 2);
     // 原則：ルビの端を行頭・行末に揃える（親文字はルビの中央）。
@@ -1096,6 +1177,138 @@ fn heading_of(text_: &str, lines: u32, size: Scaled) -> Block {
     })
 }
 
+/// 副題（JLReq §4.1.6）：主見出しの後ろに、主見出しの字の大きさの二分を空けて置き、主見出しと副題の全体を
+/// 行取りの領域の中央に置く。
+#[test]
+fn heading_subtitle() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let layout = |sub: bool| {
+            let mut h = match heading_of("見", 4, Scaled(65536 * 2)) {
+                Block::Heading(h) => h,
+                _ => unreachable!(),
+            };
+            if sub {
+                h.subtitle =
+                    Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled(65536 * 4 / 3) });
+            }
+            let doc = Document {
+                settings: settings(f.clone(), direction, 20),
+                blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+            };
+            Engine::new().layout(&doc, Mode::Preview { focus: None })
+        };
+        // 行送りの方向の位置（横組は y の下向き、縦組は x の左向きを正にする）。
+        let block = |l: &crate::Layout, t: &str| {
+            let g = glyph_of(l, t);
+            if direction == Direction::Yoko { (g.2, g.3) } else { (Sp(-g.1.0), g.3) }
+        };
+        let alone = layout(false);
+        let with = layout(true);
+        let (m0, main) = block(&alone, "見");
+        let (m, _) = block(&with, "見");
+        let (sub, sub_size) = block(&with, "副");
+        assert_eq!((main, sub_size), (Sp(20 * pt), Sp(10 * pt).scale(Scaled(65536 * 4 / 3))), "{direction:?}");
+        // 本文の位置は変わらない（行取りの中）。
+        assert_eq!(block(&alone, "本").0, block(&with, "本").0, "{direction:?}");
+        // 全体を行取りの中央に置くので、主見出しは（空き＋副題）の半分だけ前へ動く：(10 + 40/3) / 2 pt。
+        let shift = (m0 - m).0 as f64 / pt as f64;
+        assert!((shift - (10.0 + 40.0 / 3.0) / 2.0).abs() < 0.1, "{direction:?}: {shift}");
+        // 副題は主見出しの後ろ（字の位置は基準線なので、中心の間 26.7 pt より少し違う）。
+        let d = (sub - m).0 as f64 / pt as f64;
+        assert!(d > 20.0 && d < 30.0, "{direction:?}: {d}");
+    }
+}
+
+/// 同行見出し（JLReq §4.1.9）：すぐ後ろの段落の先頭に置き、本文との間を全角空ける。行取りは使わない。
+#[test]
+fn run_in_heading() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let run_in = |t: &str| {
+        Block::Heading(crate::Heading {
+            paragraph: para_of(vec![text(t)]),
+            lines: 5,
+            form: crate::HeadingForm::RunIn,
+            ..Default::default()
+        })
+    };
+    let mut s = settings(f.clone(), Direction::Yoko, 20);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let doc = Document {
+        settings: s.clone(),
+        blocks: vec![run_in("見出"), Block::Paragraph(para_of(vec![text("本文")])), run_in("末")],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let (mi, hon, sue) = (glyph_of(&l, "見"), glyph_of(&l, "本"), glyph_of(&l, "末"));
+    // 同じ行に、見出しの 2 字と全角の空きの後ろに本文。
+    assert_eq!(mi.2, hon.2);
+    assert_eq!(hon.1 - mi.1, Sp(30 * pt));
+    // 後ろに段落がなければ、見出しだけの段落（次の行。行取りの 5 行は取らない）。
+    assert_eq!(sue.2 - hon.2, Sp(175 * pt / 10));
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+
+    // 見出しと本文の注は、一つにした段落の中で出てくる順に番号を振る。
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(crate::Note { kind: crate::NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let mut h = match run_in("見") {
+        Block::Heading(h) => h,
+        _ => unreachable!(),
+    };
+    h.paragraph.inlines.push(note("甲"));
+    let doc = Document {
+        settings: s,
+        blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本"), note("乙")]))],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let all: String = l.pages[0]
+        .all_items()
+        .filter_map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) => Some(r.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let (a, b) = (all.find("甲").expect("甲"), all.find("乙").expect("乙"));
+    assert!(a < b, "{all}");
+    assert!(all.contains('1') && all.contains('2'), "{all}");
+}
+
+/// 見出しの中の約物の空き（JLReq §4.1.2）：始め括弧類の前と、終わり括弧類・読点類の後ろの二分を、四分か
+/// ベタにできる。
+#[test]
+fn heading_punctuation() {
+    use crate::HeadingPunctuation as P;
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for (punct, want) in [(P::Normal, 20), (P::Quarter, 175), (P::Solid, 15)] {
+        let mut h = match heading_of("", 1, Scaled::ONE) {
+            Block::Heading(h) => h,
+            _ => unreachable!(),
+        };
+        h.paragraph = para_of(vec![text("見「出」、し")]);
+        h.punctuation = punct;
+        let doc = Document { settings: settings(f.clone(), Direction::Yoko, 20), blocks: vec![Block::Heading(h)] };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let x = |t: &str| glyph_of(&l, t).1;
+        let want = if want > 100 { Sp(want * pt / 10) } else { Sp(want * pt) };
+        // 「見」から「出」まで：全角＋（前の空き＋始め括弧の字面の二分）。
+        assert_eq!(x("出") - x("見"), want, "{punct:?}");
+        // 「出」から「し」まで：全角＋終わり括弧と読点（字面の二分ずつと、その後ろの空き）。
+        let after = x("し") - x("出");
+        let base = Sp(20 * pt);
+        let extra = match punct {
+            P::Normal => Sp(5 * pt),
+            P::Quarter => Sp(25 * pt / 10),
+            P::Solid => Sp(0),
+        };
+        assert_eq!(after, base + extra, "{punct:?}");
+    }
+}
+
 /// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
 #[test]
 fn heading_lines() {
@@ -1130,6 +1343,27 @@ fn heading_lines() {
     let (a, b) = (glyph_of(&l, "見"), glyph_of(&l, "出"));
     assert_eq!((a.3, b.2.0 - a.2.0), (Sp(20 * 65536), 30 * 65536));
     assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 5 * pitch);
+
+    // 続けて掲げる見出し（§4.1.6）：すぐ前が見出しなら `lines_after_heading` の行取り。
+    let mut second = match heading_of("中", 3, Scaled::ONE) {
+        Block::Heading(h) => h,
+        _ => unreachable!(),
+    };
+    second.lines_after_heading = Some(2);
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        heading_of("大", 3, Scaled::ONE),
+        Block::Heading(second.clone()),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 6 * pitch);
+    // 単独なら三行取りのまま。
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Heading(second),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 4 * pitch);
 }
 
 /// ページの末尾の見出し（JLReq §4.1.7）：行取りが残っていなければ、また後ろに本文が入らなければ次のページへ
@@ -1168,6 +1402,92 @@ fn heading_at_page_end() {
     assert_eq!(page(Direction::Tate, 6, 2, true), 1);
     assert_eq!(page(Direction::Tate, 6, 2, false), 2);
     assert_eq!(page(Direction::Yoko, 6, 2, true), 2);
+
+    // 続けて掲げる見出し（§4.1.6）は分けない：二つ目の後ろに本文が入らなければ、一つ目も送る。
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let blocks = vec![
+        Block::BlankLines(2),
+        heading_of("大", 1, Scaled::ONE),
+        heading_of("中", 1, Scaled::ONE),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    assert_eq!((glyph_of(&l, "大").0, glyph_of(&l, "中").0), (1, 1));
+}
+
+/// 中扉・半扉（JLReq §4.1.2）：改丁して中身を版面の中央に置き、ノンブルを置かない。中扉は裏を白ページにする。
+/// `Block::NoFolio` は次の要素のページのノンブルを置かない。
+#[test]
+fn title_pages_and_no_folio() {
+    use crate::{TitleItem, TitlePage, TitlePageKind};
+    let Some(f) = fonts() else { return };
+    let layout = |kind: TitlePageKind, extra: Vec<Block>| {
+        let mut s = settings(f.clone(), Direction::Yoko, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: 6,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination {
+                folio_marks: vec![crate::FolioMark::new(crate::FolioPosition::CenterBottom)],
+                ..crate::Pagination::for_direction(Direction::Yoko)
+            },
+            columns: crate::Columns::default(),
+        };
+        let heading = match heading_of("扉", 1, Scaled::ONE) {
+            Block::Heading(h) => h,
+            _ => unreachable!(),
+        };
+        let mut blocks = vec![
+            Block::Paragraph(para_of(vec![text("前")])),
+            Block::TitlePage(TitlePage {
+                content: vec![TitleItem::Heading(heading), TitleItem::Paragraph(para_of(vec![text("著")]))],
+                kind,
+                folio: false,
+            }),
+            Block::Paragraph(para_of(vec![text("後")])),
+        ];
+        blocks.extend(extra);
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let l = layout(TitlePageKind::Full, vec![]);
+    // 前 は 1 ページ目（奇数）、扉は改丁で 3 ページ目、裏は白ページ、後 は 5 ページ目。
+    assert_eq!((glyph_of(&l, "前").0, glyph_of(&l, "扉").0, glyph_of(&l, "後").0), (0, 2, 4));
+    // 中身（見出しの一行と段落の一行）は 6 行の版面の 3・4 行目。
+    let line = |t: &str| (glyph_of(&l, t).2 - glyph_of(&l, "前").2).0 / (10 * 65536 * 7 / 4);
+    assert_eq!((line("扉"), line("著")), (2, 3));
+    // ノンブル：扉のページには置かない。ほかの本文のページには置く。
+    let has_folio = |l: &crate::Layout, p: usize| !l.pages[p].decorations.is_empty();
+    assert!(has_folio(&l, 0) && !has_folio(&l, 2) && has_folio(&l, 4));
+    // 半扉：裏から始める。
+    let l = layout(TitlePageKind::Half, vec![]);
+    assert_eq!(glyph_of(&l, "後").0, 3);
+    // `NoFolio`：次の要素のページ。
+    let l = layout(
+        TitlePageKind::Half,
+        vec![Block::PageBreak(crate::PageBreak::Page), Block::NoFolio, Block::Paragraph(para_of(vec![text("終")]))],
+    );
+    let p = glyph_of(&l, "終").0;
+    assert_eq!(p, 4);
+    assert!(has_folio(&l, 3) && !has_folio(&l, p)); // 見出しのない扉：空き行も中身として中央に置く（3 行の中身は 2〜4 行目、段落は 4 行目）。
+    let l = layout(
+        TitlePageKind::Full,
+        vec![Block::TitlePage(TitlePage {
+            content: vec![TitleItem::BlankLines(2), TitleItem::Paragraph(para_of(vec![text("献")]))],
+            ..TitlePage::default()
+        })],
+    );
+    assert_eq!(glyph_of(&l, "献").0, 6);
+    let line = |t: &str| (glyph_of(&l, t).2 - glyph_of(&l, "前").2).0 / (10 * 65536 * 7 / 4);
+    assert_eq!(line("献"), 3);
 }
 
 /// 添え字（JLReq §3.7.1）：親文字の後ろにベタで続け、字の大きさと位置はフォントの OS/2（原ノ味・TeX Gyre
@@ -1182,9 +1502,17 @@ fn scripts() {
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![
                 text("面積"),
-                inline(InlineKind::Scripted { base: "m".into(), sub: None, sup: Some("2".into()) }),
+                inline(InlineKind::Scripted(Scripts {
+                    base: "m".into(),
+                    after: vec![ScriptColumn::sup("2")],
+                    ..Default::default()
+                })),
                 text("と"),
-                inline(InlineKind::Scripted { base: "H".into(), sub: Some("2".into()), sup: None }),
+                inline(InlineKind::Scripted(Scripts {
+                    base: "H".into(),
+                    after: vec![ScriptColumn::sub("2")],
+                    ..Default::default()
+                })),
             ]))],
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
@@ -1215,6 +1543,66 @@ fn scripts() {
             })
             .collect();
         assert_eq!(all.trim_start(), "面積m2とH2");
+    }
+}
+
+/// 縦中横の中の添え字（JLReq §3.7.1 の注）：横組と同じに組んで、一字分の縦中横にする。
+#[test]
+fn scripts_in_tatechuyoko() {
+    use crate::TcyPart;
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let m2 = Scripts { base: "m".into(), after: vec![ScriptColumn::sup("2")], ..Default::default() };
+    let doc = Document {
+        settings: settings(f.clone(), Direction::Tate, 20),
+        blocks: vec![Block::Paragraph(para_of(vec![
+            text("面"),
+            inline(InlineKind::TateChuYoko(vec![TcyPart::Scripted(m2)])),
+            text("積"),
+        ]))],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let (men, m, two, seki) = (glyph_of(&l, "面"), glyph_of(&l, "m"), glyph_of(&l, "2"), glyph_of(&l, "積"));
+    // 回さずに横に並べ、上付きは右で 3.5 pt 上。
+    assert_eq!((m.4, two.4), (crate::Rotation::Upright, crate::Rotation::Upright));
+    assert!(two.1 > m.1);
+    assert_eq!(m.2.0 - two.2.0, 35 * 65536 / 10);
+    // 縦中横は一字分：前後の字の間は二字分。親文字の基準線はその間にある。
+    assert_eq!(seki.2 - men.2, em + em);
+    assert!(men.2 < m.2 && m.2 < seki.2);
+    assert_eq!(m.3, em);
+}
+
+/// 重ねる添え字と前に付く添え字（JLReq §3.7.1）：上下に重ねた列は同じ位置から始まり、前の列は親文字の側に
+/// 揃え、外側の列ほど前に置く。
+#[test]
+fn stacked_and_prefixed_scripts() {
+    let Some(f) = fonts() else { return };
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let s = Scripts {
+            base: "X".into(),
+            // 前：親文字に近い列が「b」の下付き、外側が「a」の上付きと「cd」の下付きを重ねた列。
+            before: vec![ScriptColumn::sub("b"), ScriptColumn { sup: Some("a".into()), sub: Some("cd".into()) }],
+            // 後ろ：「1」の上付きと「2」の下付きを重ね、続けて「3」の上付き。
+            after: vec![ScriptColumn { sup: Some("1".into()), sub: Some("2".into()) }, ScriptColumn::sup("3")],
+        };
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![text("あ"), inline(InlineKind::Scripted(s))]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        // 行の方向の位置（横組は x、縦組は y）。
+        let at = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { g.1 } else { g.2 }
+        };
+        let (a, b, c, d, x) = (at("a"), at("b"), at("c"), at("d"), at("X"));
+        let (one, two, three) = (at("1"), at("2"), at("3"));
+        assert_eq!(one, two, "{direction:?}：重ねた列は同じ位置から");
+        assert!(three > one && x < one, "{direction:?}");
+        assert!(c < a && a < b && b < x, "{direction:?}：外側の列が前、短い方は親文字の側");
+        // 「a」は「cd」の幅の列の右端に揃う：「a」は「d」と同じ位置（同じ大きさの欧文の字の幅がほぼ同じなら）。
+        assert!(a >= d - Sp(65536) && a <= d + Sp(65536), "{direction:?}: a={a:?} d={d:?}");
     }
 }
 
@@ -1710,6 +2098,7 @@ fn notes() {
     let note = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let width = |p: &Para| p.units.iter().map(|u| u.width).fold(Sp::ZERO, |a, b| a + b);
     // 合印の幅（§4.2.3）。
@@ -1765,6 +2154,7 @@ fn footnotes() {
     let footnote = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let layout =
         |blocks| Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
@@ -1830,6 +2220,7 @@ fn sidenotes() {
     let sidenote = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Sidenote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let fill = || Block::Paragraph(para_of(vec![text(&"あ".repeat(50))]));
     // 1 ページ目（奇数）は 5 行、2 ページ目（偶数）に「弐」と傍注、3 ページ目（奇数）に続き、4 ページ目に「参」。
@@ -1869,6 +2260,7 @@ fn parallel_notes() {
     let note = |kind, t: &str| Inline {
         kind: InlineKind::Note(Note { kind, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let paged = |dir| PageMode::Paged {
         paper: crate::PaperSize { width: Sp(300 * pt), height: Sp(300 * pt) },
@@ -1967,6 +2359,7 @@ fn interlinear_mark_at_line_start() {
             let note = Inline {
                 kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text("注")])] }),
                 source: SourceSpan::default(),
+                style: Default::default(),
             };
             let d = Document {
                 settings: s.clone(),
@@ -1993,5 +2386,89 @@ fn interlinear_mark_at_line_start() {
             Direction::Yoko => assert!(offset("").0.abs() < 65536 / 8, "{:?}", offset("")),
             Direction::Tate => assert!((shift - Sp(5 * 65536)).0.abs() < 65536 / 8, "{shift:?}"),
         }
+    }
+}
+
+/// 書体（[`crate::InlineStyle`]）：ファミリー・ウェイト・シェイプでフォントを引き、なければ近いものに替えて
+/// 診断を返す。大きさは字の大きさを変え、位置は行送りの方向に動かす（行送りは変えない）。
+#[test]
+fn inline_styles() {
+    use crate::display::DisplayItem;
+    use crate::{FontShape, FontWeight, InlineStyle, Script, StyledFont};
+    let Some(mut f) = fonts() else { return };
+    let pt = 65536;
+    // 欧文の「alt」ファミリーの太字として、和文のフォント（欧文の字形も持つ）を登録する。
+    let alt = f.ja.clone();
+    f.faces.push(StyledFont {
+        family: "alt".into(),
+        weight: FontWeight::BOLD,
+        width: Default::default(),
+        shape: FontShape::Upright,
+        script: Script::Latin,
+        font: alt.clone(),
+    });
+    let run_of = |l: &crate::Layout, t: &str| {
+        l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                DisplayItem::Glyphs(r) if r.text.contains(t) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("字がある")
+    };
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let s = settings(f.clone(), dir, 20);
+        let styled = |t: &str, style: InlineStyle| Inline {
+            kind: InlineKind::Text(t.into()),
+            source: SourceSpan::default(),
+            style,
+        };
+        let layout = |inlines| {
+            Engine::new().layout(
+                &Document { settings: s.clone(), blocks: vec![Block::Paragraph(para_of(inlines))] },
+                Mode::Preview { focus: None },
+            )
+        };
+        let bold = InlineStyle { family: "alt".into(), weight: FontWeight::BOLD, ..Default::default() };
+        let l = layout(vec![text("あ"), styled("Ab", bold.clone()), text("Cd")]);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert_ne!(run_of(&l, "Cd").font, alt.id());
+
+        // ない書体は近いものに替える：ウェイト 400 を頼むと 700 しかない。ないファミリーは主のファミリー。
+        let l = layout(vec![styled("Ab", InlineStyle { weight: FontWeight::REGULAR, ..bold.clone() })]);
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
+        let l = layout(vec![styled("Ab", InlineStyle { family: "none".into(), ..Default::default() })]);
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
+        assert!(l.diagnostics.iter().all(|d| d.message.contains("ファミリー")), "{:?}", l.diagnostics);
+
+        // 大きさと位置。
+        let big = InlineStyle { size: Scaled(65536 * 3 / 2), ..Default::default() };
+        let l = layout(vec![text("あ"), styled("い", big)]);
+        assert_eq!(run_of(&l, "い").size, Sp(15 * pt));
+        let up = InlineStyle { raise: Length::Abs(Sp(2 * pt)), ..Default::default() };
+        let l = layout(vec![text("あ"), styled("い", up), text("う")]);
+        // 同じ書体なので一つの並びになる：最初の字形が「あ」、次が「い」。
+        let r = run_of(&l, "い");
+        let (a, i) = (r.glyphs[0], r.glyphs[1]);
+        let (da, di) = if dir == Direction::Yoko { (a.y, i.y) } else { (-a.x, -i.x) };
+        assert_eq!(da - di, Sp(2 * pt), "{dir:?}");
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // 隣の行に掛かるほど動かすと診断を返す（行送りは 17.5 pt）。
+        let far = InlineStyle { raise: Length::Abs(Sp(20 * pt)), ..Default::default() };
+        let l = layout(vec![styled("い", far)]);
+        assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
+
+        // 同じエンジンで、書体だけを変えた段落を組み直す（中間表現の鍵に書体を含める）。
+        let mut engine = Engine::new();
+        let doc = |style: InlineStyle| Document {
+            settings: s.clone(),
+            blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", style)]))],
+        };
+        let l = engine.layout(&doc(Default::default()), Mode::Preview { focus: None });
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
+        let l = engine.layout(&doc(bold.clone()), Mode::Preview { focus: None });
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
     }
 }

@@ -452,12 +452,74 @@ pub struct FontSet {
     pub overrides: Vec<FontRule>,
     /// 主のフォントに字形がないときに使うフォント。
     pub fallback: Vec<FontRule>,
+    /// 書体を変えた部分（[`crate::InlineStyle`]）のフォント。`ja`・`latin` は、ファミリー `""`、ウェイト 400、
+    /// 幅 100、立体の書体として、ここに並べなくても候補に入る。
+    pub faces: Vec<StyledFont>,
+}
+
+/// 書体の一つ：ファミリー・ウェイト・幅・シェイプ（NFSS のファミリー・シリーズ・シェイプに当たる。シリーズは
+/// ウェイトと幅に分ける）と、和文・欧文のどちらの部分に使うか。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyledFont {
+    pub family: String,
+    pub weight: FontWeight,
+    pub width: FontWidth,
+    pub shape: FontShape,
+    pub script: Script,
+    pub font: FontData,
+}
+
+/// 書体のウェイト（OpenType の `usWeightClass`：400 が標準、700 が太字）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontWeight(pub u16);
+
+impl FontWeight {
+    pub const REGULAR: FontWeight = FontWeight(400);
+    pub const BOLD: FontWeight = FontWeight(700);
+}
+
+impl Default for FontWeight {
+    fn default() -> Self {
+        FontWeight::REGULAR
+    }
+}
+
+/// 書体の幅（標準に対する百分率。OpenType の `usWidthClass` の 5 が 100）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontWidth(pub u16);
+
+impl FontWidth {
+    pub const NORMAL: FontWidth = FontWidth(100);
+}
+
+impl Default for FontWidth {
+    fn default() -> Self {
+        FontWidth::NORMAL
+    }
+}
+
+/// 書体のシェイプ。和文の部分では使わない（和文の書体にイタリックはない）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FontShape {
+    #[default]
+    Upright,
+    Italic,
+    /// 斜体（立体を傾けたもの）。
+    Oblique,
+}
+
+/// 字の部分：和文か欧文か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Script {
+    Ja,
+    Latin,
 }
 
 impl FontSet {
     /// 和文と欧文のフォントだけで、上書き・代替のフォントはない。
     pub fn new(ja: FontData, latin: FontData) -> FontSet {
-        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new() }
+        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new() }
     }
 }
 

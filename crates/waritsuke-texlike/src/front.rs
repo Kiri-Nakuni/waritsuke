@@ -4,16 +4,18 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, MarkPlacement,
-    NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination, PaperSize, ParallelArea, Reduction,
-    RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SidenoteSide, SourceSpan, Sp,
-    TcyFit,
+    Align, Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking,
+    LineSpacing, MarkPlacement, NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination,
+    PaperSize, ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    SidenoteSide, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
+use crate::body::BodyDefaults;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
-use crate::fonts::{FontSpec, RuleSpec, parse_font, parse_rule, parse_rules};
+use crate::fonts::{FaceSpec, FontSpec, RuleSpec, parse_face, parse_font, parse_rule, parse_rules};
+use crate::heading::HeadingLevels;
 
 /// フロントマターの内容。フォントは指定（パスか名前）のまま持ち、文書を作るときに読み込む。
 #[derive(Debug)]
@@ -28,10 +30,12 @@ pub(crate) struct FrontMatter {
     pub rules: Rules,
     pub focus_breaking: LineBreaking,
     pub notes: Notes,
+    pub body: BodyDefaults,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
     pub fallback: Vec<RuleSpec>,
+    pub faces: Vec<FaceSpec>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -107,6 +111,7 @@ struct Raw {
     latin_font: Option<FontSpec>,
     overrides: Vec<RuleSpec>,
     fallback: Option<Vec<RuleSpec>>,
+    faces: Vec<FaceSpec>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -121,6 +126,10 @@ struct Raw {
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
     heading_even_end: Option<bool>,
+    /// 段落のそろえの既定（`align`）。
+    align: Option<Align>,
+    /// `heading1`〜`heading9`（確かめてある）。
+    heading_levels: [Option<String>; 9],
     ruby_overhang: Option<RubyOverhang>,
     ruby_bracket: Option<BracketOverhang>,
     jukugo_reach: Option<RubyReach>,
@@ -376,6 +385,11 @@ impl Raw {
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
                 dup,
             ),
+            "align" => {
+                let style =
+                    crate::body::paragraph_style(&format!("align={value}"), Default::default()).map_err(&err)?;
+                put(&mut self.align, style.align, dup)
+            }
             "headinggap" => put(
                 &mut self.heading_gap,
                 choose(key, value, &[("half", HeadingLineGap::Half), ("third", HeadingLineGap::Third)])
@@ -462,7 +476,22 @@ impl Raw {
                 Ok(())
             }
             "fallback" => put(&mut self.fallback, parse_rules(raw).map_err(&err)?, dup),
-            _ => Err(err(format!("知らない設定：`{key}`"))),
+            // 書体のフォントは一行に一つ。
+            "face" => {
+                self.faces.push(parse_face(raw).map_err(&err)?);
+                Ok(())
+            }
+            _ => {
+                // 見出しの階層ごとの既定：`heading1`〜`heading9`。
+                if let Some(level) =
+                    key.strip_prefix("heading").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=9).contains(n))
+                {
+                    HeadingLevels::new(Direction::Tate).set(level, value).map_err(&err)?;
+                    let slot = &mut self.heading_levels[usize::from(level) - 1];
+                    return put(slot, value.to_owned(), dup);
+                }
+                Err(err(format!("知らない設定：`{key}`")))
+            }
         }
     }
 
@@ -619,6 +648,19 @@ impl Raw {
             latin_font,
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
+            faces: self.faces,
+            body: BodyDefaults {
+                align: self.align.unwrap_or_default(),
+                headings: {
+                    let mut levels = HeadingLevels::new(direction);
+                    for (k, arg) in self.heading_levels.iter().enumerate() {
+                        if let Some(arg) = arg {
+                            levels.set(k as u8 + 1, arg).expect("読んだときに確かめてある");
+                        }
+                    }
+                    levels
+                },
+            },
         }
     }
 }

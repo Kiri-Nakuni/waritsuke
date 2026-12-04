@@ -30,9 +30,60 @@ pub enum Block {
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。
     PageBreak(PageBreak),
+    /// 中扉・半扉（JLReq §4.1.2、[`TitlePage`]）。
+    TitlePage(TitlePage),
+    /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
+    /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
+    NoFolio,
     /// 後注（[`NoteKind::Endnote`]）をここに置く。前の `Endnotes`（なければ文書の先頭）からの後注をまとめる。
     /// 後注がなければ何も置かない。最後の `Endnotes` の後ろに残った後注は、文書の末尾に置く。
     Endnotes,
+}
+
+/// 中扉・半扉（JLReq §4.1.2）：改丁して、中身（標題の見出し、執筆者名などの段落）を一ページに置く。
+/// 中身の全体は、版面の行送りの方向の中央に置く（前に空き行を入れる。ページなしのモードでは入れない）。中身は
+/// 一ページに収める前提で、収まらなければ次のページへ続く。見出しは同行見出しにできない（別行見出しとして組む）。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct TitlePage {
+    /// 中身（空なら何も置かないページ）。
+    pub content: Vec<TitleItem>,
+    pub kind: TitlePageKind,
+    /// 組み込みのノンブルを置くか（JLReq は中扉・半扉を、ノンブルを表示しなくてもよいページとする）。
+    pub folio: bool,
+}
+
+impl TitlePage {
+    /// 中身の段落を並びの順に：見出しは [`Heading::paragraphs`]。
+    pub fn all_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        self.content.iter().flat_map(|i| {
+            let (h, p) = match i {
+                TitleItem::Heading(h) => (Some(h), None),
+                TitleItem::Paragraph(p) => (None, Some(p)),
+                TitleItem::BlankLines(_) => (None, None),
+            };
+            h.into_iter().flat_map(Heading::paragraphs).chain(p)
+        })
+    }
+}
+
+/// 扉の中身の一つ。画像（全面の画像を含む）は外部オブジェクトと一緒に足す。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TitleItem {
+    Heading(Heading),
+    Paragraph(Paragraph),
+    /// 空き行。
+    BlankLines(u32),
+}
+
+/// 中扉か半扉か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TitlePageKind {
+    /// 中扉：裏面を白ページにし、後ろは次の奇数ページから始める。
+    #[default]
+    Full,
+    /// 半扉：裏面から後ろを始める。
+    Half,
 }
 
 /// 新しいページの始め方（JLReq §4.1.4）。
@@ -115,13 +166,76 @@ pub struct Heading {
     pub lines: u32,
     /// 段組での幅（段抜きにするか）。
     pub span: HeadingSpan,
+    /// 副題（JLReq §4.1.6）。
+    pub subtitle: Option<Subtitle>,
+    /// 見出しの形（別行見出しか同行見出しか）。
+    pub form: HeadingForm,
+    /// 見出しの中の約物の空き（JLReq §4.1.2）。同行見出しでは使わない。
+    pub punctuation: HeadingPunctuation,
+    /// すぐ前が別行見出しのときの行取りの行数（JLReq §4.1.6：レベルの異なる見出しを続けて掲げるとき、単独の
+    /// ときと見た目の空きを揃えるために行取りを変える）。`None` は [`Heading::lines`] と同じ。
+    pub lines_after_heading: Option<u32>,
+}
+
+/// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
+/// 大きいので、二分の空きを四分かベタにすることがある（JLReq §4.1.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum HeadingPunctuation {
+    /// 本文と同じ（二分）。
+    #[default]
+    Normal,
+    /// 四分。
+    Quarter,
+    /// ベタ。
+    Solid,
+}
+
+/// 見出しの形（JLReq §4.1.1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum HeadingForm {
+    /// 別行見出し：行取りの領域を占める。
+    #[default]
+    Block,
+    /// 同行見出し（JLReq §4.1.9）：すぐ後ろの段落の先頭に置き、本文との間を本文の字の大きさの全角空ける。
+    /// 字の大きさ（[`Heading::size`]）は見出しの字の大きさを変えるだけで、行送りは変えない。行取り
+    /// （[`Heading::lines`]）・段抜き・副題は使わない。ページ・段の末尾に置いてよい。すぐ後ろが段落でなければ、
+    /// 見出しだけの段落にする。
+    RunIn,
 }
 
 impl Default for Heading {
-    /// 本文と同じ大きさの一行取りの、階層 1 の、段抜きにしない見出し。
+    /// 本文と同じ大きさの一行取りの、階層 1 の、段抜きにしない、副題のない見出し。
     fn default() -> Heading {
-        Heading { paragraph: Paragraph::default(), level: 1, size: Scaled::ONE, lines: 1, span: HeadingSpan::Column }
+        Heading {
+            paragraph: Paragraph::default(),
+            level: 1,
+            size: Scaled::ONE,
+            lines: 1,
+            span: HeadingSpan::Column,
+            subtitle: None,
+            form: HeadingForm::Block,
+            punctuation: HeadingPunctuation::Normal,
+            lines_after_heading: None,
+        }
     }
+}
+
+impl Heading {
+    /// 見出しの段落：見出しの文字列と、副題があれば副題（この順）。
+    pub fn paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        std::iter::once(&self.paragraph).chain(self.subtitle.as_ref().map(|s| &s.paragraph))
+    }
+}
+
+/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分の空きを空けて置き、主見出しと
+/// 一体として行取りの領域の中央に置く（ページ・段をまたいで分けない）。そろえと字下げは副題の段落の整形で決める
+/// （JLReq は、行頭そろえなら主見出しより下げ、中央そろえなら中央そろえとする）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Subtitle {
+    pub paragraph: Paragraph,
+    /// 字の大きさ（本文の字の大きさに対する比。JLReq は主見出しの 2/3 くらいとする）。
+    pub size: Scaled,
 }
 
 /// 段落。行分割の単位。
@@ -170,6 +284,91 @@ pub enum Align {
 pub struct Inline {
     pub kind: InlineKind,
     pub source: SourceSpan,
+    pub style: InlineStyle,
+}
+
+/// 添え字の付いた親文字。添え字は列（[`ScriptColumn`]）の並びで、親文字の前（左）と後ろ（右）に、それぞれ
+/// 親文字に近い列から順に並べる。添え字の大きさと位置は、親文字の最初の字のフォントの OS/2 の値（なければ
+/// 大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。前の列は親文字の側（右）に、後ろの列は親文字の側
+/// （左）に揃える。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Scripts {
+    pub base: String,
+    /// 親文字の前の列。先頭が親文字に最も近い。
+    pub before: Vec<ScriptColumn>,
+    /// 親文字の後ろの列。先頭が親文字に最も近い。
+    pub after: Vec<ScriptColumn>,
+}
+
+impl Scripts {
+    /// 字の並び：前の列（外側から）、親文字、後ろの列（内側から）。一つの列は上付き・下付きの順。
+    pub fn text(&self) -> String {
+        fn col(c: &ScriptColumn) -> impl Iterator<Item = &str> {
+            c.sup.iter().chain(&c.sub).map(String::as_str)
+        }
+        let mut t: String = self.before.iter().rev().flat_map(col).collect();
+        t.push_str(&self.base);
+        t.extend(self.after.iter().flat_map(col));
+        t
+    }
+}
+
+/// 添え字の一列。上付きと下付きを両方持てば、上下に重ねる。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct ScriptColumn {
+    pub sup: Option<String>,
+    pub sub: Option<String>,
+}
+
+impl ScriptColumn {
+    /// 上付きだけの列。
+    pub fn sup(text: impl Into<String>) -> ScriptColumn {
+        ScriptColumn { sup: Some(text.into()), sub: None }
+    }
+
+    /// 下付きだけの列。
+    pub fn sub(text: impl Into<String>) -> ScriptColumn {
+        ScriptColumn { sup: None, sub: Some(text.into()) }
+    }
+}
+
+impl Inline {
+    /// 本文の書体（[`InlineStyle::default`]）の要素。
+    pub fn new(kind: InlineKind, source: SourceSpan) -> Inline {
+        Inline { kind, source, style: InlineStyle::default() }
+    }
+}
+
+/// インライン要素の書体と大きさ・位置（NFSS のファミリー・シリーズ・シェイプ・サイズに当たる。シリーズは
+/// ウェイトと幅に分ける）。フォントは [`crate::FontSet::faces`] から、和文・欧文の部分ごとに引く。合うものが
+/// なければ、シェイプ、ウェイトと幅、ファミリーの順に近いものに替え、診断を返す。
+///
+/// 大きさと位置を変えても、行送りと行取りは変えない（行が隣の行に掛かれば診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineStyle {
+    /// ファミリーの名前。`""` は文書の主のフォント（[`crate::FontSet::ja`]・`latin`）のファミリー。
+    pub family: String,
+    pub weight: crate::FontWeight,
+    pub width: crate::FontWidth,
+    pub shape: crate::FontShape,
+    /// 字の大きさ（段落の字の大きさに対する比）。
+    pub size: Scaled,
+    /// 行送りの方向に動かす量（横組は上、縦組は右が正。TeX のロゴの E を下げる、など）。`zw`・`em` は、この
+    /// 要素の字の大きさで解決する。
+    pub raise: Length,
+}
+
+impl Default for InlineStyle {
+    fn default() -> Self {
+        InlineStyle {
+            family: String::new(),
+            weight: crate::FontWeight::REGULAR,
+            width: crate::FontWidth::NORMAL,
+            shape: crate::FontShape::Upright,
+            size: Scaled::ONE,
+            raise: Length::Abs(crate::Sp::ZERO),
+        }
+    }
 }
 
 /// インライン要素の種類。
@@ -206,15 +405,9 @@ pub enum InlineKind {
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
     LineBreak,
-    /// 添え字（JLReq §3.7.1）：親文字 `base` の後ろに、下付き `sub`、上付き `sup` の順に、ベタで続ける。
-    /// 親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、中で改行せず、行の調整で字間を
-    /// 空けない。縦組では全体を時計回りに 90° 回して置く。添え字の大きさと位置は、親文字の最初の字のフォントの
-    /// OS/2 の値（なければ大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。
-    Scripted {
-        base: String,
-        sub: Option<String>,
-        sup: Option<String>,
-    },
+    /// 添え字（JLReq §3.7.1、[`Scripts`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
+    /// 中で改行せず、行の調整で字間を空けない。縦組では全体を時計回りに 90° 回して置く。
+    Scripted(Scripts),
     /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
     /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
     Note(Note),
@@ -247,6 +440,9 @@ pub enum TcyPart {
     Text(String),
     /// 縦中横の一部（または全体）に付くルビ。縦組では、ルビは縦中横の右に、縦中横の中央に揃えて置く。
     Ruby(Ruby),
+    /// 添え字の付いた親文字（JLReq §3.7.1 の注：縦組で、短い添え字付きの文字列は縦中横にしてもよい）。縦組では
+    /// 横組と同じに組み、ほかの部分と一緒に縦中横にする。
+    Scripted(Scripts),
 }
 
 /// ルビ。

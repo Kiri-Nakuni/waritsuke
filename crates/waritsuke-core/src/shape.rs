@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 
+use crate::doc::InlineStyle;
 use crate::font::{FontData, FontId};
 use crate::length::{Sp, xn_over_d};
-use crate::settings::FontSet;
+use crate::settings::{FontSet, FontShape, FontWeight, FontWidth, Script};
 
 /// 読み込んだフォント。
 pub(crate) struct Face {
@@ -165,7 +166,7 @@ impl FaceSel {
 
 /// 文書のフォント（[`FontSet`]）の読み込んだもの。字ごとのフォントを選んで整形する。
 ///
-/// フォントの番号（[`FaceSel`]）は `ja`、`latin`、`overrides`、`fallback` の順。
+/// フォントの番号（[`FaceSel`]）は `ja`、`latin`、`overrides`、`fallback`、`faces` の順。
 pub(crate) struct Fonts<'a> {
     set: &'a FontSet,
     faces: Vec<(&'a Face, FontId)>,
@@ -174,8 +175,64 @@ pub(crate) struct Fonts<'a> {
 impl<'a> Fonts<'a> {
     /// `faces` には `set` の全部のフォントが読み込まれていること。
     pub fn new(set: &'a FontSet, faces: &'a HashMap<FontId, Face>) -> Fonts<'a> {
-        let all = [&set.ja, &set.latin].into_iter().chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font));
+        let all = [&set.ja, &set.latin]
+            .into_iter()
+            .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+            .chain(set.faces.iter().map(|f| &f.font));
         Fonts { set, faces: all.map(|f| (&faces[&f.id()], f.id())).collect() }
+    }
+
+    /// 主のフォントを和文・欧文の主のフォントにした見え方。
+    pub fn view(&self) -> FontView<'_> {
+        FontView { fonts: self, ja: FaceSel::JA, latin: FaceSel::LATIN }
+    }
+
+    /// 書体 `style` の和文・欧文の主のフォントと、合うフォントがなく替えたときの説明。
+    ///
+    /// 候補は、`style` のファミリーで、その部分（和文・欧文）の書体（ファミリー `""` には文書の主のフォントを
+    /// 含む）。ファミリーにその部分の書体がなければ、ファミリー `""` から選ぶ（ファミリーがどちらの部分にも
+    /// なければ、その旨を返す）。候補のうち、シェイプが合うもの（和文では
+    /// 問わない）、ウェイトが近いもの、幅が近いものの順に選ぶ（NFSS の代わりの書体の選び方に倣う）。
+    pub fn select(&self, style: &InlineStyle) -> (FaceSel, FaceSel, Vec<String>) {
+        let base = 2 + self.set.overrides.len() + self.set.fallback.len();
+        let mut notes = Vec::new();
+        // ファミリーが和文・欧文の片方にだけあるなら、もう片方は黙って主のファミリーで組む。
+        let known = style.family.is_empty() || self.set.faces.iter().any(|f| f.family == style.family);
+        if !known {
+            notes.push(format!("書体のファミリー「{}」がない（文書の主のファミリーで組む）", style.family));
+        }
+        let mut pick = |script: Script, main: FaceSel| -> FaceSel {
+            let faces = self.set.faces.iter().enumerate().filter(|(_, f)| f.script == script);
+            let main_face = (main, "", FontWeight::REGULAR, FontWidth::NORMAL, FontShape::Upright);
+            let all: Vec<(FaceSel, &str, FontWeight, FontWidth, FontShape)> = std::iter::once(main_face)
+                .chain(faces.map(|(k, f)| {
+                    let sel = FaceSel(u16::try_from(base + k).expect("フォントが多すぎる"));
+                    (sel, f.family.as_str(), f.weight, f.width, f.shape)
+                }))
+                .collect();
+            let in_family: Vec<_> = all.iter().filter(|f| f.1 == style.family).collect();
+            let (family_ok, cands) = if in_family.is_empty() {
+                (false, all.iter().filter(|f| f.1.is_empty()).collect())
+            } else {
+                (true, in_family)
+            };
+            let shape_cost = |s: FontShape| u32::from(script == Script::Latin && s != style.shape);
+            let best = cands
+                .into_iter()
+                .min_by_key(|f| (shape_cost(f.4), f.2.0.abs_diff(style.weight.0), f.3.0.abs_diff(style.width.0)))
+                .expect("主のフォントは常に候補");
+            let part = if script == Script::Ja { "和文" } else { "欧文" };
+            if family_ok && (shape_cost(best.4) > 0 || best.2 != style.weight || best.3 != style.width) {
+                notes.push(format!(
+                    "{part}の書体（ウェイト {}、幅 {}、{:?}）がない（ウェイト {}、幅 {}、{:?} で組む）",
+                    style.weight.0, style.width.0, style.shape, best.2.0, best.3.0, best.4
+                ));
+            }
+            best.0
+        };
+        let ja = pick(Script::Ja, FaceSel::JA);
+        let latin = pick(Script::Latin, FaceSel::LATIN);
+        (ja, latin, notes)
     }
 
     pub fn face(&self, sel: FaceSel) -> &'a Face {
@@ -184,11 +241,6 @@ impl<'a> Fonts<'a> {
 
     pub fn id(&self, sel: FaceSel) -> FontId {
         self.faces[usize::from(sel.0)].1
-    }
-
-    /// 和文の主のフォント（和文の寸法の基準）。
-    pub fn ja(&self) -> &'a Face {
-        self.face(FaceSel::JA)
     }
 
     /// 欧文の主のフォント（欧文の寸法の基準）。
@@ -213,7 +265,7 @@ impl<'a> Fonts<'a> {
     /// フォントで整形する。字形のないクラスタが続く部分は、候補の次のフォントで整形し直す。結合文字・異体字
     /// セレクタなどは、前の字と同じ区間にする。
     pub fn shape(&self, text: &str, flow: Flow, solid: bool, primary: FaceSel) -> Vec<ShapedGlyph> {
-        if self.faces.len() == 2 {
+        if self.set.overrides.is_empty() && self.set.fallback.is_empty() {
             return self.face(primary).shape(text, flow, solid, primary);
         }
         let mut out = Vec::new();
@@ -293,6 +345,47 @@ impl<'a> Fonts<'a> {
             }
             k = end;
         }
+    }
+}
+
+/// 和文・欧文の主のフォントを決めた [`Fonts`]（書体を変えた部分は、その書体のフォントを主にする）。
+#[derive(Clone, Copy)]
+pub(crate) struct FontView<'a> {
+    fonts: &'a Fonts<'a>,
+    ja: FaceSel,
+    latin: FaceSel,
+}
+
+impl<'a> FontView<'a> {
+    /// 主のフォントを `ja`・`latin` にした見え方。
+    pub fn with(self, ja: FaceSel, latin: FaceSel) -> FontView<'a> {
+        FontView { ja, latin, ..self }
+    }
+
+    pub fn ja_sel(&self) -> FaceSel {
+        self.ja
+    }
+
+    pub fn latin_sel(&self) -> FaceSel {
+        self.latin
+    }
+
+    /// 和文の主のフォント（和文の寸法の基準）。
+    pub fn ja(&self) -> &'a Face {
+        self.fonts.face(self.ja)
+    }
+
+    /// 欧文の主のフォント（欧文の寸法の基準）。
+    pub fn latin(&self) -> &'a Face {
+        self.fonts.face(self.latin)
+    }
+}
+
+impl<'a> std::ops::Deref for FontView<'a> {
+    type Target = Fonts<'a>;
+
+    fn deref(&self) -> &Fonts<'a> {
+        self.fonts
     }
 }
 
