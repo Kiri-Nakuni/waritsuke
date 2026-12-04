@@ -237,7 +237,7 @@ impl<'a> Canvas<'a> {
         let scale = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         let s = self.s;
         let cx = Ctx {
-            fonts: self.fonts,
+            fonts: self.fonts.view(),
             direction: style.direction,
             ja_size: s.ja_font_size().scale(scale),
             latin_size: s.font_size.scale(scale),
@@ -246,7 +246,11 @@ impl<'a> Canvas<'a> {
             numbers: &[],
         };
         let source = Paragraph {
-            inlines: vec![Inline { kind: InlineKind::Text(text.replace('\n', " ")), source: SourceSpan::default() }],
+            inlines: vec![Inline {
+                kind: InlineKind::Text(text.replace('\n', " ")),
+                source: SourceSpan::default(),
+                style: Default::default(),
+            }],
             style: ParagraphStyle {
                 align: Align::Start,
                 first_indent: Some(Length::Abs(Sp::ZERO)),

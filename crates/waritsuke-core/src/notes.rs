@@ -240,10 +240,14 @@ fn note_block(
                     } else {
                         InlineKind::Text(run.into())
                     };
-                    inlines.push(Inline { kind, source: mark.source });
+                    inlines.push(Inline { kind, source: mark.source, style: Default::default() });
                     rest = tail;
                 }
-                inlines.push(Inline { kind: InlineKind::Kern(Length::Abs(kern)), source: mark.source });
+                inlines.push(Inline {
+                    kind: InlineKind::Kern(Length::Abs(kern)),
+                    source: mark.source,
+                    style: Default::default(),
+                });
             }
             inlines.extend(body.inlines.iter().filter(|i| !matches!(i.kind, InlineKind::Note(_))).cloned());
             let first_indent = match parallel {

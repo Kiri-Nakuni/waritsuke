@@ -80,7 +80,8 @@ impl Manuscript {
             specs.into_iter().map(|r| Ok(FontRule { font: load(&r.font)?, chars: r.chars })).collect()
         };
         let (overrides, fallback) = (rules(f.overrides)?, rules(f.fallback)?);
-        let fonts = FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback };
+        let fonts =
+            FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces: Vec::new() };
         let settings = Settings {
             lang: f.lang,
             direction: f.direction,

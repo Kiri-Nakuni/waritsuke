@@ -708,14 +708,18 @@ impl Builder {
     fn push_inline(&mut self, kind: InlineKind, source: SourceSpan, first: Option<char>, last: Option<char>) {
         self.resolve_ws(first);
         self.flush_text();
-        self.inlines.push(Inline { kind, source });
+        self.inlines.push(Inline { kind, source, style: Default::default() });
         self.last_char = last;
     }
 
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
-            self.inlines.push(Inline { kind: InlineKind::Text(text), source: self.text_span });
+            self.inlines.push(Inline {
+                kind: InlineKind::Text(text),
+                source: self.text_span,
+                style: Default::default(),
+            });
         }
     }
 

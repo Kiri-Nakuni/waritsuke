@@ -66,7 +66,11 @@ impl Engine {
         // 文書のフォント（重複を除く。上書き・代替のフォントも、使ったかによらず全部）。
         let mut fonts: Vec<crate::FontData> = Vec::new();
         let set = &s.fonts;
-        for f in [&set.ja, &set.latin].into_iter().chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font)) {
+        let all = [&set.ja, &set.latin]
+            .into_iter()
+            .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+            .chain(set.faces.iter().map(|f| &f.font));
+        for f in all {
             if !fonts.contains(f) {
                 fonts.push(f.clone());
             }
@@ -189,7 +193,7 @@ impl Engine {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
                 let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
                 let cx = Ctx {
-                    fonts: &faces,
+                    fonts: faces.view(),
                     direction: s.direction,
                     ja_size: s.ja_font_size().scale(scale),
                     latin_size: s.font_size.scale(scale),
@@ -239,6 +243,17 @@ impl Engine {
                 let kind =
                     if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
                 diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
+            }
+            // 大きさ・位置を変えた字が、隣の行の字の枠に掛かるか（行送りは変えない）。
+            let reach = geometry.block_extent(2) - geometry.ja_size() - s.ja_font_size().half();
+            for &(inline, before, after) in &para.extents {
+                if before.max(after) > reach {
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Input,
+                        source: p.inlines[inline as usize].source,
+                        message: "大きさ・位置を変えた字が隣の行に掛かる（行送りは変えない）".into(),
+                    });
+                }
             }
             let mut start = 0;
             let mut set_lines = Vec::new();

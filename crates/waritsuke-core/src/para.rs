@@ -10,12 +10,12 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::display::RunRole;
-use crate::doc::{Align, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
+use crate::doc::{Align, InlineKind, InlineStyle, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Scaled, Sp};
 use crate::ruby::{self, PairAdv};
 use crate::settings::{BracketOverhang, Direction, RubyLineEdge, RubyOverhang, Rules, TcyFit};
-use crate::shape::{FaceSel, Flow, Fonts, ShapedGlyph};
+use crate::shape::{FaceSel, Flow, FontView, ShapedGlyph};
 
 /// 詰める処理の段階の数（第 1 段階は欧文間隔、第 2〜6 段階は表3）。
 pub(crate) const SHRINK_STAGES: usize = 6;
@@ -170,6 +170,9 @@ pub(crate) struct Para {
     /// 行間の合印ごとの、付いた箱の番号、箱の始まりからの合印の始まり（負なら箱の前へ出る）、合印の字形。
     /// 行頭で行の前へはみ出すなら、表示リストを作るときに行頭へ寄せる（JLReq §4.2.3）。
     pub interlinear_marks: Vec<(u32, Sp, Range<u32>)>,
+    /// 書体・大きさ・位置を変えた要素ごとの、字の枠の、行の中心から行送りの方向の前（横組は上、縦組は右）と
+    /// 後ろへの広がり。行が隣の行に掛かるかを調べるのに使う（行送りは変えない）。
+    pub extents: Vec<(u32, Sp, Sp)>,
     /// そろえ（段落の整形）。
     pub align: Align,
     /// ハイフンの字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）。ハイフネーションの位置が
@@ -305,8 +308,10 @@ impl Para {
 }
 
 /// 段落を組むのに要る、文書の設定から決まる値。
+#[derive(Clone, Copy)]
 pub(crate) struct Ctx<'a> {
-    pub fonts: &'a Fonts<'a>,
+    /// 和文・欧文の主のフォントは、組んでいる要素の書体のもの。
+    pub fonts: FontView<'a>,
     pub direction: Direction,
     pub ja_size: Sp,
     pub latin_size: Sp,
@@ -398,7 +403,8 @@ enum Piece {
 /// 段落の中間表現を作る。
 pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     let mut b = Builder {
-        cx,
+        cx: *cx,
+        base: *cx,
         glyphs: Vec::new(),
         pieces: Vec::new(),
         problems: Vec::new(),
@@ -412,9 +418,16 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         notes: 0,
         note_units: Vec::new(),
         interlinear_marks: Vec::new(),
+        extents: Vec::new(),
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
+        let first_glyph = b.glyphs.len();
+        let styled = inline.style != InlineStyle::default();
+        if styled {
+            b.set_style(&inline.style, idx);
+        }
+        let cx = b.cx;
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
@@ -431,18 +444,27 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Scripted { base, sub, sup } => b.scripted(base, sub.as_deref(), sup.as_deref(), idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
         }
+        if styled {
+            b.raise(&inline.style, first_glyph, idx);
+            b.cx = b.base;
+        }
     }
+    let cx = &b.base;
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
     b.finish(first_indent, p.style.align)
 }
 
-struct Builder<'a, 'b> {
-    cx: &'a Ctx<'b>,
+struct Builder<'b> {
+    /// 組んでいる要素の書体と大きさの文脈（要素ごとに `base` から作る）。
+    cx: Ctx<'b>,
+    base: Ctx<'b>,
     /// ここまでに組んだ注の数（`Ctx::numbers` の添え字）。
     notes: usize,
     /// 注ごとの、合印のある箱の番号（[`Para::note_units`]）と、行間の合印（[`Para::interlinear_marks`]）。
     note_units: Vec<u32>,
     interlinear_marks: Vec<(u32, Sp, Range<u32>)>,
+    /// [`Para::extents`]。
+    extents: Vec<(u32, Sp, Sp)>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -489,7 +511,37 @@ struct PendingRuby {
     jukugo: bool,
 }
 
-impl Builder<'_, '_> {
+impl Builder<'_> {
+    /// 要素の書体と大きさの文脈にする（[`InlineStyle`]）。合う書体がなく替えたら、その旨を問題に足す。
+    fn set_style(&mut self, style: &InlineStyle, idx: u32) {
+        let base = self.base;
+        let (ja, latin, notes) = base.fonts.select(style);
+        self.problems.extend(notes.into_iter().map(|m| (idx, m)));
+        let size = if style.size.0 > 0 { style.size } else { Scaled::ONE };
+        self.cx = Ctx {
+            fonts: base.fonts.with(ja, latin),
+            ja_size: base.ja_size.scale(size),
+            latin_size: base.latin_size.scale(size),
+            ..base
+        };
+    }
+
+    /// 要素の字形（`first` から後ろ）を、行送りの方向に `style.raise` だけ動かし、字の大きさと合わせた
+    /// 行の中心からの広がり（[`Para::extents`]）を記録する。
+    fn raise(&mut self, style: &InlineStyle, first: usize, idx: u32) {
+        let cx = self.cx;
+        let r = cx.resolve(style.raise);
+        // 横組の行送りの方向は下が正、縦組は右が正（表示リストの座標）。
+        let d = if cx.direction == Direction::Tate { r } else { -r };
+        for g in &mut self.glyphs[first..] {
+            g.block += d;
+        }
+        if self.glyphs.len() > first {
+            let half = cx.ja_size.max(cx.latin_size).half();
+            self.extents.push((idx, half + r, half - r));
+        }
+    }
+
     /// 字形の文字列の元を足す。本文なら、待っている区切りを前に付ける。
     fn source(&mut self, text: &str, role: RunRole) -> Src {
         let start = self.text.len() as u32;
@@ -621,7 +673,7 @@ impl Builder<'_, '_> {
     }
 
     fn latin_word(&mut self, word: &str, idx: u32) {
-        let shaped = self.cx.fonts.shape(word, Flow::Horizontal, false, FaceSel::LATIN);
+        let shaped = self.cx.fonts.shape(word, Flow::Horizontal, false, self.cx.fonts.latin_sel());
         self.report_missing(&shaped, word, idx, "欧文");
         let src = self.source(word, RunRole::Text);
         let how = match self.cx.direction {
@@ -669,7 +721,7 @@ impl Builder<'_, '_> {
         });
         let rs = cx.ruby_size();
         let mark_text = mark.to_string();
-        let shaped = cx.fonts.shape(&mark_text, self.flow_ja(), true, FaceSel::JA);
+        let shaped = cx.fonts.shape(&mark_text, self.flow_ja(), true, cx.fonts.ja_sel());
         self.report_missing(&shaped, &mark_text, idx, "和文");
         let adv = cx.fonts.advance(&shaped, rs);
         let center = self.ruby_center();
@@ -762,7 +814,8 @@ impl Builder<'_, '_> {
             }
             for (a, b, latin) in runs {
                 let s = &text[a..b];
-                let (sel, size0) = if latin { (FaceSel::LATIN, cx.latin_size) } else { (FaceSel::JA, cx.ja_size) };
+                let (sel, size0) =
+                    if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), cx.ja_size) };
                 let size = size0.scale(scale);
                 let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
                 self.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
@@ -861,9 +914,11 @@ impl Builder<'_, '_> {
             .map(|(s, tcy)| match (cx.direction, tcy) {
                 (Direction::Tate, true) => size,
                 (Direction::Tate, false) => {
-                    cx.fonts.advance(&cx.fonts.shape(s, Flow::Vertical, true, FaceSel::JA), size)
+                    cx.fonts.advance(&cx.fonts.shape(s, Flow::Vertical, true, cx.fonts.ja_sel()), size)
                 }
-                (Direction::Yoko, _) => cx.fonts.advance(&cx.fonts.shape(s, Flow::Horizontal, true, FaceSel::JA), size),
+                (Direction::Yoko, _) => {
+                    cx.fonts.advance(&cx.fonts.shape(s, Flow::Horizontal, true, cx.fonts.ja_sel()), size)
+                }
             })
             .fold(Sp::ZERO, |a, b| a + b)
     }
@@ -880,16 +935,16 @@ impl Builder<'_, '_> {
             let src = self.source(s, RunRole::NoteMark);
             match (cx.direction, tcy) {
                 (Direction::Yoko, _) => {
-                    let shaped = cx.fonts.shape(s, Flow::Horizontal, true, FaceSel::JA);
+                    let shaped = cx.fonts.shape(s, Flow::Horizontal, true, cx.fonts.ja_sel());
                     let how = Placement::Horizontal { baseline_size };
                     pen += self.place(&shaped, size, (center, pen), how, src).1;
                 }
                 (Direction::Tate, false) => {
-                    let shaped = cx.fonts.shape(s, Flow::Vertical, true, FaceSel::JA);
+                    let shaped = cx.fonts.shape(s, Flow::Vertical, true, cx.fonts.ja_sel());
                     pen += self.place(&shaped, size, (center, pen), Placement::Upright, src).1;
                 }
                 (Direction::Tate, true) => {
-                    let shaped = cx.fonts.shape(s, Flow::Horizontal, false, FaceSel::JA);
+                    let shaped = cx.fonts.shape(s, Flow::Horizontal, false, cx.fonts.ja_sel());
                     let hw = cx.fonts.advance(&shaped, size);
                     let x_scale = if hw > size {
                         Scaled(((i128::from(size.0) << 16) / i128::from(hw.0)) as i32)
@@ -948,7 +1003,7 @@ impl Builder<'_, '_> {
         let size = cx.ja_size;
         let (flow, how) =
             if rotated { (Flow::Horizontal, Placement::Rotated) } else { (self.flow_ja(), self.ja_placement(size)) };
-        let shaped = cx.fonts.shape(text, flow, true, FaceSel::JA);
+        let shaped = cx.fonts.shape(text, flow, true, cx.fonts.ja_sel());
         self.report_missing(&shaped, text, idx, "和文");
         let src = self.source(text, RunRole::Text);
         // クラスタごとに箱を作る。
@@ -1111,7 +1166,7 @@ impl Builder<'_, '_> {
             let mut start = 0;
             let mut cur = None;
             let mut flush = |this: &mut Self, s: &str, latin: bool, pen: &mut Sp| {
-                let (sel, size) = if latin { (FaceSel::LATIN, cx.latin_size) } else { (FaceSel::JA, em) };
+                let (sel, size) = if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), em) };
                 let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
                 this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
                 *pen += cx.fonts.advance(&shaped, size);
@@ -1141,7 +1196,7 @@ impl Builder<'_, '_> {
         let sx = |v: Sp| v.scale(x_scale);
         let shw = sx(hw);
         let ruby_whole = if whole { segs[0].1.clone() } else { None };
-        let ruby_shaped = ruby_whole.as_deref().map(|r| cx.fonts.shape(r, Flow::Vertical, true, FaceSel::JA));
+        let ruby_shaped = ruby_whole.as_deref().map(|r| cx.fonts.shape(r, Flow::Vertical, true, cx.fonts.ja_sel()));
         let rw = ruby_shaped.as_deref().map_or(Sp::ZERO, |g| cx.fonts.advance(g, rs));
         let partial = !whole && segs.iter().any(|s| s.1.is_some());
         // 一部に付くルビの分だけ、箱を上に延ばす。
@@ -1179,7 +1234,7 @@ impl Builder<'_, '_> {
             let ruby_baseline = rs.half() + cx.ja_baseline(rs);
             for ((_, ruby), (a, b)) in segs.iter().zip(&ranges) {
                 let Some(ruby) = ruby else { continue };
-                let shaped = cx.fonts.shape(ruby, Flow::Horizontal, true, FaceSel::JA);
+                let shaped = cx.fonts.shape(ruby, Flow::Horizontal, true, cx.fonts.ja_sel());
                 self.report_missing(&shaped, ruby, idx, "和文");
                 let src = self.source(ruby, RunRole::Ruby);
                 let w = cx.fonts.advance(&shaped, rs);
@@ -1255,7 +1310,7 @@ impl Builder<'_, '_> {
                     if word.is_empty() {
                         continue;
                     }
-                    let shaped = cx.fonts.shape(word, Flow::Horizontal, false, FaceSel::LATIN);
+                    let shaped = cx.fonts.shape(word, Flow::Horizontal, false, cx.fonts.latin_sel());
                     self.report_missing(&shaped, word, idx, "欧文");
                     let how = match cx.direction {
                         Direction::Yoko => Placement::Horizontal { baseline_size: size },
@@ -1278,7 +1333,7 @@ impl Builder<'_, '_> {
                 }
                 continue;
             }
-            let shaped = cx.fonts.shape(run, self.flow_ja(), true, FaceSel::JA);
+            let shaped = cx.fonts.shape(run, self.flow_ja(), true, cx.fonts.ja_sel());
             self.report_missing(&shaped, run, idx, "和文");
             let src = self.source(run, RunRole::Text);
             let mut k = 0;
@@ -1343,8 +1398,8 @@ impl Builder<'_, '_> {
             jukugo: class == Class::JUKUGO_RUBY_BASE,
         };
         for p in pairs {
-            let base = cx.fonts.shape(&p.base, flow, true, FaceSel::JA);
-            let ruby = cx.fonts.shape(&p.ruby, flow, true, FaceSel::JA);
+            let base = cx.fonts.shape(&p.base, flow, true, cx.fonts.ja_sel());
+            let ruby = cx.fonts.shape(&p.ruby, flow, true, cx.fonts.ja_sel());
             self.report_missing(&base, &p.base, idx, "和文");
             self.report_missing(&ruby, &p.ruby, idx, "和文");
             let first = self.glyphs.len() as u32;
@@ -1384,8 +1439,8 @@ impl Builder<'_, '_> {
     fn ruby_group(&mut self, base_text: &str, ruby_text: &str, group: u32, idx: u32) {
         let cx = self.cx;
         let rs = cx.ruby_size();
-        let base = cx.fonts.shape(base_text, self.flow_ja(), true, FaceSel::JA);
-        let ruby = cx.fonts.shape(ruby_text, self.flow_ja(), true, FaceSel::JA);
+        let base = cx.fonts.shape(base_text, self.flow_ja(), true, cx.fonts.ja_sel());
+        let ruby = cx.fonts.shape(ruby_text, self.flow_ja(), true, cx.fonts.ja_sel());
         self.report_missing(&base, base_text, idx, "和文");
         self.report_missing(&ruby, ruby_text, idx, "和文");
         let adv =
@@ -1665,8 +1720,9 @@ impl Builder<'_, '_> {
         let (mut start, mut finish) = match (atoms.first(), atoms.last()) {
             (Some(&(_, first)), Some(&(_, last))) => {
                 let indent = first_indent;
-                let head = glues.gap(spacing_glue(Side::Head, first_side(first), cx, first.left_size, first.left_size));
-                let end = glues.gap(spacing_glue(last_side(last), Side::End, cx, last.right_size, last.right_size));
+                let head =
+                    glues.gap(spacing_glue(Side::Head, first_side(first), &cx, first.left_size, first.left_size));
+                let end = glues.gap(spacing_glue(last_side(last), Side::End, &cx, last.right_size, last.right_size));
                 (Gap { glue: head.glue, kern: indent }, end)
             }
             _ => (Gap::default(), Gap::default()),
@@ -1709,7 +1765,7 @@ impl Builder<'_, '_> {
                 Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
                 Direction::Tate => Placement::Rotated,
             };
-            let shaped = cx.fonts.shape("-", Flow::Horizontal, false, FaceSel::LATIN);
+            let shaped = cx.fonts.shape("-", Flow::Horizontal, false, cx.fonts.latin_sel());
             let src = self.source("-", RunRole::Hyphen);
             self.place(&shaped, cx.latin_size, (Sp::ZERO, Sp::ZERO), how, src).0
         } else {
@@ -1731,6 +1787,7 @@ impl Builder<'_, '_> {
             warichu,
             note_units: self.note_units,
             interlinear_marks: self.interlinear_marks,
+            extents: self.extents,
             align,
             hyphen_glyphs,
             widow,
@@ -1786,7 +1843,7 @@ impl Builder<'_, '_> {
     /// 欧文間隔（cl-26）のグルー：欧文のフォントの空白の幅。第 1 段階で四分まで詰め、二分まで空ける。
     fn space_glue(&self, size: Sp) -> GlueSpec {
         let cx = self.cx;
-        let natural = cx.fonts.advance(&cx.fonts.shape(" ", Flow::Horizontal, false, FaceSel::LATIN), size);
+        let natural = cx.fonts.advance(&cx.fonts.shape(" ", Flow::Horizontal, false, cx.fonts.latin_sel()), size);
         let mut g = GlueSpec { natural, stretch_weight: size, ..GlueSpec::default() };
         g.shrink[0] = (natural - size.eighths(2)).max(Sp::ZERO);
         g.stretch[0] = (size.eighths(4) - natural).max(Sp::ZERO);
@@ -1807,7 +1864,8 @@ impl Builder<'_, '_> {
         let cx = self.cx;
         // 欧文の語の中のハイフネーションの位置：行の途中ではベタ、改行したら前の行の末尾にハイフン。
         if a.hyphen_after {
-            let hyphen = cx.fonts.advance(&cx.fonts.shape("-", Flow::Horizontal, false, FaceSel::LATIN), cx.latin_size);
+            let hyphen =
+                cx.fonts.advance(&cx.fonts.shape("-", Flow::Horizontal, false, cx.fonts.latin_sel()), cx.latin_size);
             let zero = Gap { glue: 0, kern: Sp::ZERO };
             return Seam {
                 mid: zero,

@@ -170,6 +170,46 @@ pub enum Align {
 pub struct Inline {
     pub kind: InlineKind,
     pub source: SourceSpan,
+    pub style: InlineStyle,
+}
+
+impl Inline {
+    /// 本文の書体（[`InlineStyle::default`]）の要素。
+    pub fn new(kind: InlineKind, source: SourceSpan) -> Inline {
+        Inline { kind, source, style: InlineStyle::default() }
+    }
+}
+
+/// インライン要素の書体と大きさ・位置（NFSS のファミリー・シリーズ・シェイプ・サイズに当たる。シリーズは
+/// ウェイトと幅に分ける）。フォントは [`crate::FontSet::faces`] から、和文・欧文の部分ごとに引く。合うものが
+/// なければ、シェイプ、ウェイトと幅、ファミリーの順に近いものに替え、診断を返す。
+///
+/// 大きさと位置を変えても、行送りと行取りは変えない（行が隣の行に掛かれば診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineStyle {
+    /// ファミリーの名前。`""` は文書の主のフォント（[`crate::FontSet::ja`]・`latin`）のファミリー。
+    pub family: String,
+    pub weight: crate::FontWeight,
+    pub width: crate::FontWidth,
+    pub shape: crate::FontShape,
+    /// 字の大きさ（段落の字の大きさに対する比）。
+    pub size: Scaled,
+    /// 行送りの方向に動かす量（横組は上、縦組は右が正。TeX のロゴの E を下げる、など）。`zw`・`em` は、この
+    /// 要素の字の大きさで解決する。
+    pub raise: Length,
+}
+
+impl Default for InlineStyle {
+    fn default() -> Self {
+        InlineStyle {
+            family: String::new(),
+            weight: crate::FontWeight::REGULAR,
+            width: crate::FontWidth::NORMAL,
+            shape: crate::FontShape::Upright,
+            size: Scaled::ONE,
+            raise: Length::Abs(crate::Sp::ZERO),
+        }
+    }
 }
 
 /// インライン要素の種類。

@@ -43,7 +43,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
 }
 
 fn text(s: &str) -> Inline {
-    Inline { kind: InlineKind::Text(s.into()), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Text(s.into()), source: SourceSpan::default(), style: Default::default() }
 }
 
 fn para_of(inlines: Vec<Inline>) -> Paragraph {
@@ -56,11 +56,12 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
     let faces: std::collections::HashMap<_, _> = [&set.ja, &set.latin]
         .into_iter()
         .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+        .chain(set.faces.iter().map(|f| &f.font))
         .map(|f| (f.id(), Face::load(f).unwrap()))
         .collect();
     let fonts = Fonts::new(set, &faces);
     let cx = Ctx {
-        fonts: &fonts,
+        fonts: fonts.view(),
         direction: s.direction,
         ja_size: s.ja_font_size(),
         latin_size: s.font_size,
@@ -149,6 +150,7 @@ fn group_ruby_distribution() {
     let ruby = |base: &str, r: &str| Inline {
         kind: InlineKind::Ruby(Ruby::new(RubyKind::Group { base: base.into(), ruby: r.into() })),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     // 親文字三字（3 em）にルビ二字（1 em）：余り 2 em を 1:2:1 → 前後 0.5 em、間 1 em。
     let para = build(&s, &para_of(vec![ruby("山茶花", "かな")]));
@@ -172,6 +174,7 @@ fn mono_ruby_overhang() {
     let mono = |b: &str, r: &str| Inline {
         kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]))),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     // 「頁」に三字のルビ（1.5 em）：はみ出し 0.25 em ずつ。前の平仮名、後ろの漢字。
     let para = build(&s, &para_of(vec![text("の"), mono("頁", "ぺえじ"), text("数")]));
@@ -252,6 +255,7 @@ fn incremental_equals_full() {
                     base: "山茶花".into(), ruby: "さざんか".into()
                 })),
                 source,
+                style: Default::default(),
             },
             1 => Inline {
                 kind: InlineKind::Ruby(Ruby::new(RubyKind::Mono(vec![
@@ -259,11 +263,20 @@ fn incremental_equals_full() {
                     RubyPair { base: "子".into(), ruby: "こ".into() },
                 ]))),
                 source,
+                style: Default::default(),
             },
-            2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source },
-            3 => Inline { kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]), source },
-            4 => Inline { kind: InlineKind::LineBreak, source },
-            k => Inline { kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()), source },
+            2 => Inline { kind: InlineKind::Kern(Length::Zw(Scaled(16384))), source, style: Default::default() },
+            3 => Inline {
+                kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]),
+                source,
+                style: Default::default(),
+            },
+            4 => Inline { kind: InlineKind::LineBreak, source, style: Default::default() },
+            k => Inline {
+                kind: InlineKind::Text(pieces[(k as usize) % pieces.len()].into()),
+                source,
+                style: Default::default(),
+            },
         }
     };
     for direction in [Direction::Tate, Direction::Yoko] {
@@ -308,6 +321,7 @@ fn tatechuyoko_box() {
     let tcy = Inline {
         kind: InlineKind::TateChuYoko(vec![crate::doc::TcyPart::Text("12".into())]),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let para = build(&s, &para_of(vec![text("第"), tcy, text("回")]));
     assert_eq!(para.units.len(), 3);
@@ -357,6 +371,7 @@ fn warichu_two_rows() {
     let wari = Inline {
         kind: InlineKind::Warichu("ここは割注の中身ですがとても長い説明が続きます".into()),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let doc = Document {
         settings: s.clone(),
@@ -441,12 +456,16 @@ fn ex_is_x_height() {
 
 fn mono_ruby(b: &str, r: &str, position: Option<RubyPosition>) -> Inline {
     let kind = RubyKind::Mono(vec![RubyPair { base: b.into(), ruby: r.into() }]);
-    Inline { kind: InlineKind::Ruby(Ruby { kind, position }), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Ruby(Ruby { kind, position }), source: SourceSpan::default(), style: Default::default() }
 }
 
 fn jukugo(pairs: &[(&str, &str)]) -> Inline {
     let pairs = pairs.iter().map(|(b, r)| RubyPair { base: (*b).into(), ruby: (*r).into() }).collect();
-    Inline { kind: InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs))), source: SourceSpan::default() }
+    Inline {
+        kind: InlineKind::Ruby(Ruby::new(RubyKind::Jukugo(pairs))),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    }
 }
 
 /// 平仮名一字を挟む二つのルビ：前のルビは平仮名にルビ一字分まで掛け、後ろのルビは、平仮名に前から掛かった
@@ -570,7 +589,7 @@ fn jukugo_split() {
 }
 
 fn tcy_of(parts: Vec<crate::doc::TcyPart>) -> Inline {
-    Inline { kind: InlineKind::TateChuYoko(parts), source: SourceSpan::default() }
+    Inline { kind: InlineKind::TateChuYoko(parts), source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 縦中横の中身が一字分より広いとき：縮める設定なら一字分に収め、縮めない設定なら箱は一字分のまま中身が
@@ -620,7 +639,7 @@ fn tatechuyoko_partial_ruby() {
 }
 
 fn warichu_of(s: &str) -> Inline {
-    Inline { kind: InlineKind::Warichu(s.into()), source: SourceSpan::default() }
+    Inline { kind: InlineKind::Warichu(s.into()), source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 割注の前後の括弧は割注始め・終わり括弧類（cl-28・cl-29）：全角の箱で、前・後ろの漢字・仮名とベタ。
@@ -686,7 +705,7 @@ fn warichu_latin() {
 }
 
 fn inline(kind: InlineKind) -> Inline {
-    Inline { kind, source: SourceSpan::default() }
+    Inline { kind, source: SourceSpan::default(), style: Default::default() }
 }
 
 /// 圏点：和文の字ごとに半分の大きさの記号を、横組では上に置く。句読点には付けない。
@@ -910,7 +929,11 @@ fn ruby_base_line_edges() {
     let tail = || para_of(vec![text("の"), mono_ruby("頁", "ぺえじい", None)]);
     let group = || {
         let kind = RubyKind::Group { base: "頁頁".into(), ruby: "ぺえじぺえじ".into() };
-        para_of(vec![Inline { kind: InlineKind::Ruby(Ruby::new(kind)), source: SourceSpan::default() }])
+        para_of(vec![Inline {
+            kind: InlineKind::Ruby(Ruby::new(kind)),
+            source: SourceSpan::default(),
+            style: Default::default(),
+        }])
     };
     let h = Sp(em.0 / 2);
     // 原則：ルビの端を行頭・行末に揃える（親文字はルビの中央）。
@@ -1710,6 +1733,7 @@ fn notes() {
     let note = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let width = |p: &Para| p.units.iter().map(|u| u.width).fold(Sp::ZERO, |a, b| a + b);
     // 合印の幅（§4.2.3）。
@@ -1765,6 +1789,7 @@ fn footnotes() {
     let footnote = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let layout =
         |blocks| Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
@@ -1830,6 +1855,7 @@ fn sidenotes() {
     let sidenote = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Sidenote, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let fill = || Block::Paragraph(para_of(vec![text(&"あ".repeat(50))]));
     // 1 ページ目（奇数）は 5 行、2 ページ目（偶数）に「弐」と傍注、3 ページ目（奇数）に続き、4 ページ目に「参」。
@@ -1869,6 +1895,7 @@ fn parallel_notes() {
     let note = |kind, t: &str| Inline {
         kind: InlineKind::Note(Note { kind, body: vec![para_of(vec![text(t)])] }),
         source: SourceSpan::default(),
+        style: Default::default(),
     };
     let paged = |dir| PageMode::Paged {
         paper: crate::PaperSize { width: Sp(300 * pt), height: Sp(300 * pt) },
@@ -1967,6 +1994,7 @@ fn interlinear_mark_at_line_start() {
             let note = Inline {
                 kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text("注")])] }),
                 source: SourceSpan::default(),
+                style: Default::default(),
             };
             let d = Document {
                 settings: s.clone(),
@@ -1993,5 +2021,78 @@ fn interlinear_mark_at_line_start() {
             Direction::Yoko => assert!(offset("").0.abs() < 65536 / 8, "{:?}", offset("")),
             Direction::Tate => assert!((shift - Sp(5 * 65536)).0.abs() < 65536 / 8, "{shift:?}"),
         }
+    }
+}
+
+/// 書体（[`crate::InlineStyle`]）：ファミリー・ウェイト・シェイプでフォントを引き、なければ近いものに替えて
+/// 診断を返す。大きさは字の大きさを変え、位置は行送りの方向に動かす（行送りは変えない）。
+#[test]
+fn inline_styles() {
+    use crate::display::DisplayItem;
+    use crate::{FontShape, FontWeight, InlineStyle, Script, StyledFont};
+    let Some(mut f) = fonts() else { return };
+    let pt = 65536;
+    // 欧文の「alt」ファミリーの太字として、和文のフォント（欧文の字形も持つ）を登録する。
+    let alt = f.ja.clone();
+    f.faces.push(StyledFont {
+        family: "alt".into(),
+        weight: FontWeight::BOLD,
+        width: Default::default(),
+        shape: FontShape::Upright,
+        script: Script::Latin,
+        font: alt.clone(),
+    });
+    let run_of = |l: &crate::Layout, t: &str| {
+        l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                DisplayItem::Glyphs(r) if r.text.contains(t) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("字がある")
+    };
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let s = settings(f.clone(), dir, 20);
+        let styled = |t: &str, style: InlineStyle| Inline {
+            kind: InlineKind::Text(t.into()),
+            source: SourceSpan::default(),
+            style,
+        };
+        let layout = |inlines| {
+            Engine::new().layout(
+                &Document { settings: s.clone(), blocks: vec![Block::Paragraph(para_of(inlines))] },
+                Mode::Preview { focus: None },
+            )
+        };
+        let bold = InlineStyle { family: "alt".into(), weight: FontWeight::BOLD, ..Default::default() };
+        let l = layout(vec![text("あ"), styled("Ab", bold.clone()), text("Cd")]);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert_ne!(run_of(&l, "Cd").font, alt.id());
+
+        // ない書体は近いものに替える：ウェイト 400 を頼むと 700 しかない。ないファミリーは主のファミリー。
+        let l = layout(vec![styled("Ab", InlineStyle { weight: FontWeight::REGULAR, ..bold.clone() })]);
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
+        let l = layout(vec![styled("Ab", InlineStyle { family: "none".into(), ..Default::default() })]);
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
+        assert!(l.diagnostics.iter().all(|d| d.message.contains("ファミリー")), "{:?}", l.diagnostics);
+
+        // 大きさと位置。
+        let big = InlineStyle { size: Scaled(65536 * 3 / 2), ..Default::default() };
+        let l = layout(vec![text("あ"), styled("い", big)]);
+        assert_eq!(run_of(&l, "い").size, Sp(15 * pt));
+        let up = InlineStyle { raise: Length::Abs(Sp(2 * pt)), ..Default::default() };
+        let l = layout(vec![text("あ"), styled("い", up), text("う")]);
+        // 同じ書体なので一つの並びになる：最初の字形が「あ」、次が「い」。
+        let r = run_of(&l, "い");
+        let (a, i) = (r.glyphs[0], r.glyphs[1]);
+        let (da, di) = if dir == Direction::Yoko { (a.y, i.y) } else { (-a.x, -i.x) };
+        assert_eq!(da - di, Sp(2 * pt), "{dir:?}");
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // 隣の行に掛かるほど動かすと診断を返す（行送りは 17.5 pt）。
+        let far = InlineStyle { raise: Length::Abs(Sp(20 * pt)), ..Default::default() };
+        let l = layout(vec![styled("い", far)]);
+        assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
     }
 }
