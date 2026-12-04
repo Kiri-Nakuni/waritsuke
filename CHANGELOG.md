@@ -3,12 +3,12 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
-## 未公開
+## 0.8.0（2026-12-05）
 
 ### 追加
 
-- 注（JLReq §4.2。作業中：合印・番号・後注・横組の脚注まで）：`InlineKind::Note`（`Note`：種類 `NoteKind` の `Footnote`・
-  `Endnote`・`Sidenote` と、本文の段落）と `Block::Endnotes`。設定 `Settings::notes`（`Notes`：種類ごとの
+- 注（JLReq §4.2）：`InlineKind::Note`（`Note`：種類 `NoteKind` の `Footnote`・
+  `Endnote`・`Sidenote`・`Headnote` と、本文の段落）と `Block::Endnotes`。設定 `Settings::notes`（`Notes`：種類ごとの
   `NoteStyle`。合印の置き方 `MarkPlacement`（行の中・行間）、番号 `NoteNumbering`（書き方 `NoteNumberStyle`・
   前後の文字列・1 に戻す単位 `NoteReset`）、注の字の大きさ・行間・後注の字下げ）。合印は合印中の文字（cl-20）
   として組み、行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（§4.2.3）。後注は `Endnotes` の位置（なければ文書の末尾）に、行長を注の字の整数倍にして行末を版面の端に
