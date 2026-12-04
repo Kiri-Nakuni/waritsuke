@@ -3,7 +3,9 @@
 //! フォントの切り替えは稀（文書ごとに数種類）と仮定し、同じフォント・大きさ・向きの字形の並び（run）を
 //! 一つの `QGlyphRun` で描く。`QRawFont` はフォントと大きさの組ごとに C++ の側でキャッシュする。
 
-use waritsuke_core::{DisplayItem, Layout, Page, Rotation, Sp};
+use std::path::Path;
+
+use waritsuke_core::{DisplayItem, Layout, Page, Region, Rotation, Sp};
 
 // cxx が生成する関数には、上の `# Safety` の説明が付かない。
 #[allow(clippy::missing_safety_doc)]
@@ -25,6 +27,24 @@ pub mod ffi {
         id: u32,
         x: f64,
         y: f64,
+    }
+
+    /// 外部オブジェクト一つ。矩形は px、`path` は画像のファイルのパス（読めなければ枠だけを描く）。
+    struct PaintObject {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        path: String,
+    }
+
+    /// ページの領域一つ（確認用の表示）。矩形は px。
+    struct PaintRegion {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        label: String,
     }
 
     unsafe extern "C++" {
@@ -64,6 +84,20 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_selection(painter: *mut QPainter, rects: &[f64]);
 
+        /// 外部オブジェクトを描く：画像を縦横比を保って矩形に収め、矩形の枠を破線で描く。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_objects(painter: *mut QPainter, objects: &[PaintObject]);
+
+        /// ページの領域の枠と名前を描く（確認用）。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_regions(painter: *mut QPainter, regions: &[PaintRegion]);
+
         /// クリップボードに文字列を入れる。
         fn set_clipboard_text(text: &str);
 
@@ -79,7 +113,7 @@ pub mod ffi {
     }
 }
 
-pub use ffi::{PaintGlyph, PaintRun};
+pub use ffi::{PaintGlyph, PaintObject, PaintRegion, PaintRun};
 
 /// 組版の結果のフォントを、描画の側に登録する（フォントの集合は単体のフォントにしてから）。
 pub fn register_fonts(layout: &Layout) {
@@ -120,4 +154,39 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
         glyphs.extend(run.glyphs.iter().map(|g| PaintGlyph { id: g.id, x: px(g.x), y: px(g.y) }));
     }
     (runs, glyphs)
+}
+
+/// ページの外部オブジェクトを、`scale`（px / pt）で、本文の下に描くもの（深さが負）と、本文と上に描くものに
+/// 分ける（それぞれ深さの順）。相対パスの鍵は `base` からのパスにする。
+pub fn page_objects(page: &Page, scale: f64, base: &Path) -> (Vec<PaintObject>, Vec<PaintObject>) {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let (mut under, mut over) = (Vec::new(), Vec::new());
+    for item in page.all_items() {
+        let DisplayItem::Object(o) = item else { continue };
+        let path = base.join(&o.key).to_string_lossy().into_owned();
+        let p =
+            PaintObject { x: px(o.rect.x), y: px(o.rect.y), width: px(o.rect.width), height: px(o.rect.height), path };
+        if o.depth < 0 { under.push(p) } else { over.push(p) }
+    }
+    (under, over)
+}
+
+/// ページの領域を、`scale`（px / pt）で、`\\overlay` での名前と mm の座標の付いた矩形にする。
+pub fn page_regions(page: &Page, scale: f64) -> Vec<PaintRegion> {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let mm = |sp: Sp| sp.0 as f64 / 65536.0 * 25.4 / 72.27;
+    page.regions
+        .iter()
+        .map(|(region, r)| {
+            let name = match region {
+                Region::Paper => "paper".to_string(),
+                Region::TextBlock => "textblock".to_string(),
+                Region::Column(n) => format!("column{}", n + 1),
+                Region::Folio(n) => format!("folio{}", n + 1),
+                _ => format!("{region:?}"),
+            };
+            let label = format!("{name}  ({:.1}, {:.1}) {:.1}×{:.1} mm", mm(r.x), mm(r.y), mm(r.width), mm(r.height));
+            PaintRegion { x: px(r.x), y: px(r.y), width: px(r.width), height: px(r.height), label }
+        })
+        .collect()
 }

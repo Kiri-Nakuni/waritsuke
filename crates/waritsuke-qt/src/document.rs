@@ -62,7 +62,7 @@ pub mod qobject {
         fn page_height_pt(self: &TypesetDocument, page: i32) -> f64;
 
         /// `page` 番目のページを、幅 `width`・高さ `height`（px）の領域に描く。`scale_mode` は `"width"`・
-        /// `"page"`・`"fixed"`（`zoom` px / pt）。
+        /// `"page"`・`"fixed"`（`zoom` px / pt）。`regions` ならページの領域（公開情報）の枠と名前も描く。
         ///
         /// # Safety
         ///
@@ -76,6 +76,7 @@ pub mod qobject {
             height: f64,
             scale_mode: &QString,
             zoom: f64,
+            regions: bool,
         );
 
         /// `page` 番目のページを `paint_page` と同じ大きさ・倍率で描いたときの、位置（px）に最も近い本文の字の
@@ -222,10 +223,12 @@ impl qobject::TypesetDocument {
         height: f64,
         scale_mode: &QString,
         zoom: f64,
+        regions: bool,
     ) {
         let Some(page) = self.page(page) else { return };
         let mode = ScaleMode::parse(&String::from(scale_mode));
-        let painted = page_paint(page, mode, zoom, width, height);
+        let base = crate::preview::object_base(&String::from(&self.file), &String::from(&self.base_dir));
+        let painted = page_paint(page, mode, zoom, (width, height), &base, regions);
         // SAFETY: 呼び出し側の約束（描画中の有効な QPainter）。
         unsafe {
             painted.paint(painter);

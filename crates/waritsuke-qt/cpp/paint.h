@@ -25,6 +25,15 @@ void paint_rules(QPainter* painter, rust::Slice<const double> rects);
 // 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
 void paint_selection(QPainter* painter, rust::Slice<const double> rects);
 
+struct PaintObject;
+struct PaintRegion;
+
+// 外部オブジェクトを描く：画像（パスごとにキャッシュする）を縦横比を保って矩形に収め、枠を破線で描く。
+void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects);
+
+// ページの領域の枠と名前を描く（確認用）。
+void paint_regions(QPainter* painter, rust::Slice<const PaintRegion> regions);
+
 // クリップボードに文字列を入れる。
 void set_clipboard_text(rust::Str text);
 

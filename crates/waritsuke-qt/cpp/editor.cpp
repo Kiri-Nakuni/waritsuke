@@ -132,6 +132,11 @@ public:
         });
         QObject::connect(zoom, &QDoubleSpinBox::valueChanged, this, [this](double v) { m_view->setZoom(v / 100.0); });
         bar->addSeparator();
+        // ページの領域（公開情報）の枠と名前。`\overlay` の `anchor`・`left` などに書く名前と位置を確かめる。
+        auto* regions = bar->addAction(QStringLiteral("領域"), QKeySequence(Qt::CTRL | Qt::Key_R), this,
+                                       [this](bool on) { m_view->setShowRegions(on); });
+        regions->setCheckable(true);
+        bar->addSeparator();
         bar->addAction(QStringLiteral("画像をコピー"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), this,
                        [this] { copyImage(); });
         bar->addAction(QStringLiteral("画像に書き出す"), QKeySequence(Qt::CTRL | Qt::Key_E), this,

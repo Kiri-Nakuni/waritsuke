@@ -6,7 +6,9 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QGlyphRun>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QFont>
 #include <QtGui/QImage>
+#include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
 namespace waritsuke {
@@ -106,6 +108,54 @@ void paint_selection(QPainter* painter, rust::Slice<const double> rects)
     for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
         painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), color);
     }
+}
+
+void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects)
+{
+    // パス → 読み込んだ画像（読めなければ空の画像）。
+    static QHash<QString, QImage> images;
+    painter->save();
+    for (const auto& o : objects) {
+        const QRectF rect(o.x, o.y, o.width, o.height);
+        const QString path = QString::fromUtf8(o.path.data(), static_cast<qsizetype>(o.path.size()));
+        auto it = images.find(path);
+        if (it == images.end()) {
+            it = images.insert(path, QImage(path));
+        }
+        if (!it->isNull()) {
+            QSizeF size = it->size();
+            size.scale(rect.size(), Qt::KeepAspectRatio);
+            QRectF target(QPointF(), size);
+            target.moveCenter(rect.center());
+            painter->drawImage(target, *it);
+        }
+        painter->setPen(QPen(QColor(0x80, 0x80, 0x80), 0, Qt::DashLine));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(rect);
+    }
+    painter->restore();
+}
+
+void paint_regions(QPainter* painter, rust::Slice<const PaintRegion> regions)
+{
+    static const QColor colors[] = {QColor(0x88, 0x88, 0x88), QColor(0xdd, 0x33, 0x33), QColor(0x33, 0x66, 0xcc),
+                                    QColor(0x33, 0x99, 0x33), QColor(0xcc, 0x66, 0xcc)};
+    painter->save();
+    QFont font = painter->font();
+    font.setPixelSize(10);
+    painter->setFont(font);
+    std::size_t k = 0;
+    for (const auto& r : regions) {
+        const QColor color = colors[k % 5];
+        painter->setPen(QPen(color, 1));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(QRectF(r.x, r.y, r.width, r.height));
+        // 名前は枠の左上の内側。同じ位置の領域（版面と段）が重ならないよう、一つおきに一行ずらす。
+        const QString label = QString::fromUtf8(r.label.data(), static_cast<qsizetype>(r.label.size()));
+        painter->drawText(QPointF(r.x + 2, r.y + 11 + 12 * (k % 2)), label);
+        ++k;
+    }
+    painter->restore();
 }
 
 void set_clipboard_text(rust::Str text)

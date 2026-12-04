@@ -22,6 +22,7 @@
   - 扉の中身 `TitleItem::Object`・`TitleItem::Overlay`。飾りからは `Canvas::object` で描く。
 - ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
 - テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
+- Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。
 - SVG の出力：外部オブジェクトを `<image>` で描く。ページの領域の確認用の図 `regions_svg` と `waritsuke-render --regions`。
 
 ### 変更（互換を壊す）

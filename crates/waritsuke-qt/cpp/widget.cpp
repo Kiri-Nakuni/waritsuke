@@ -41,6 +41,12 @@ void TypesetWidget::setScaleMode(const QString& mode)
     relayout();
 }
 
+void TypesetWidget::setShowRegions(bool show)
+{
+    m_regions = show;
+    update();
+}
+
 void TypesetWidget::setZoom(double zoom)
 {
     m_zoom = zoom;
@@ -89,7 +95,7 @@ void TypesetWidget::paintEvent(QPaintEvent*)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.fillRect(rect(), QColor(0x80, 0x80, 0x80));
-    m_document->paintPage(&painter, m_page, width(), height(), m_mode, m_zoom);
+    m_document->paintPage(&painter, m_page, width(), height(), m_mode, m_zoom, m_regions);
     if (m_from >= 0) {
         m_document->paintSelection(&painter, m_page, width(), height(), m_mode, m_zoom, m_from, m_to);
     }
@@ -188,7 +194,7 @@ QImage renderPage(const TypesetDocument& document, int page, double zoom)
     image.setDotsPerMeterY(dpm);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
-    document.paintPage(&painter, page, image.width(), image.height(), QStringLiteral("fixed"), zoom);
+    document.paintPage(&painter, page, image.width(), image.height(), QStringLiteral("fixed"), zoom, false);
     return image;
 }
 
