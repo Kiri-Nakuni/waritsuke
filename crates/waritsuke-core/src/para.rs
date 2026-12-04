@@ -185,6 +185,19 @@ pub(crate) struct Para {
     /// 字形ごとの、[`Para::text`] の中の文字列の範囲（[`crate::GlyphRun::glyph_text`] と同じ規則。同じクラスタの
     /// 二つ目以降は空）。
     pub glyph_text: Vec<(u32, u32)>,
+    /// 段落の先頭の、本文を回り込ませる外部オブジェクト（[`crate::ObjectFlow::RunAround`]）の行数と、2 行目から
+    /// その行数の行までの下げ（1 行目の先頭の空きと箱の幅）。
+    pub run_around: Option<(usize, Sp)>,
+}
+
+impl Para {
+    /// 行 `j`（0 始まり）の行頭の下げ（本文を回り込ませる行。ほかは 0）。
+    pub fn line_indent(&self, j: usize) -> Sp {
+        match self.run_around {
+            Some((n, indent)) if (1..n).contains(&j) => indent,
+            _ => Sp::ZERO,
+        }
+    }
 }
 
 /// 割注一つの、二行に分けるための値。量はすべて、割注の字の一行の中の量（箱の幅の 2 倍に当たる）。
@@ -459,7 +472,19 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     }
     let cx = &b.base;
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
-    b.finish(first_indent, p.style.align)
+    let mut para = b.finish(first_indent, p.style.align);
+    for (idx, inline) in p.inlines.iter().enumerate() {
+        let InlineKind::Object(o) = &inline.kind else { continue };
+        if o.flow != crate::ObjectFlow::RunAround || o.lines <= 1 {
+            continue;
+        }
+        if idx == 0 && !para.units.is_empty() {
+            para.run_around = Some((o.lines as usize, first_indent + para.units[0].width));
+        } else if idx > 0 {
+            para.problems.push((idx as u32, "回り込ませる外部オブジェクトは段落の先頭に置く（行送りを広げる）".into()));
+        }
+    }
+    para
 }
 
 struct Builder<'b> {
@@ -1835,6 +1860,7 @@ impl Builder<'_> {
             widow,
             text,
             glyph_text,
+            run_around: None,
         }
     }
 

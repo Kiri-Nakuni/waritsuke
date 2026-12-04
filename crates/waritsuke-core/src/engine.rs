@@ -334,20 +334,16 @@ impl Engine {
                     });
                 }
             }
-            let mut start = 0;
-            let mut set_lines = Vec::new();
-            for &last in &self.breaks[bkey].value {
-                let set = line::set_line(para, start, last, shapes[i].0);
+            let set_lines = line::set_lines(para, &self.breaks[bkey].value, shapes[i].0);
+            for set in &set_lines {
                 if set.overflow > Sp::ZERO {
-                    let inline = para.units[start].inline as usize;
+                    let inline = para.units[set.start].inline as usize;
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Overfull,
                         source: p.inlines[inline].source,
                         message: format!("行が行長を {:.2} pt 超えた", set.overflow.0 as f64 / 65536.0),
                     });
                 }
-                set_lines.push(set);
-                start = last + 1;
             }
             set_lines
         };
@@ -437,13 +433,25 @@ impl Engine {
             piece_notes.resize(pieces.len(), Vec::new());
             match kind {
                 Kind::Body => {
-                    piece_notes.extend(set_lines.iter().map(notes_of));
                     let p = paragraphs[i].0;
-                    pieces.extend(set_lines.iter().map(|set| Piece {
-                        extent: geometry.block_extent(object_lines(para, p, set) as usize),
-                        ..body
-                    }));
-                    rows.extend(set_lines.into_iter().map(|set| Row::Line(i, set)));
+                    // 回り込ませる外部オブジェクトの行（最初の `k` 行）は、ページで分けない一つの要素にする。
+                    let k = para.run_around.map_or(0, |(k, _)| k).min(set_lines.len());
+                    let mut set_lines = set_lines.into_iter();
+                    if k > 0 {
+                        let group: Vec<SetLine> = set_lines.by_ref().take(k).collect();
+                        let n = para.run_around.map_or(k, |(n, _)| n);
+                        piece_notes.push(group.iter().flat_map(notes_of).collect());
+                        pieces.push(Piece { extent: geometry.block_extent(n), ..body });
+                        rows.push(Row::Lines(i, group));
+                    }
+                    for set in set_lines {
+                        piece_notes.push(notes_of(&set));
+                        pieces.push(Piece {
+                            extent: geometry.block_extent(object_lines(para, p, &set) as usize),
+                            ..body
+                        });
+                        rows.push(Row::Line(i, set));
+                    }
                 }
                 Kind::Quote(q) => {
                     // 引用の最初の行の前は基本版面の行間、引用の中（段落の間も）は引用の行間。
@@ -523,13 +531,7 @@ impl Engine {
                 if kept + ends.len() >= sets.len() {
                     return None;
                 }
-                let mut start = 0;
-                let mut lines = Vec::with_capacity(ends.len());
-                for last in ends {
-                    lines.push(line::set_line(para, start, last, shapes[i].0));
-                    start = last + 1;
-                }
-                Some((i, kept, lines))
+                Some((i, kept, line::set_lines(para, &ends, shapes[i].0)))
             })
             .collect();
         let tight_lines: Vec<Option<usize>> =
@@ -648,26 +650,38 @@ impl Engine {
                         depth: 0,
                     }));
                 }
-                Row::Line(pi, set) => {
-                    if set.start == 0
-                        && let Some(h) = run_in_marks.get(pi)
-                    {
-                        headings.push(HeadingMark {
-                            page: page_no,
-                            level: h.level,
-                            text: HeadingMark::text_of(&h.paragraph),
-                        });
-                    }
-                    // 字の行は要素の最後の行（前は、何行かを取る外部オブジェクトの分）。
+                Row::Line(pi, _) | Row::Lines(pi, _) => {
+                    // 字の行の中心の、要素の先頭からの位置。一行の要素は最後の行（前は、何行かを取る外部
+                    // オブジェクトの分）、回り込ませる行は先頭から順に。
                     let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
-                    let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent - size.half());
+                    let lines: Vec<(&SetLine, Sp)> = match row {
+                        Row::Lines(_, sets) => sets
+                            .iter()
+                            .enumerate()
+                            .map(|(j, set)| (set, geometry.block_extent(j + 1) - size.half()))
+                            .collect(),
+                        Row::Line(_, set) => vec![(set, piece.extent - size.half())],
+                        _ => unreachable!("段落の行"),
+                    };
                     let para = &self.paras[&keys[*pi].0].value;
                     let p = paragraphs[*pi].0;
-                    for (inline, rect) in emit.line(para, p, set, (origin + shapes[*pi].1, center), size, items) {
-                        if let InlineKind::Object(o) = &p.inlines[inline as usize].kind
-                            && let Some(name) = &o.object.name
+                    for (set, at) in lines {
+                        if set.start == 0
+                            && let Some(h) = run_in_marks.get(pi)
                         {
-                            named.entry(name.as_str()).or_insert((page_no, rect));
+                            headings.push(HeadingMark {
+                                page: page_no,
+                                level: h.level,
+                                text: HeadingMark::text_of(&h.paragraph),
+                            });
+                        }
+                        let (origin, center) = geometry.line_origin(page_no, column, start + at);
+                        for (inline, rect) in emit.line(para, p, set, (origin + shapes[*pi].1, center), size, items) {
+                            if let InlineKind::Object(o) = &p.inlines[inline as usize].kind
+                                && let Some(name) = &o.object.name
+                            {
+                                named.entry(name.as_str()).or_insert((page_no, rect));
+                            }
                         }
                     }
                 }
@@ -830,12 +844,12 @@ impl Engine {
     }
 }
 
-/// 行 `set` の中のインラインの外部オブジェクトが取る行数の最大（なければ 1）。
+/// 行 `set` の中の、行送りを広げるインラインの外部オブジェクトが取る行数の最大（なければ 1）。
 fn object_lines(para: &Para, p: &Paragraph, set: &SetLine) -> u32 {
     para.units[set.start..=set.last]
         .iter()
         .filter_map(|u| match &p.inlines[u.inline as usize].kind {
-            InlineKind::Object(o) => Some(o.lines.max(1)),
+            InlineKind::Object(o) if o.flow == crate::ObjectFlow::Expand => Some(o.lines.max(1)),
             _ => None,
         })
         .max()
@@ -846,6 +860,8 @@ fn object_lines(para: &Para, p: &Paragraph, set: &SetLine) -> u32 {
 enum Row<'a> {
     /// 段落の行（段落の番号）。
     Line(usize, SetLine),
+    /// 段落の最初の何行か（本文を回り込ませる外部オブジェクトの行）。行 `j` は要素の先頭から `j + 1` 行目に置く。
+    Lines(usize, Vec<SetLine>),
     /// 空き行一行。
     Blank,
     /// 見出し：行取りの領域の中央に見出しの行（`lines`）と、副題があれば副題（段落の番号と行）を置く。
@@ -1091,15 +1107,23 @@ impl Emit<'_> {
         }
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
         items.extend(rules.into_iter().map(DisplayItem::Rule));
-        // インラインの外部オブジェクト：行の字の枠の後ろの端に揃え、前の行の側へ `lines` 行分。
+        // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、
+        // 回り込ませるものは後ろの行の側へ取る。
         let mut placed = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
             let InlineKind::Object(o) = &p.inlines[u.inline as usize].kind else { continue };
             let extent = Sp(self.pitch.0 * (i64::from(o.lines.max(1)) - 1)) + ja_size;
             let at = origin + set.positions[n];
-            let rect = match self.direction {
-                Direction::Yoko => Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent },
-                Direction::Tate => Rect { x: center - ja_size.half(), y: at, width: extent, height: u.width },
+            let later = o.flow == crate::ObjectFlow::RunAround;
+            let rect = match (self.direction, later) {
+                (Direction::Yoko, false) => {
+                    Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent }
+                }
+                (Direction::Yoko, true) => Rect { x: at, y: center - ja_size.half(), width: u.width, height: extent },
+                (Direction::Tate, false) => Rect { x: center - ja_size.half(), y: at, width: extent, height: u.width },
+                (Direction::Tate, true) => {
+                    Rect { x: center + ja_size.half() - extent, y: at, width: extent, height: u.width }
+                }
             };
             items.push(DisplayItem::Object(crate::PlacedObject {
                 key: o.object.key.clone(),

@@ -2717,3 +2717,86 @@ fn inline_objects_expand_the_line() {
         }
     }
 }
+
+/// 本文を回り込ませるインラインの外部オブジェクト：段落の先頭に置き、2 行目からの行を箱の分だけ下げる。
+/// 箱の行はページで分けない。
+#[test]
+fn inline_objects_run_around() {
+    use crate::{DisplayItem, InlineObject, Length, Object, ObjectFlow, Region};
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let pitch = Sp(em.0 * 7 / 4);
+    let body = "一二三四五六七八九十百千万甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午";
+    let ch = |k: usize| body.chars().nth(k).unwrap().to_string();
+    for direction in [Direction::Yoko, Direction::Tate] {
+        for before in [0usize, 6] {
+            let mut s = settings(f.clone(), direction, 10);
+            s.page.mode = PageMode::Paged {
+                paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+                lines_per_page: 8,
+                head: Sp(10 * 65536),
+                gutter: Sp(10 * 65536),
+                pagination: crate::Pagination::for_direction(direction),
+                columns: crate::Columns::default(),
+            };
+            let object = inline(InlineKind::Object(InlineObject {
+                object: Object { key: "fig".into(), ..Object::default() },
+                length: Length::Zw(Scaled(2 * 65536)),
+                lines: 3,
+                flow: ObjectFlow::RunAround,
+            }));
+            let mut blocks: Vec<Block> = (0..before).map(|_| Block::Paragraph(para_of(vec![text("前")]))).collect();
+            blocks.push(Block::Paragraph(para_of(vec![object, text(body)])));
+            let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+            let (page, o) = l
+                .pages
+                .iter()
+                .enumerate()
+                .find_map(|(n, p)| {
+                    p.all_items().find_map(|i| match i {
+                        DisplayItem::Object(o) => Some((n, o.clone())),
+                        _ => None,
+                    })
+                })
+                .expect("外部オブジェクト");
+            // 前に 6 行あれば、箱の 3 行は残りの 2 行に入らないので次のページへ。
+            assert_eq!(page, if before == 0 { 0 } else { 1 }, "{direction:?}");
+            let b = l.pages[page].region(Region::TextBlock).unwrap();
+            // （ページ、行送り方向の位置、行の方向の位置）。
+            let at = |k: usize| {
+                let g = glyph_of(&l, &ch(k));
+                match direction {
+                    Direction::Yoko => (g.0, g.2 - b.y, g.1 - b.x),
+                    Direction::Tate => (g.0, b.x + b.width - g.1, g.2 - b.y),
+                }
+            };
+            // 行の頭の字：1 行目は字下げ 1 字と箱 2 字の後ろ、2・3 行目は 3 字下げ、4 行目は下げない。
+            let heads: Vec<_> = [0, 7, 14, 21].iter().map(|&k| at(k)).collect();
+            let (first, flush) = (heads[0].1, heads[3].2);
+            for (j, h) in heads.iter().enumerate() {
+                let inline = if j < 3 { Sp(em.0 * 3) } else { Sp::ZERO };
+                assert_eq!(
+                    (h.0, h.1 - first, h.2 - flush),
+                    (page, Sp(pitch.0 * j as i64), inline),
+                    "{direction:?} 行 {j}"
+                );
+            }
+            // 箱：1〜3 行目（行送り方向に 2 行送り + 1 字）、字下げの後ろから 2 字。
+            let (len, ext) = (Sp(em.0 * 2), Sp(pitch.0 * 2) + em);
+            let top = Sp::ZERO;
+            match direction {
+                Direction::Yoko => {
+                    assert_eq!((o.rect.y - b.y, o.rect.height, o.rect.width), (top, ext, len));
+                    assert_eq!(o.rect.x, b.x + em);
+                }
+                Direction::Tate => {
+                    assert_eq!(
+                        (b.x + b.width - (o.rect.x + o.rect.width), o.rect.width, o.rect.height),
+                        (top, ext, len)
+                    );
+                    assert_eq!(o.rect.y, b.y + em);
+                }
+            }
+        }
+    }
+}
