@@ -173,9 +173,9 @@ fn line_badness(s: &Sum, measure: Sp, stretch: bool) -> Option<(u64, u8)> {
         return None;
     }
     let need = measure - s.natural;
-    // 段階ごとの重み。後の段階ほど大きくする（優先順位の低い調整を避ける）。
+    // 詰める段階ごとの重み。後の段階ほど大きくする（優先順位の低い調整を避ける）。空ける側は下の STRETCH_V
+    // （段階 1〜4 に全量が回るときの重み 1・2・4・16 の差分）。
     const SHRINK_W: [u64; SHRINK_STAGES] = [1, 1, 1, 2, 3, 4];
-    const STRETCH_W: [u64; STRETCH_STAGES + 1] = [1, 2, 4, 16];
     let mut badness: u64 = 0;
     if need < Sp::ZERO {
         let mut rest = -need;
@@ -192,20 +192,23 @@ fn line_badness(s: &Sum, measure: Sp, stretch: bool) -> Option<(u64, u8)> {
             rest -= used;
         }
     } else if stretch && need > Sp::ZERO {
-        let mut rest = need;
-        for k in 0..STRETCH_STAGES {
-            let cap = s.stretch[k];
-            if rest <= Sp::ZERO || cap == Sp::ZERO {
-                continue;
+        // 段階 k 以降に回る量（空ける量から段階 1〜k−1 の容量を引いたもの）を、重み（字の大きさ）の四分を 1 と
+        // した比で測り、STRETCH_W の差分で重みを付けて足す。全量が段階 k に回る行は STRETCH_W[k] × 100 × 比³。
+        // 段階ごとの容量で測ると、小さい段階を使い切るだけで 100 が付き、行を延ばすと悪さが増えることがある。
+        // この形なら、行を延ばす（空ける量が減り、容量と重みが増える）と悪さは増えない。重みのない行には空け
+        // られる字間がない（空けられる字間は必ず重みを足す）ので、非常に悪い。
+        const STRETCH_V: [u64; STRETCH_STAGES + 1] = [1, 1, 2, 12];
+        if s.weight > Sp::ZERO {
+            let scale = Sp(s.weight.0 / 4);
+            let mut before = Sp::ZERO;
+            for (k, v) in STRETCH_V.iter().enumerate() {
+                badness += v * cube_ratio((need - before).max(Sp::ZERO), scale);
+                if let Some(cap) = s.stretch.get(k) {
+                    before += *cap;
+                }
             }
-            let used = rest.min(cap);
-            badness += STRETCH_W[k] * cube_ratio(used, cap);
-            rest -= used;
-        }
-        if rest > Sp::ZERO {
-            // 第 4 段階：重み（字の大きさ）の四分を 1 とした比で測る。空ける所がなければ非常に悪い。
-            badness +=
-                if s.weight > Sp::ZERO { STRETCH_W[3] * cube_ratio(rest, Sp(s.weight.0 / 4)) } else { 1_000_000 };
+        } else {
+            badness = 1_000_000;
         }
     }
     let badness = badness.min(1_000_000);
@@ -394,6 +397,17 @@ pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize)
         return None;
     }
     line_cost(p, &Prefix::new(p), start, last, measure)
+}
+
+/// 行 `start..=last` の悪さと、空ける量（負なら詰める量）。揃えない行・改行できない位置・収まらない行は
+/// `None`（試験用：悪さの単調性を確かめる）。
+#[cfg(test)]
+pub(crate) fn single_line_badness(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, Sp)> {
+    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) || !stretches(p, last) {
+        return None;
+    }
+    let s = Prefix::new(p).line(p, start, last, measure);
+    line_badness(&s, measure, true).map(|(b, _)| (b, measure - s.natural))
 }
 
 /// 前の行の状態（適合の組、ハイフン）から、次の行の状態と最終行かどうかで足す費用（試験用）。

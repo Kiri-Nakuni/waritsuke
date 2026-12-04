@@ -188,6 +188,60 @@ fn mono_ruby_overhang() {
 }
 
 /// 段落最適化の結果は、改行の位置の全ての組み合わせの中で費用が最小（小さな段落で全数探索と比べる）。
+/// 行の悪さの単調性：同じ行頭から、改行の位置を後ろにして行を延ばすと、空ける行の悪さは増えず、詰める行の
+/// 悪さは減らない。欧文間隔（第 1 段階）・和欧間（第 2 段階）・行頭行末の字間の差し替え・ぶら下げ・割注・
+/// ルビを含む段落で、収まる行の全ての組を確かめる。
+#[test]
+fn badness_is_monotone_in_line_length() {
+    let Some(f) = fonts() else { return };
+    let samples: Vec<Vec<Inline>> = vec![
+        vec![text("吾輩は猫である。名前はまだ無い。「どこで生れたか」とんと見当がつかぬ。")],
+        vec![text(
+            "和文の後ろに the quick brown fox jumps over the lazy dog と続け、また和文、そして English words again です。",
+        )],
+        vec![
+            text("これは"),
+            inline(InlineKind::Warichu("割注の中身がここに入ります".into())),
+            text("という文で、Latin text と和文、"),
+            inline(InlineKind::Ruby(Ruby::new(RubyKind::Group {
+                base: "東京".into(), ruby: "とうきょう".into()
+            }))),
+            text("の話を続ける。"),
+        ],
+        vec![text("a b c d e f g h i j k l m n o p q r s t u v w x y z、あいうえお、かきくけこ。")],
+    ];
+    for direction in [Direction::Yoko, Direction::Tate] {
+        for hanging in [false, true] {
+            for chars in [7, 11, 16] {
+                let mut s = settings(f.clone(), direction, chars);
+                s.rules.hanging = hanging;
+                let measure = Sp(s.ja_font_size().0 * chars as i64);
+                for inlines in &samples {
+                    let para = build(&s, &para_of(inlines.clone()));
+                    let n = para.units.len();
+                    for start in 0..n {
+                        let lines: Vec<(usize, u64, Sp)> = (start..n)
+                            .filter_map(|last| {
+                                line::single_line_badness(&para, measure, start, last).map(|(b, need)| (last, b, need))
+                            })
+                            .collect();
+                        for w in lines.windows(2) {
+                            let ((l0, b0, n0), (l1, b1, n1)) = (w[0], w[1]);
+                            let ctx = format!("{direction:?} hanging={hanging} chars={chars} {start}..={l0} / ..={l1}");
+                            if n0 > Sp::ZERO && n1 > Sp::ZERO {
+                                assert!(b1 <= b0, "空ける行の悪さが増えた：{b0} → {b1}（{ctx}）");
+                            }
+                            if n0 < Sp::ZERO && n1 < Sp::ZERO {
+                                assert!(b1 >= b0, "詰める行の悪さが減った：{b0} → {b1}（{ctx}）");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn optimal_matches_brute_force() {
     let Some(f) = fonts() else { return };
