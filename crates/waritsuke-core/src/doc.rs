@@ -35,6 +35,8 @@ pub enum Block {
     /// 重ねて描く外部オブジェクト（[`Overlay`]）。本文の流れの中で場所を取らない。ページの領域に重ねるものは、
     /// 次のブロックの最初の行が載るページ（後ろにブロックがなければ最後のページ）に描く。
     Overlay(Overlay),
+    /// ブロックの外部オブジェクト（[`BlockObject`]）。
+    Object(BlockObject),
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
@@ -62,7 +64,7 @@ impl TitlePage {
             let (h, p) = match i {
                 TitleItem::Heading(h) => (Some(h), None),
                 TitleItem::Paragraph(p) => (None, Some(p)),
-                TitleItem::BlankLines(_) => (None, None),
+                TitleItem::BlankLines(_) | TitleItem::Object(_) | TitleItem::Overlay(_) => (None, None),
             };
             h.into_iter().flat_map(Heading::paragraphs).chain(p)
         })
@@ -77,6 +79,10 @@ pub enum TitleItem {
     Paragraph(Paragraph),
     /// 空き行。
     BlankLines(u32),
+    /// ブロックの外部オブジェクト（扉の図版）。
+    Object(BlockObject),
+    /// 重ねて描くもの（扉のページに描く。全面の画像は紙の領域に重ねる）。
+    Overlay(Overlay),
 }
 
 /// 外部オブジェクト（JLReq §3.7）：画像・数式など、コアが中身を知らないもの。コアは大きさと置き場所だけを
@@ -90,6 +96,20 @@ pub struct Object {
     /// 名前。重ねて描くものの置き場所（[`Anchor::Object`]）と重なりの順（[`Layer`]）で、このオブジェクトを
     /// 指すのに使う。文書の中で一意にする（重なれば最初のもの）。
     pub name: Option<String>,
+    /// 原稿の範囲（診断に使う）。
+    pub source: SourceSpan,
+}
+
+/// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の `lines` 行の行取りを
+/// 占める、分割しない要素。行の方向には `length`（`None` は行長）を取り、行長の中で `align` に揃える
+/// （両端そろえ・均等割りは行頭）。行長より長ければ行長にする（診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockObject {
+    pub object: Object,
+    /// 行取りの行数（0 は 1）。
+    pub lines: u32,
+    pub length: Option<Length>,
+    pub align: Align,
 }
 
 /// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を

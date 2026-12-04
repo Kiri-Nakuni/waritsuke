@@ -197,6 +197,7 @@ impl Engine {
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
+                Block::Object(o) => order.push(Slot::Object(o)),
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
                     order.push(Slot::TitleStart);
@@ -217,6 +218,8 @@ impl Engine {
                                 doc_para += 1;
                             }
                             crate::TitleItem::BlankLines(n) => order.push(Slot::Blank(*n)),
+                            crate::TitleItem::Object(o) => order.push(Slot::Object(o)),
+                            crate::TitleItem::Overlay(o) => order.push(Slot::Overlay(o)),
                         }
                     }
                     order.push(Slot::TitleEnd(t));
@@ -382,6 +385,9 @@ impl Engine {
                         rows.insert(title_start, Row::Blank);
                         pieces.insert(title_start, body);
                     }
+                    for (n, _) in overlays.iter_mut().filter(|(n, _)| *n >= title_start) {
+                        *n += k;
+                    }
                     piece_notes.resize(title_start, Vec::new());
                     piece_notes.resize(pieces.len(), Vec::new());
                     if !t.folio {
@@ -400,6 +406,11 @@ impl Engine {
                 }
                 Slot::Overlay(o) => {
                     overlays.push((pieces.len(), o));
+                    continue;
+                }
+                Slot::Object(o) => {
+                    rows.push(Row::Object(o));
+                    pieces.push(Piece { extent: geometry.block_extent(o.lines.max(1) as usize), ..body });
                     continue;
                 }
                 Slot::Break(b) => {
@@ -594,12 +605,42 @@ impl Engine {
 
         // 表示リストを作る。
         let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces };
+        // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
+        let mut named: HashMap<&str, (usize, Rect)> = HashMap::new();
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
         let mut headings = Vec::new();
         for ((row, piece), &Placed { page: page_no, column, start }) in rows.iter().zip(&pieces).zip(placed) {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
+                Row::Object(o) => {
+                    let measure = geometry.measure();
+                    let mut length =
+                        o.length.map_or(measure, |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex));
+                    if length > measure {
+                        diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::Input,
+                            source: o.object.source,
+                            message: "外部オブジェクトが行長より長い（行長にする）".into(),
+                        });
+                        length = measure;
+                    }
+                    let inline = match o.align {
+                        crate::Align::Center => (measure - length).half(),
+                        crate::Align::End => measure - length,
+                        _ => Sp::ZERO,
+                    };
+                    let rect = geometry.area(page_no, column, start, piece.extent, inline, length);
+                    if let Some(name) = &o.object.name {
+                        named.entry(name.as_str()).or_insert((page_no, rect));
+                    }
+                    items.push(DisplayItem::Object(crate::PlacedObject {
+                        key: o.object.key.clone(),
+                        alt: o.object.alt.clone(),
+                        rect,
+                        depth: 0,
+                    }));
+                }
                 Row::Line(pi, set) => {
                     if set.start == 0
                         && let Some(h) = run_in_marks.get(pi)
@@ -671,8 +712,6 @@ impl Engine {
             let para = &self.paras[&keys[*pi].0].value;
             emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, &mut items_of[l.page]);
         }
-        // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
-        let named: HashMap<&str, (usize, Rect)> = HashMap::new();
         // 本文の層の名前（インライン・ブロックの外部オブジェクトの名前。重なりの順で本文の層を指す）。
         let text_names: std::collections::HashSet<&str> = named.keys().copied().collect();
         // 重ねて描くものの、描くページ（文書の順）。
@@ -777,13 +816,15 @@ impl Engine {
 }
 
 /// 確定した行の並び（ページに分ける前）。
-enum Row {
+enum Row<'a> {
     /// 段落の行（段落の番号）。
     Line(usize, SetLine),
     /// 空き行一行。
     Blank,
     /// 見出し：行取りの領域の中央に見出しの行（`lines`）と、副題があれば副題（段落の番号と行）を置く。
     Heading { para: usize, lines: Vec<SetLine>, sub: Option<(usize, Vec<SetLine>)> },
+    /// ブロックの外部オブジェクト。
+    Object(&'a crate::BlockObject),
 }
 
 /// 段落の種類。
@@ -1034,6 +1075,8 @@ enum Slot<'a> {
     NoFolio,
     /// 重ねて描くもの（次の要素のページ）。
     Overlay(&'a crate::Overlay),
+    /// ブロックの外部オブジェクト。
+    Object(&'a crate::BlockObject),
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。

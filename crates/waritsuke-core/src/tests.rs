@@ -2518,8 +2518,12 @@ fn regions_and_overlays() {
         },
         columns: crate::Columns::default(),
     };
-    let obj =
-        |key: &str, name: Option<&str>| Object { key: key.into(), alt: String::new(), name: name.map(Into::into) };
+    let obj = |key: &str, name: Option<&str>| Object {
+        key: key.into(),
+        alt: String::new(),
+        name: name.map(Into::into),
+        ..Object::default()
+    };
     let overlay = |key, name, anchor, plane, below: &[&str]| {
         Block::Overlay(Overlay {
             object: obj(key, name),
@@ -2567,4 +2571,88 @@ fn regions_and_overlays() {
     assert_eq!(order, ["bg@-2", "folio-bg@-1", "二", "2", "frame@1", "top@2"], "{order:?}");
     // 1 ページ目には文書の重ねるものはない（飾りのものだけ）。
     assert_eq!(l.pages[0].all_items().filter(|i| matches!(i, DisplayItem::Object(_))).count(), 1);
+}
+
+/// ブロックの外部オブジェクト：行取りの行数を占め、行長の中で揃える。名前の付いた箱に重ねて描ける。扉の中にも
+/// 置け、扉のページの紙の全面に重ねられる。
+#[test]
+fn block_objects() {
+    use crate::{
+        Align, Anchor, BlockObject, DisplayItem, Layer, Length, Object, Overlay, PlacedObject, Region, TitleItem,
+        TitlePage, TitlePageKind,
+    };
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let em = Sp(10 * 65536);
+    let pitch = Sp(em.0 * 7 / 4);
+    let obj =
+        |key: &str, name: Option<&str>| Object { key: key.into(), name: name.map(Into::into), ..Object::default() };
+    let figure = Block::Object(BlockObject {
+        object: obj("fig.png", Some("fig")),
+        lines: 2,
+        length: Some(Length::Zw(Scaled(3 * 65536))),
+        align: Align::Center,
+    });
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        figure,
+        Block::Overlay(Overlay {
+            object: obj("mark", None),
+            anchor: Anchor::Object("fig".into()),
+            layer: Layer::default(),
+        }),
+        Block::Paragraph(para_of(vec![text("後")])),
+        Block::TitlePage(TitlePage {
+            content: vec![
+                TitleItem::Overlay(Overlay {
+                    object: obj("cover", None),
+                    anchor: Anchor::Region(Region::Paper),
+                    layer: Layer { plane: crate::Plane::Under, ..Layer::default() },
+                }),
+                TitleItem::Object(BlockObject {
+                    object: obj("logo", None),
+                    lines: 3,
+                    length: None,
+                    align: Align::Start,
+                }),
+            ],
+            kind: TitlePageKind::Half,
+            folio: false,
+        }),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let objects = |p: usize| -> Vec<PlacedObject> {
+        l.pages[p]
+            .all_items()
+            .filter_map(|i| match i {
+                DisplayItem::Object(o) => Some(o.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let b = l.pages[0].region(Region::TextBlock).unwrap();
+    let page0 = objects(0);
+    let fig = &page0[0];
+    // 2 行目と 3 行目の行取り。行長 10 字の中央に 3 字。
+    assert_eq!(fig.key, "fig.png");
+    assert_eq!((fig.rect.y, fig.rect.height), (b.y + pitch, pitch + em));
+    assert_eq!((fig.rect.x, fig.rect.width), (b.x + Sp(em.0 * 7 / 2), Sp(em.0 * 3)));
+    // 名前の付いた箱に重ねたものは、同じ矩形で本文の上。
+    assert_eq!((page0[1].key.as_str(), page0[1].rect, page0[1].depth), ("mark", fig.rect, 1));
+    // 後 は 4 行目。
+    assert_eq!(glyph_of(&l, "後").2 - glyph_of(&l, "前").2, Sp(pitch.0 * 3));
+    // 扉は改丁で 3 ページ目：紙の全面に下に重ね、図版（3 行）は 8 行の中央（3〜5 行目）。
+    let title = objects(2);
+    assert_eq!(title.iter().map(|o| (o.key.as_str(), o.depth)).collect::<Vec<_>>(), [("cover", -1), ("logo", 0)]);
+    assert_eq!(title[0].rect, l.pages[2].region(Region::Paper).unwrap());
+    assert_eq!(title[1].rect.y, b.y + Sp(pitch.0 * 2));
 }
