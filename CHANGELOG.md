@@ -13,12 +13,19 @@
   - 頼んだ書体がなければ、同じファミリーの近いものか、主のファミリーで組み、診断を返す。
   - 字の大きさと位置を変えても行送りは変えない。隣の行に掛かれば診断を返す。TeX のロゴのように、字を上下にずらして組める。
 - 添え字（§3.7.1）：上下に重ねる添え字と、親文字の前に付く添え字（`Scripts`・`ScriptColumn`）。
+- 見出し：副題 `Heading::subtitle`（`Subtitle`、JLReq §4.1.6）、同行見出し `HeadingForm::RunIn`（§4.1.9）、
+  見出しの中の約物の空き `HeadingPunctuation`（§4.1.2）、続けて掲げるときの行取り `Heading::lines_after_heading`
+  （§4.1.6）。続けて掲げた見出しは、まとめて次の段・ページへ送る。
+- テスト用の記法：`\subtitle{…}`、見出しのキー `form`・`punct`・`afterlines`・`subsize`・`subindent` と書体のキー、
+  フロントマターの `heading1`〜`heading9`（階層ごとの既定）。
 - テスト用の記法：添え字の `^`・`_`・`^^`・`__`（`x^1_2`、`x^1{}_2`、`^^a__bx` など）とエスケープ `\^`・`\_`。
 - テスト用の記法：`\textstyle{…}{中身}` と略記 `\textbf`・`\textit`・`\textsf`・`\textgt`・`\textmc` など、`\raise{長さ}{中身}`、
   フロントマターの `face`。
 
 ### 変更（互換を壊す）
 
+- `Heading` にフィールド `subtitle`・`form`・`punctuation`・`lines_after_heading` を足した。`Mode::Preview` の
+  `focus` の段落の番号は、副題も一つと数える。
 - `InlineKind::Scripted` を `Scripted(Scripts)` にした（親文字の前・後ろの列の並び）。
 - テスト用の記法：本文の `^`・`_` は添え字の記号になった。字として書くには `\^`・`\_`。
 - `Inline` にフィールド `style` を足した（`Inline::new(kind, source)` は既定の書体で作る）。`FontSet` に
