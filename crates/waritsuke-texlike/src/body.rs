@@ -26,7 +26,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
     ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
-    TcyPart,
+    TcyPart, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -35,16 +35,31 @@ use crate::heading::{HeadingLevels, HeadingSpec, level_of};
 use crate::style::{StyleDelta, StyleKeys};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(src: &str, start: usize, levels: &HeadingLevels, errors: &mut Vec<ParseError>) -> Vec<Block> {
+pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Vec<Block> {
     let mut sc = Scanner { src, pos: start };
-    let mut b = Builder { levels: levels.clone(), ..Builder::default() };
+    let mut b = Builder { levels: defaults.headings.clone(), align: defaults.align, ..Builder::default() };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
     if let Some((_, at, end)) = &b.quote {
         errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
         b.end_quote();
     }
+    if let Some(t) = &b.title_page {
+        errors.push(ParseError::new(t.at, t.end, "`\\begin{titlepage}` に対応する `\\end{titlepage}` がない"));
+        if let Err(e) = b.end_title_page() {
+            errors.push(e);
+        }
+    }
     b.blocks
+}
+
+/// フロントマターで決まる本文の既定。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyDefaults {
+    /// 見出しの階層ごとの既定。
+    pub headings: HeadingLevels,
+    /// 見出しでない段落のそろえ（`\para{align=…}` で段落ごとに上書きする）。
+    pub align: Align,
 }
 
 /// `sc` の末尾まで読んで `b` に足す。
@@ -208,8 +223,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "begin" | "end" => {
             let env = read_arg(sc, false)?.pieces.concat();
+            if env == "titlepage" {
+                return title_page(sc, b, name == "end", at);
+            }
             if env != "quote" {
-                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote` だけ）")));
+                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote`・`titlepage`）")));
             }
             if name == "end" {
                 if b.quote.is_none() {
@@ -255,6 +273,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
             let mut nb = Builder {
                 levels: b.levels.clone(),
+                align: b.align,
                 in_note: b.in_note,
                 base_face: Some(spec.inline_style()),
                 ..Builder::default()
@@ -371,7 +390,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             // 引数の中は本文と同じに読む（命令を書ける。空行で段落を分ける）。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
-            let mut nb = Builder { levels: b.levels.clone(), in_note: true, ..Builder::default() };
+            let mut nb = Builder { levels: b.levels.clone(), align: b.align, in_note: true, ..Builder::default() };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
             let mut body = Vec::new();
@@ -385,6 +404,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "注の中身が空"));
             }
             b.push_inline(InlineKind::Note(Note { kind, body }), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "nofolio" => {
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\nofolio` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::NoFolio);
             Ok(())
         }
         "endnotes" => {
@@ -855,6 +882,8 @@ struct Builder {
     heading: Option<(u8, HeadingSpec)>,
     /// 見出しの階層ごとの既定。
     levels: HeadingLevels,
+    /// 見出しでない段落のそろえの既定。
+    align: Align,
     /// 見出しの副題（`\subtitle`）。
     subtitle: Option<Paragraph>,
     /// 見出しでない段落の既定の書体（副題の中身を読むとき、見出しの書体）。`None` は主の書体。
@@ -863,6 +892,8 @@ struct Builder {
     noindent: bool,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
+    /// 書きかけの扉（`\begin{titlepage}`）。
+    title_page: Option<OpenTitlePage>,
     /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。
     in_note: bool,
     /// 今の書体（`\textstyle` などの中）。段落の終わりに、段落の既定の書体（見出しなら階層の書体）に重ねる。
@@ -958,7 +989,9 @@ impl Builder {
         self.pending_ws = None;
         self.last_char = None;
         let heading = self.heading.take();
-        let base = heading.as_ref().map_or_else(ParagraphStyle::default, |(_, h)| h.style);
+        let base = heading
+            .as_ref()
+            .map_or_else(|| ParagraphStyle { align: self.align, ..ParagraphStyle::default() }, |(_, h)| h.style);
         // `\para` の引数は読んだときに確かめてある。
         let mut style = match self.style.take() {
             Some((_, arg)) => paragraph_style(&arg, base).unwrap_or(base),
@@ -1016,6 +1049,86 @@ impl Builder {
         {
             self.blocks.push(Block::Quote(q));
         }
+    }
+}
+
+/// 書きかけの扉。中身は `Builder::blocks` の `start` から後ろに積み、`\end{titlepage}` で取り出す。
+#[derive(Debug)]
+struct OpenTitlePage {
+    kind: TitlePageKind,
+    folio: bool,
+    start: usize,
+    /// `\begin{titlepage}[…]` の範囲。
+    at: usize,
+    end: usize,
+}
+
+/// `\begin{titlepage}[kind=…, folio=…]`・`\end{titlepage}` を読む。
+fn title_page(sc: &mut Scanner<'_>, b: &mut Builder, end: bool, at: usize) -> Result<(), ParseError> {
+    if end {
+        if b.title_page.is_none() {
+            return Err(ParseError::new(at, sc.pos, "`\\end{titlepage}` に対応する `\\begin{titlepage}` がない"));
+        }
+        if b.quote.is_some() {
+            return Err(ParseError::new(at, sc.pos, "引用を閉じずに扉を閉じた"));
+        }
+        return b.end_title_page();
+    }
+    let opts = read_option(sc)?.unwrap_or_default();
+    let (kind, folio) = title_page_options(&opts).map_err(|m| ParseError::new(at, sc.pos, m))?;
+    if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+        return Err(ParseError::new(at, sc.pos, "扉は引用・注・扉の中に置けない"));
+    }
+    b.end_paragraph();
+    b.title_page = Some(OpenTitlePage { kind, folio, start: b.blocks.len(), at, end: sc.pos });
+    Ok(())
+}
+
+/// 扉の指定：`kind=full|half`（中扉・半扉、既定は中扉）と `folio=true|false`（既定は置かない）。
+fn title_page_options(arg: &str) -> Result<(TitlePageKind, bool), String> {
+    let (mut kind, mut folio) = (TitlePageKind::Full, false);
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match (key, value) {
+            ("kind", "full") => kind = TitlePageKind::Full,
+            ("kind", "half") => kind = TitlePageKind::Half,
+            ("kind", _) => return Err(format!("`kind` は `full`・`half` のどちらか：`{value}`")),
+            ("folio", "true") => folio = true,
+            ("folio", "false") => folio = false,
+            ("folio", _) => return Err(format!("`folio` は `true`・`false` のどちらか：`{value}`")),
+            _ => return Err(format!("`titlepage` の知らないキー：`{key}`")),
+        }
+    }
+    Ok((kind, folio))
+}
+
+impl Builder {
+    /// 扉を終える。中身は見出し一つと、その後ろの段落だけ。
+    fn end_title_page(&mut self) -> Result<(), ParseError> {
+        self.end_paragraph();
+        let Some(t) = self.title_page.take() else { return Ok(()) };
+        let mut inner = self.blocks.drain(t.start..);
+        let err = |m: &str| ParseError::new(t.at, t.end, m);
+        let Some(Block::Heading(heading)) = inner.next() else {
+            return Err(err("扉の中身は見出しから始める"));
+        };
+        let mut paragraphs = Vec::new();
+        for block in inner {
+            let Block::Paragraph(p) = block else {
+                return Err(err("扉の中には見出し一つと段落だけを書く"));
+            };
+            paragraphs.push(p);
+        }
+        self.blocks.push(Block::TitlePage(TitlePage { heading, paragraphs, kind: t.kind, folio: t.folio }));
+        Ok(())
     }
 }
 

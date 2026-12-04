@@ -195,6 +195,11 @@ impl<'a> Geometry<'a> {
         Sp(self.pitch.0 * (n.max(1) as i64 - 1)) + self.ja_size
     }
 
+    /// 版面の行数（ページなしのモードでは区画の行数）。
+    pub fn lines_per_page(&self) -> usize {
+        self.lines_per_page
+    }
+
     /// 版面（ページなしのモードでは区画）の行送り方向の大きさ。
     pub fn capacity(&self) -> Sp {
         self.block_extent(self.lines_per_page)

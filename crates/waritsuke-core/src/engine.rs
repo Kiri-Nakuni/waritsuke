@@ -128,6 +128,7 @@ impl Engine {
                     Block::Paragraph(_) => 1,
                     Block::Heading(h) => h.paragraphs().count(),
                     Block::Quote(q) => q.paragraphs.len(),
+                    Block::TitlePage(t) => t.all_paragraphs().count(),
                     _ => 0,
                 };
             }
@@ -194,6 +195,25 @@ impl Engine {
                 }
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
+                Block::NoFolio => order.push(Slot::NoFolio),
+                Block::TitlePage(t) => {
+                    order.push(Slot::Break(PageBreak::Recto));
+                    order.push(Slot::TitleStart);
+                    let h = &t.heading;
+                    order.push(Slot::Para(paragraphs.len()));
+                    paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
+                    doc_para += 1;
+                    if let Some(sub) = &h.subtitle {
+                        paragraphs.push((&sub.paragraph, Kind::Subtitle(h), Some(doc_para)));
+                        doc_para += 1;
+                    }
+                    for p in &t.paragraphs {
+                        order.push(Slot::Para(paragraphs.len()));
+                        paragraphs.push((p, Kind::Body, Some(doc_para)));
+                        doc_para += 1;
+                    }
+                    order.push(Slot::TitleEnd(t));
+                }
             }
         }
         for q in notes.endnotes(endnotes).into_iter().chain(notes.trailing_footnotes()) {
@@ -325,9 +345,50 @@ impl Engine {
         let mut piece_notes: Vec<Vec<usize>> = Vec::new();
         // 改ページ：その後ろの最初の要素の番号と始め方。
         let mut breaks: Vec<(usize, PageBreak)> = Vec::new();
+        // 中扉の中身の最初の要素の番号と、ノンブルを置かないページの最初の要素の番号。
+        let mut title_start = 0;
+        let mut no_folio: Vec<usize> = Vec::new();
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
+                Slot::TitleStart => {
+                    title_start = pieces.len();
+                    continue;
+                }
+                Slot::TitleEnd(t) => {
+                    // 中身の全体を版面の中央に置く：前に空き行を入れる。
+                    let content = pieces[title_start..]
+                        .iter()
+                        .enumerate()
+                        .fold(Sp::ZERO, |end, (k, p)| end + if k == 0 { Sp::ZERO } else { p.gap } + p.extent);
+                    let mut slots = 1;
+                    while geometry.block_extent(slots) < content {
+                        slots += 1;
+                    }
+                    let k = match s.page.mode {
+                        crate::PageMode::Paged { .. } => geometry.lines_per_page().saturating_sub(slots) / 2,
+                        crate::PageMode::Unpaged => 0,
+                    };
+                    for _ in 0..k {
+                        rows.insert(title_start, Row::Blank);
+                        pieces.insert(title_start, body);
+                    }
+                    piece_notes.resize(title_start, Vec::new());
+                    piece_notes.resize(pieces.len(), Vec::new());
+                    if !t.folio {
+                        no_folio.push(title_start);
+                    }
+                    let after = match t.kind {
+                        crate::TitlePageKind::Full => PageBreak::Recto,
+                        crate::TitlePageKind::Half => PageBreak::Page,
+                    };
+                    breaks.push((pieces.len(), after));
+                    continue;
+                }
+                Slot::NoFolio => {
+                    no_folio.push(pieces.len());
+                    continue;
+                }
                 Slot::Break(b) => {
                     breaks.push((pieces.len(), b));
                     continue;
@@ -499,6 +560,13 @@ impl Engine {
         let mut used = vec![Sp::ZERO; page_count];
         // 要素のないページ（改丁などで入れた白ページ）。
         let mut blank = vec![true; page_count];
+        // ノンブルを置かないページ（中扉と `Block::NoFolio`）：その要素の置かれたページ。
+        let mut folio_hidden = vec![false; page_count];
+        for &n in &no_folio {
+            if let Some(p) = placed.get(n).map(|p| p.page).or(page_count.checked_sub(1)) {
+                folio_hidden[p] = true;
+            }
+        }
         for (piece, p) in pieces.iter().zip(placed) {
             used[p.page] = used[p.page].max(p.start + piece.extent);
             blank[p.page] = false;
@@ -604,6 +672,7 @@ impl Engine {
                     place,
                     folio,
                     blank: blank[page_no],
+                    folio_hidden: folio_hidden[page_no],
                     paper: (pw, ph),
                     text_block,
                     direction: s.direction,
@@ -870,9 +939,14 @@ impl Emit<'_> {
 }
 
 /// 行の並びの元。
-enum Slot {
+enum Slot<'a> {
     /// 段落（`paragraphs` の番号）。
     Para(usize),
+    /// 中扉の中身の始まりと終わり。
+    TitleStart,
+    TitleEnd(&'a crate::TitlePage),
+    /// 次の要素のページにノンブルを置かない。
+    NoFolio,
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。

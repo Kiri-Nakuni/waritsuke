@@ -21,11 +21,16 @@
 - テスト用の記法：添え字の `^`・`_`・`^^`・`__`（`x^1_2`、`x^1{}_2`、`^^a__bx` など）とエスケープ `\^`・`\_`。
 - テスト用の記法：`\textstyle{…}{中身}` と略記 `\textbf`・`\textit`・`\textsf`・`\textgt`・`\textmc` など、`\raise{長さ}{中身}`、
   フロントマターの `face`。
+- 扉（JLReq §4.1.2）：`Block::TitlePage`（`TitlePage`・`TitlePageKind`）。改丁して中身を版面の中央に置き、中扉は裏を
+  白ページにする。扉のページにはノンブルを置かない（`TitlePage::folio` で置く）。
+- ノンブルを置かないページの指定 `Block::NoFolio`（§2.6.3）と、飾りから読む `PageInfo::folio_hidden`。
+- テスト用の記法：`\begin{titlepage}[kind=…, folio=…]`・`\nofolio`、フロントマターの `align`（段落のそろえの既定）。
 
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `subtitle`・`form`・`punctuation`・`lines_after_heading` を足した。`Mode::Preview` の
   `focus` の段落の番号は、副題も一つと数える。
+- `Block` に `TitlePage`・`NoFolio` を足した。
 - `InlineKind::Scripted` を `Scripted(Scripts)` にした（親文字の前・後ろの列の並び）。
 - テスト用の記法：本文の `^`・`_` は添え字の記号になった。字として書くには `\^`・`\_`。
 - `Inline` にフィールド `style` を足した（`Inline::new(kind, source)` は既定の書体で作る）。`FontSet` に

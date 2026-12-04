@@ -30,9 +30,43 @@ pub enum Block {
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。
     PageBreak(PageBreak),
+    /// 中扉・半扉（JLReq §4.1.2、[`TitlePage`]）。
+    TitlePage(TitlePage),
+    /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
+    /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
+    NoFolio,
     /// 後注（[`NoteKind::Endnote`]）をここに置く。前の `Endnotes`（なければ文書の先頭）からの後注をまとめる。
     /// 後注がなければ何も置かない。最後の `Endnotes` の後ろに残った後注は、文書の末尾に置く。
     Endnotes,
+}
+
+/// 中扉・半扉（JLReq §4.1.2）：改丁して、標題（見出し）と、その後ろの段落（執筆者名など）を一ページに置く。
+/// 中身の全体は、版面の行送りの方向の中央に置く（前に空き行を入れる。ページなしのモードでは入れない）。中身は
+/// 一ページに収める前提で、収まらなければ次のページへ続く。見出しは同行見出しにできない（別行見出しとして組む）。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct TitlePage {
+    pub heading: Heading,
+    pub paragraphs: Vec<Paragraph>,
+    pub kind: TitlePageKind,
+    /// 組み込みのノンブルを置くか（JLReq は中扉・半扉を、ノンブルを表示しなくてもよいページとする）。
+    pub folio: bool,
+}
+
+impl TitlePage {
+    /// 中扉の段落：見出しの段落（[`Heading::paragraphs`]）、後ろの段落の順。
+    pub fn all_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        self.heading.paragraphs().chain(&self.paragraphs)
+    }
+}
+
+/// 中扉か半扉か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TitlePageKind {
+    /// 中扉：裏面を白ページにし、後ろは次の奇数ページから始める。
+    #[default]
+    Full,
+    /// 半扉：裏面から後ろを始める。
+    Half,
 }
 
 /// 新しいページの始め方（JLReq §4.1.4）。

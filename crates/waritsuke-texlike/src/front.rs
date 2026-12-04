@@ -4,14 +4,15 @@
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
 use waritsuke_core::{
-    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, MarkPlacement,
-    NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination, PaperSize, ParallelArea, Reduction,
-    RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SidenoteSide, SourceSpan, Sp,
-    TcyFit,
+    Align, Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking,
+    LineSpacing, MarkPlacement, NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination,
+    PaperSize, ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    SidenoteSide, SourceSpan, Sp, TcyFit,
 };
 
 use crate::ParseError;
+use crate::body::BodyDefaults;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
 use crate::fonts::{FaceSpec, FontSpec, RuleSpec, parse_face, parse_font, parse_rule, parse_rules};
 use crate::heading::HeadingLevels;
@@ -29,7 +30,7 @@ pub(crate) struct FrontMatter {
     pub rules: Rules,
     pub focus_breaking: LineBreaking,
     pub notes: Notes,
-    pub headings: HeadingLevels,
+    pub body: BodyDefaults,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
@@ -125,6 +126,8 @@ struct Raw {
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
     heading_even_end: Option<bool>,
+    /// 段落のそろえの既定（`align`）。
+    align: Option<Align>,
     /// `heading1`〜`heading9`（確かめてある）。
     heading_levels: [Option<String>; 9],
     ruby_overhang: Option<RubyOverhang>,
@@ -382,6 +385,11 @@ impl Raw {
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
                 dup,
             ),
+            "align" => {
+                let style =
+                    crate::body::paragraph_style(&format!("align={value}"), Default::default()).map_err(&err)?;
+                put(&mut self.align, style.align, dup)
+            }
             "headinggap" => put(
                 &mut self.heading_gap,
                 choose(key, value, &[("half", HeadingLineGap::Half), ("third", HeadingLineGap::Third)])
@@ -641,14 +649,17 @@ impl Raw {
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
             faces: self.faces,
-            headings: {
-                let mut levels = HeadingLevels::new(direction);
-                for (k, arg) in self.heading_levels.iter().enumerate() {
-                    if let Some(arg) = arg {
-                        levels.set(k as u8 + 1, arg).expect("読んだときに確かめてある");
+            body: BodyDefaults {
+                align: self.align.unwrap_or_default(),
+                headings: {
+                    let mut levels = HeadingLevels::new(direction);
+                    for (k, arg) in self.heading_levels.iter().enumerate() {
+                        if let Some(arg) = arg {
+                            levels.set(k as u8 + 1, arg).expect("読んだときに確かめてある");
+                        }
                     }
-                }
-                levels
+                    levels
+                },
             },
         }
     }

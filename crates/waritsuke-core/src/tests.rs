@@ -1369,6 +1369,59 @@ fn heading_at_page_end() {
     assert_eq!((glyph_of(&l, "大").0, glyph_of(&l, "中").0), (1, 1));
 }
 
+/// 中扉・半扉（JLReq §4.1.2）：改丁して中身を版面の中央に置き、ノンブルを置かない。中扉は裏を白ページにする。
+/// `Block::NoFolio` は次の要素のページのノンブルを置かない。
+#[test]
+fn title_pages_and_no_folio() {
+    use crate::{TitlePage, TitlePageKind};
+    let Some(f) = fonts() else { return };
+    let layout = |kind: TitlePageKind, extra: Vec<Block>| {
+        let mut s = settings(f.clone(), Direction::Yoko, 9);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: 6,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination {
+                folio_marks: vec![crate::FolioMark::new(crate::FolioPosition::CenterBottom)],
+                ..crate::Pagination::for_direction(Direction::Yoko)
+            },
+            columns: crate::Columns::default(),
+        };
+        let heading = match heading_of("扉", 1, Scaled::ONE) {
+            Block::Heading(h) => h,
+            _ => unreachable!(),
+        };
+        let mut blocks = vec![
+            Block::Paragraph(para_of(vec![text("前")])),
+            Block::TitlePage(TitlePage { heading, paragraphs: vec![para_of(vec![text("著")])], kind, folio: false }),
+            Block::Paragraph(para_of(vec![text("後")])),
+        ];
+        blocks.extend(extra);
+        Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
+    };
+    let l = layout(TitlePageKind::Full, vec![]);
+    // 前 は 1 ページ目（奇数）、扉は改丁で 3 ページ目、裏は白ページ、後 は 5 ページ目。
+    assert_eq!((glyph_of(&l, "前").0, glyph_of(&l, "扉").0, glyph_of(&l, "後").0), (0, 2, 4));
+    // 中身（見出しの一行と段落の一行）は 6 行の版面の 3・4 行目。
+    let line = |t: &str| (glyph_of(&l, t).2 - glyph_of(&l, "前").2).0 / (10 * 65536 * 7 / 4);
+    assert_eq!((line("扉"), line("著")), (2, 3));
+    // ノンブル：扉のページには置かない。ほかの本文のページには置く。
+    let has_folio = |l: &crate::Layout, p: usize| !l.pages[p].decorations.is_empty();
+    assert!(has_folio(&l, 0) && !has_folio(&l, 2) && has_folio(&l, 4));
+    // 半扉：裏から始める。
+    let l = layout(TitlePageKind::Half, vec![]);
+    assert_eq!(glyph_of(&l, "後").0, 3);
+    // `NoFolio`：次の要素のページ。
+    let l = layout(
+        TitlePageKind::Half,
+        vec![Block::PageBreak(crate::PageBreak::Page), Block::NoFolio, Block::Paragraph(para_of(vec![text("終")]))],
+    );
+    let p = glyph_of(&l, "終").0;
+    assert_eq!(p, 4);
+    assert!(has_folio(&l, 3) && !has_folio(&l, p));
+}
+
 /// 添え字（JLReq §3.7.1）：親文字の後ろにベタで続け、字の大きさと位置はフォントの OS/2（原ノ味・TeX Gyre
 /// Termes は大きさ 0.6、上付き 0.35 字上げ、下付き 0.075 字下げ）。縦組では回して、上付きは右へ。
 #[test]

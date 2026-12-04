@@ -82,6 +82,7 @@ pub struct PageInfo<'a> {
     pub(crate) place: PagePlace,
     pub(crate) folio: Option<Folio>,
     pub(crate) blank: bool,
+    pub(crate) folio_hidden: bool,
     pub(crate) paper: (Sp, Sp),
     pub(crate) text_block: Rect,
     pub(crate) direction: Direction,
@@ -116,6 +117,12 @@ impl PageInfo<'_> {
     /// 置かない（JLReq §2.6.3）。柱も置かないのが普通。
     pub fn is_blank(&self) -> bool {
         self.blank
+    }
+
+    /// ノンブルを置かないと指定したページ（中扉・半扉、[`crate::Block::NoFolio`]）か。組み込みのノンブルは
+    /// 置かない。柱をどうするかは飾りの側で決める。
+    pub fn folio_hidden(&self) -> bool {
+        self.folio_hidden
     }
 
     /// 紙の幅と高さ。
@@ -286,7 +293,7 @@ impl<'a> Canvas<'a> {
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描く。
     pub(crate) fn folio_marks(&mut self, info: &PageInfo<'_>, p: &Pagination) {
-        if info.blank {
+        if info.blank || info.folio_hidden {
             return;
         }
         let b = info.text_block;

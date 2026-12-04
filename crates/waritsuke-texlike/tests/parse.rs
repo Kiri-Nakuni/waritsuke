@@ -794,3 +794,43 @@ fn heading_punct_and_afterlines() {
     assert_eq!(hs[1].punctuation, HeadingPunctuation::Solid);
     assert!(!body_err("\\heading{punct=eighth}見").is_empty());
 }
+
+#[test]
+fn default_align() {
+    use waritsuke_core::Align;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nalign = center\n---\n\
+               一\n\n\\para{align=end}二\n\n\\heading{}見\n\n\\begin{quote}引\\end{quote}";
+    let aligns: Vec<Align> = doc(src)
+        .blocks
+        .iter()
+        .flat_map(|b| match b {
+            Block::Paragraph(p) => vec![p.style.align],
+            Block::Heading(h) => vec![h.paragraph.style.align],
+            Block::Quote(q) => q.paragraphs.iter().map(|p| p.style.align).collect(),
+            _ => vec![],
+        })
+        .collect();
+    // 段落は既定、`\para` で上書き、見出しは見出しの既定（縦組の大見出しは行頭そろえ）、引用も既定。
+    assert_eq!(aligns, vec![Align::Center, Align::End, Align::Start, Align::Center]);
+    assert!(parse(&src.replace("align = center", "align = left")).is_err());
+}
+
+#[test]
+fn title_page_and_nofolio() {
+    use waritsuke_core::TitlePageKind;
+    let src =
+        format!("{FRONT}前\n\n\\begin{{titlepage}}[kind=half]\\heading{{}}扉\n\n著\\end{{titlepage}}\\nofolio 後");
+    let d = doc(&src);
+    let [Block::Paragraph(_), Block::TitlePage(t), Block::NoFolio, Block::Paragraph(_)] = d.blocks.as_slice() else {
+        panic!("{:?}", d.blocks);
+    };
+    assert_eq!((t.kind, t.folio, t.paragraphs.len()), (TitlePageKind::Half, false, 1));
+    let t = |body: &str| parse(&format!("{FRONT}{body}"));
+    assert!(t("\\begin{titlepage}[folio=true]\\heading{}扉\\end{titlepage}").is_ok());
+    // 見出しから始める・段落だけ・閉じる・知らない指定。
+    assert!(t("\\begin{titlepage}扉\\end{titlepage}").is_err());
+    assert!(t("\\begin{titlepage}\\heading{}扉\n\n\\newpage 著\\end{titlepage}").is_err());
+    assert!(t("\\begin{titlepage}\\heading{}扉").is_err());
+    assert!(t("\\begin{titlepage}[kind=quarter]\\heading{}扉\\end{titlepage}").is_err());
+    assert!(t("\\begin{quote}\\nofolio\\end{quote}").is_err());
+}
