@@ -173,6 +173,38 @@ pub struct Inline {
     pub style: InlineStyle,
 }
 
+/// 添え字の付いた親文字。添え字は列（[`ScriptColumn`]）の並びで、親文字の前（左）と後ろ（右）に、それぞれ
+/// 親文字に近い列から順に並べる。添え字の大きさと位置は、親文字の最初の字のフォントの OS/2 の値（なければ
+/// 大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。前の列は親文字の側（右）に、後ろの列は親文字の側
+/// （左）に揃える。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Scripts {
+    pub base: String,
+    /// 親文字の前の列。先頭が親文字に最も近い。
+    pub before: Vec<ScriptColumn>,
+    /// 親文字の後ろの列。先頭が親文字に最も近い。
+    pub after: Vec<ScriptColumn>,
+}
+
+/// 添え字の一列。上付きと下付きを両方持てば、上下に重ねる。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct ScriptColumn {
+    pub sup: Option<String>,
+    pub sub: Option<String>,
+}
+
+impl ScriptColumn {
+    /// 上付きだけの列。
+    pub fn sup(text: impl Into<String>) -> ScriptColumn {
+        ScriptColumn { sup: Some(text.into()), sub: None }
+    }
+
+    /// 下付きだけの列。
+    pub fn sub(text: impl Into<String>) -> ScriptColumn {
+        ScriptColumn { sup: None, sub: Some(text.into()) }
+    }
+}
+
 impl Inline {
     /// 本文の書体（[`InlineStyle::default`]）の要素。
     pub fn new(kind: InlineKind, source: SourceSpan) -> Inline {
@@ -246,15 +278,9 @@ pub enum InlineKind {
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
     LineBreak,
-    /// 添え字（JLReq §3.7.1）：親文字 `base` の後ろに、下付き `sub`、上付き `sup` の順に、ベタで続ける。
-    /// 親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、中で改行せず、行の調整で字間を
-    /// 空けない。縦組では全体を時計回りに 90° 回して置く。添え字の大きさと位置は、親文字の最初の字のフォントの
-    /// OS/2 の値（なければ大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。
-    Scripted {
-        base: String,
-        sub: Option<String>,
-        sup: Option<String>,
-    },
+    /// 添え字（JLReq §3.7.1、[`Scripts`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
+    /// 中で改行せず、行の調整で字間を空けない。縦組では全体を時計回りに 90° 回して置く。
+    Scripted(Scripts),
     /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
     /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
     Note(Note),

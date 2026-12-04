@@ -1,7 +1,10 @@
 //! 組版の全体を通す試験。和文のフォントは `WARITSUKE_TEST_JA_FONT`（既定は TeX Live の原ノ味明朝）、
 //! 欧文のフォントは `WARITSUKE_TEST_LATIN_FONT`（既定は TeX Live の TeX Gyre Termes）。なければ飛ばす。
 
-use crate::doc::{Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, SourceSpan};
+use crate::doc::{
+    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts,
+    SourceSpan,
+};
 use crate::engine::{Engine, Mode};
 use crate::font::FontData;
 use crate::jlreq::{self, Class, KinsokuLevel};
@@ -1205,9 +1208,17 @@ fn scripts() {
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![
                 text("面積"),
-                inline(InlineKind::Scripted { base: "m".into(), sub: None, sup: Some("2".into()) }),
+                inline(InlineKind::Scripted(Scripts {
+                    base: "m".into(),
+                    after: vec![ScriptColumn::sup("2")],
+                    ..Default::default()
+                })),
                 text("と"),
-                inline(InlineKind::Scripted { base: "H".into(), sub: Some("2".into()), sup: None }),
+                inline(InlineKind::Scripted(Scripts {
+                    base: "H".into(),
+                    after: vec![ScriptColumn::sub("2")],
+                    ..Default::default()
+                })),
             ]))],
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
@@ -1238,6 +1249,39 @@ fn scripts() {
             })
             .collect();
         assert_eq!(all.trim_start(), "面積m2とH2");
+    }
+}
+
+/// 重ねる添え字と前に付く添え字（JLReq §3.7.1）：上下に重ねた列は同じ位置から始まり、前の列は親文字の側に
+/// 揃え、外側の列ほど前に置く。
+#[test]
+fn stacked_and_prefixed_scripts() {
+    let Some(f) = fonts() else { return };
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let s = Scripts {
+            base: "X".into(),
+            // 前：親文字に近い列が「b」の下付き、外側が「a」の上付きと「cd」の下付きを重ねた列。
+            before: vec![ScriptColumn::sub("b"), ScriptColumn { sup: Some("a".into()), sub: Some("cd".into()) }],
+            // 後ろ：「1」の上付きと「2」の下付きを重ね、続けて「3」の上付き。
+            after: vec![ScriptColumn { sup: Some("1".into()), sub: Some("2".into()) }, ScriptColumn::sup("3")],
+        };
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![text("あ"), inline(InlineKind::Scripted(s))]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        // 行の方向の位置（横組は x、縦組は y）。
+        let at = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { g.1 } else { g.2 }
+        };
+        let (a, b, c, d, x) = (at("a"), at("b"), at("c"), at("d"), at("X"));
+        let (one, two, three) = (at("1"), at("2"), at("3"));
+        assert_eq!(one, two, "{direction:?}：重ねた列は同じ位置から");
+        assert!(three > one && x < one, "{direction:?}");
+        assert!(c < a && a < b && b < x, "{direction:?}：外側の列が前、短い方は親文字の側");
+        // 「a」は「cd」の幅の列の右端に揃う：「a」は「d」と同じ位置（同じ大きさの欧文の字の幅がほぼ同じなら）。
+        assert!(a >= d - Sp(65536) && a <= d + Sp(65536), "{direction:?}: a={a:?} d={d:?}");
     }
 }
 

@@ -437,23 +437,42 @@ fn headings() {
 /// 添え字：`\sup`・`\sub`・`\subsup`。
 #[test]
 fn scripts() {
-    let s = |b: &str, sub: Option<&str>, sup: Option<&str>| InlineKind::Scripted {
-        base: b.into(),
-        sub: sub.map(Into::into),
-        sup: sup.map(Into::into),
-    };
+    use waritsuke_core::{ScriptColumn as C, Scripts};
+    let sc = |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(Scripts { base: b.into(), before, after });
+    let both = |sup: &str, sub: &str| C { sup: Some(sup.into()), sub: Some(sub.into()) };
     assert_eq!(
         body("25 \\sup{m}{2}、\\sub{H}{2}O、\\subsup{x}{i}{2}"),
         vec![vec![
             t("25 "),
-            s("m", None, Some("2")),
+            sc("m", vec![], vec![C::sup("2")]),
             t("、"),
-            s("H", Some("2"), None),
+            sc("H", vec![], vec![C::sub("2")]),
             t("O、"),
-            s("x", Some("i"), Some("2")),
+            sc("x", vec![], vec![C::sub("i"), C::sup("2")]),
         ]]
     );
     for src in [r"\sup{m}{}", r"\subsup{x}{i}"] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+    // TeX 風の記法。
+    assert_eq!(body("m^2"), vec![vec![sc("m", vec![], vec![C::sup("2")])]]);
+    assert_eq!(body("H_2O"), vec![vec![sc("H", vec![], vec![C::sub("2")]), t("O")]]);
+    assert_eq!(body("面積a^{12}"), vec![vec![t("面積"), sc("a", vec![], vec![C::sup("12")])]]);
+    for src in ["x^1_2", "x_2^1"] {
+        assert_eq!(body(src), vec![vec![sc("x", vec![], vec![both("1", "2")])]], "{src}");
+    }
+    assert_eq!(body("x^1{}_2"), vec![vec![sc("x", vec![], vec![C::sup("1"), C::sub("2")])]]);
+    assert_eq!(body("x_2{}^1"), vec![vec![sc("x", vec![], vec![C::sub("2"), C::sup("1")])]]);
+    assert_eq!(body("x^1{}y"), vec![vec![sc("x", vec![], vec![C::sup("1")]), t("y")]]);
+    assert_eq!(body("{xy}^2"), vec![vec![sc("xy", vec![], vec![C::sup("2")])]]);
+    // 前に付く添え字：列は親文字に近い方から持つ。
+    assert_eq!(body("^^ax"), vec![vec![sc("x", vec![C::sup("a")], vec![])]]);
+    assert_eq!(body("__ax"), vec![vec![sc("x", vec![C::sub("a")], vec![])]]);
+    assert_eq!(body("^^a__bx"), vec![vec![sc("x", vec![both("a", "b")], vec![])]]);
+    assert_eq!(body("^^a{}__bx"), vec![vec![sc("x", vec![C::sub("b"), C::sup("a")], vec![])]]);
+    assert_eq!(body("^^{14}__6C^+"), vec![vec![sc("C", vec![both("14", "6")], vec![C::sup("+")])]]);
+    assert_eq!(body("a\\^b\\_c"), vec![vec![t("a^b_c")]]);
+    for src in ["^2", "a ^2", "x^1^2", "x^", "x^{}", "^^a", "^^a{} x"] {
         assert!(!body_err(src).is_empty(), "{src}");
     }
 }

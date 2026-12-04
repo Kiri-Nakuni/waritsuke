@@ -441,7 +441,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
-            InlineKind::Scripted { base, sub, sup } => b.scripted(base, sub.as_deref(), sup.as_deref(), idx),
+            InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
         }
         if styled {
@@ -779,70 +779,119 @@ impl Builder<'_> {
     /// 添え字（JLReq §3.7.1）。親文字・下付き・上付きを、この順にベタで一つの箱に並べる（cl-21）。横書きで整形し、
     /// 縦組では全体を 90° 回して置く。欧文の字は欧文のフォント、それ以外は和文のフォント。添え字の大きさと位置は、
     /// 親文字の最初の字のフォントの OS/2 の値を、親文字の字の大きさに掛けたもの。
-    fn scripted(&mut self, base: &str, sub: Option<&str>, sup: Option<&str>, idx: u32) {
+    fn scripted(&mut self, s: &crate::Scripts, idx: u32) {
+        let cx = self.cx;
+        let base_latin = s.base.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
+        let base_size = if base_latin { cx.latin_size } else { cx.ja_size };
+        let first = self.glyphs.len() as u32;
+        let mut pen = Sp::ZERO;
+        // 前の列は外側から、親文字、後ろの列は内側から。前の列は親文字の側（右）に揃える。
+        for col in s.before.iter().rev() {
+            pen = self.script_column(col, base_latin, pen, true, idx);
+        }
+        let (_, w) = self.script_text(&s.base, None, base_latin, pen, idx);
+        pen += w;
+        for col in &s.after {
+            pen = self.script_column(col, base_latin, pen, false, idx);
+        }
+        let glyphs = first..self.glyphs.len() as u32;
+        let unit = Unit { width: pen, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+        self.push_atom(unit, Class::SCRIPTED, Class::SCRIPTED, base_size, None, false, (Sp::ZERO, Sp::ZERO));
+        // 箱の最初・最後の字：最も外側の列（前は先頭の字、後ろは最後の字）か、親文字。
+        let ends = |cols: &[crate::ScriptColumn], last: bool| {
+            let col = cols.last()?;
+            let t = col.sup.as_deref().or(col.sub.as_deref())?;
+            if last { t.chars().last() } else { t.chars().next() }
+        };
+        let first_char = ends(&s.before, false).or_else(|| s.base.chars().next()).unwrap_or('\0');
+        let last_char = ends(&s.after, true).or_else(|| s.base.chars().last()).unwrap_or('\0');
+        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+            a.first = first_char;
+            a.last = last_char;
+        }
+    }
+
+    /// 添え字の一列を `pen` から置き、次の位置を返す。上下に重ねるなら、短い方を `right` なら右、そうでなければ
+    /// 左に揃える。
+    fn script_column(&mut self, col: &crate::ScriptColumn, base_latin: bool, pen: Sp, right: bool, idx: u32) -> Sp {
+        let mut placed = Vec::new();
+        for (text, sup) in [(&col.sup, true), (&col.sub, false)] {
+            if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
+                placed.push(self.script_text(t, Some(sup), base_latin, pen, idx));
+            }
+        }
+        let width = placed.iter().map(|p| p.1).max().unwrap_or(Sp::ZERO);
+        if right {
+            for (glyphs, w) in placed {
+                for g in &mut self.glyphs[glyphs] {
+                    g.inline += width - w;
+                }
+            }
+        }
+        pen + width
+    }
+
+    /// 親文字か添え字（`script` が `Some(上付きか)`）の文字列を `pen` から置き、字形の範囲と送り幅を返す。
+    /// 添え字の大きさと位置は、親文字のフォント（`base_latin` なら欧文）の OS/2 の値。
+    fn script_text(
+        &mut self,
+        text: &str,
+        script: Option<bool>,
+        base_latin: bool,
+        pen: Sp,
+        idx: u32,
+    ) -> (std::ops::Range<usize>, Sp) {
         let cx = self.cx;
         let latin_of = |c: char| jlreq::classify(c).is_western();
-        let base_latin = base.chars().next().is_some_and(latin_of);
         let (metrics, base_size) =
             if base_latin { (cx.fonts.latin(), cx.latin_size) } else { (cx.fonts.ja(), cx.ja_size) };
         let how = match cx.direction {
             Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
             Direction::Tate => Placement::Rotated,
         };
-        let first = self.glyphs.len() as u32;
-        let mut pen = Sp::ZERO;
-        let parts = [(Some(base), None), (sub, Some(false)), (sup, Some(true))];
-        for (text, script) in parts {
-            let Some(text) = text.filter(|t| !t.is_empty()) else { continue };
-            // 添え字の字の大きさの比と、基準線から上げる量（下付きは負）。
-            let (scale, raise) = match script {
-                None => (Scaled::ONE, Sp::ZERO),
-                Some(sup) => {
-                    let (size, offset) = metrics.script(sup);
-                    let raise = metrics.to_sp(offset, base_size);
-                    (metrics.ratio(size), if sup { raise } else { -raise })
-                }
+        // 添え字の字の大きさの比と、基準線から上げる量（下付きは負）。
+        let (scale, raise) = match script {
+            None => (Scaled::ONE, Sp::ZERO),
+            Some(sup) => {
+                let (size, offset) = metrics.script(sup);
+                let raise = metrics.to_sp(offset, base_size);
+                (metrics.ratio(size), if sup { raise } else { -raise })
+            }
+        };
+        // 欧文と和文の部分に分ける。
+        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+        for (i, c) in text.char_indices() {
+            let l = latin_of(c);
+            match runs.last_mut() {
+                Some(r) if r.2 == l => r.1 = i + c.len_utf8(),
+                _ => runs.push((i, i + c.len_utf8(), l)),
+            }
+        }
+        let start = self.glyphs.len();
+        let mut advance = Sp::ZERO;
+        for (a, b, latin) in runs {
+            let s = &text[a..b];
+            let (sel, size0) =
+                if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), cx.ja_size) };
+            let size = size0.scale(scale);
+            let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
+            self.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
+            let src = self.source(s, RunRole::Text);
+            let (glyphs, w) = self.place(&shaped, size, (Sp::ZERO, pen + advance), how, src);
+            advance += w;
+            // 上げ下げ。回した字は、字の大きさごとに字の高さの中央を行の中心に置くので、親文字の大きさの
+            // 基準線に戻してから動かす。
+            let face = cx.fonts.face(sel);
+            let half = |z: Sp| face.to_sp(face.ascender() + face.descender(), z).half();
+            let shift = match cx.direction {
+                Direction::Yoko => -raise,
+                Direction::Tate => raise + half(size) - half(size0),
             };
-            // 欧文と和文の部分に分ける。
-            let mut runs: Vec<(usize, usize, bool)> = Vec::new();
-            for (i, c) in text.char_indices() {
-                let l = latin_of(c);
-                match runs.last_mut() {
-                    Some(r) if r.2 == l => r.1 = i + c.len_utf8(),
-                    _ => runs.push((i, i + c.len_utf8(), l)),
-                }
-            }
-            for (a, b, latin) in runs {
-                let s = &text[a..b];
-                let (sel, size0) =
-                    if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), cx.ja_size) };
-                let size = size0.scale(scale);
-                let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
-                self.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
-                let src = self.source(s, RunRole::Text);
-                let (glyphs, advance) = self.place(&shaped, size, (Sp::ZERO, pen), how, src);
-                pen += advance;
-                // 上げ下げ。回した字は、字の大きさごとに字の高さの中央を行の中心に置くので、親文字の大きさの
-                // 基準線に戻してから動かす。
-                let face = cx.fonts.face(sel);
-                let half = |z: Sp| face.to_sp(face.ascender() + face.descender(), z).half();
-                let shift = match cx.direction {
-                    Direction::Yoko => -raise,
-                    Direction::Tate => raise + half(size) - half(size0),
-                };
-                for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
-                    g.block += shift;
-                }
+            for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+                g.block += shift;
             }
         }
-        let glyphs = first..self.glyphs.len() as u32;
-        let unit = Unit { width: pen, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
-        self.push_atom(unit, Class::SCRIPTED, Class::SCRIPTED, base_size, None, false, (Sp::ZERO, Sp::ZERO));
-        let last = [sup, sub, Some(base)].into_iter().flatten().find_map(|t| t.chars().last()).unwrap_or('\0');
-        if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
-            a.first = base.chars().next().unwrap_or('\0');
-            a.last = last;
-        }
+        (start..self.glyphs.len(), advance)
     }
 
     /// 注の合印（JLReq §4.2.3、cl-20）。

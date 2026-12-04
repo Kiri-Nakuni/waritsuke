@@ -53,9 +53,13 @@ impl HeadingMark {
                     }
                 }
                 InlineKind::Emphasis { text, .. } | InlineKind::Jidori { text, .. } => t.push_str(text),
-                InlineKind::Scripted { base, sub, sup } => {
-                    t.push_str(base);
-                    t.extend(sub.iter().chain(sup).map(String::as_str));
+                InlineKind::Scripted(s) => {
+                    fn col(c: &crate::ScriptColumn) -> impl Iterator<Item = &str> {
+                        c.sup.iter().chain(&c.sub).map(String::as_str)
+                    }
+                    t.extend(s.before.iter().rev().flat_map(col));
+                    t.push_str(&s.base);
+                    t.extend(s.after.iter().flat_map(col));
                 }
                 _ => {}
             }

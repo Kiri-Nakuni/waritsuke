@@ -17,14 +17,16 @@
 //!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
 //!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`、`\textgt` は `gothic`、`\textmc` は主のファミリー）、
 //!   `\raise{長さ}{中身}`（`raise=長さ` の略記）。中身は本文と同じに書け、入れ子にできる。
-//! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
+//! - 添え字：`a^2`・`a_i`（直前の字が親文字）、`a^1_2`（上下に重ねる）、`a^1{}_2`（空の `{}` で区切って横に
+//!   並べる）、`^^1__2x`（x の前に付ける）、`{xy}^2`（`{}` でまとめた親文字）。添え字は一字か `{…}`。
+//! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`、`\^`、`\_`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Direction, FontShape, FontWeight, FontWidth, Heading, HeadingSpan, Inline, InlineKind, InlineStyle,
     Length, Note, NoteKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
-    Scaled, SourceSpan, Sp, TcyPart,
+    Scaled, ScriptColumn, Scripts, SourceSpan, Sp, TcyPart,
 };
 
 use crate::ParseError;
@@ -62,6 +64,21 @@ fn run(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) {
             }
             '\\' => {
                 if let Err(e) = command(sc, b, errors) {
+                    errors.push(e);
+                }
+            }
+            '^' | '_' => {
+                if let Err(e) = scripts(sc, b) {
+                    errors.push(e);
+                    // 誤りでも先へ進める（同じ所を読み続けない）。
+                    if sc.pos == at {
+                        sc.bump();
+                    }
+                }
+            }
+            // `{…}` の後ろに添え字があれば、その中身を親文字にする。
+            '{' if group_base(sc).is_some() => {
+                if let Err(e) = scripts(sc, b) {
                     errors.push(e);
                 }
             }
@@ -237,7 +254,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let chars: Vec<char> =
                 [Some(&base), sub.as_ref(), sup.as_ref()].into_iter().flatten().flat_map(|s| s.chars()).collect();
             let (first, last) = (chars.first().copied(), chars.last().copied());
-            b.push_inline(InlineKind::Scripted { base, sub, sup }, span(at, sc.pos), first, last);
+            // `\subsup` は下付き・上付きの順に横に並べる。
+            let after = sub.into_iter().map(ScriptColumn::sub).chain(sup.map(ScriptColumn::sup)).collect();
+            b.push_inline(
+                InlineKind::Scripted(Scripts { base, before: Vec::new(), after }),
+                span(at, sc.pos),
+                first,
+                last,
+            );
             Ok(())
         }
         "par" => {
@@ -389,6 +413,118 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             Err(ParseError::new(at, sc.pos, format!("知らない命令：`\\{name}`")))
         }
+    }
+}
+
+/// `sc` の位置の `{…}` の後ろに後ろの添え字（`^`・`_`。`^^`・`__` ではない）が続けば、その中身。
+fn group_base(sc: &Scanner<'_>) -> Option<String> {
+    let mut probe = Scanner { src: sc.src, pos: sc.pos };
+    let arg = read_arg(&mut probe, false).ok()?.pieces.concat();
+    (!arg.is_empty() && single_mark(&sc.src[probe.pos..]).is_some()).then_some(arg)
+}
+
+/// `rest` が一つだけの `^`・`_` で始まれば、上付きか。
+fn single_mark(rest: &str) -> Option<bool> {
+    let mut cs = rest.chars();
+    let c = cs.next()?;
+    (matches!(c, '^' | '_') && cs.next() != Some(c)).then_some(c == '^')
+}
+
+/// `rest` が `^^`・`__` で始まれば、上付きか。
+fn double_mark(rest: &str) -> Option<bool> {
+    if rest.starts_with("^^") {
+        Some(true)
+    } else if rest.starts_with("__") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 添え字（JLReq §3.7.1）。`sc` は `^`・`_`（直前の字が親文字）、`^^`・`__`（前に付く添え字。後ろの字が親文字）、
+/// または後ろに添え字の続く `{…}`（中身が親文字）の位置にある。
+///
+/// - `a^1_2`・`a_2^1`：上下に重ねる。`a^1{}_2`：空の `{}` で区切り、書いた順に横に並べる。
+/// - `^^1__2x`：x の前に重ねる。`^^1{}__2x`：前の列を外側から書く（`2` が x に近い）。
+/// - 添え字・前の添え字の親文字は一字か `{…}`。
+fn scripts(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
+    let at = sc.pos;
+    let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
+    let (base, start, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
+        let mut before = script_columns(sc, true)?;
+        before.reverse();
+        let base = script_arg(sc).map_err(|m| err(sc, &format!("前に付く添え字の親文字：{m}")))?;
+        (base, at, before)
+    } else if sc.peek() == Some('{') {
+        let base = read_arg(sc, false)?.pieces.concat();
+        (base, at, Vec::new())
+    } else {
+        let (c, start) = b.pop_char().ok_or_else(|| err(sc, "添え字の親文字がない（直前に字がない）"))?;
+        (c.to_string(), start, Vec::new())
+    };
+    let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
+    let chars = |c: &ScriptColumn| c.sup.clone().into_iter().chain(c.sub.clone()).collect::<String>();
+    let first = before.last().map(chars).unwrap_or_else(|| base.clone()).chars().next();
+    let last = after.last().map(chars).unwrap_or_else(|| base.clone()).chars().last();
+    let scripts = Scripts { base, before, after };
+    // 親文字は書きかけの文字列から取り出したので、空白の扱いはそのまま続ける。
+    b.push_inline(InlineKind::Scripted(scripts), span(start, sc.pos), first, last);
+    Ok(())
+}
+
+/// 添え字の列を、書いた順に読む（`double` なら `^^`・`__`）。空の `{}` で次の列に移る。後ろの添え字の後ろの
+/// 空の `{}`（区切りでないもの）は、添え字の終わりとして読み捨てる。
+fn script_columns(sc: &mut Scanner<'_>, double: bool) -> Result<Vec<ScriptColumn>, ParseError> {
+    let mark = |rest: &str| if double { double_mark(rest) } else { single_mark(rest) };
+    let n = if double { 2 } else { 1 };
+    let mut cols = vec![ScriptColumn::default()];
+    loop {
+        let at = sc.pos;
+        let rest = &sc.src[sc.pos..];
+        if let Some(sup) = mark(rest) {
+            sc.pos += n;
+            let t = script_arg(sc).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let col = cols.last_mut().expect("空でない");
+            let slot = if sup { &mut col.sup } else { &mut col.sub };
+            if slot.replace(t).is_some() {
+                let what = if sup { "上付き" } else { "下付き" };
+                return Err(ParseError::new(at, sc.pos, format!("一つの列に{what}が二つある（`{{}}` で区切る）")));
+            }
+        } else if let Some(after) = rest.strip_prefix("{}") {
+            sc.pos += 2;
+            if mark(after).is_some() {
+                cols.push(ScriptColumn::default());
+            } else if double {
+                return Err(ParseError::new(at, sc.pos, "前に付く添え字の後ろの `{}` の後ろに親文字がない"));
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(cols)
+}
+
+/// 添え字・前の添え字の親文字一つ：一字（エスケープも可）か `{…}`（中は文字列だけ）。
+fn script_arg(sc: &mut Scanner<'_>) -> Result<String, String> {
+    match sc.peek() {
+        Some('{') => {
+            let t = read_arg(sc, false).map_err(|e| e.message)?.pieces.concat();
+            if t.is_empty() { Err("中身が空".into()) } else { Ok(t) }
+        }
+        Some('\\') => {
+            sc.bump();
+            match sc.bump() {
+                Some(c) if is_escapable(c) => Ok(c.to_string()),
+                _ => Err("命令は書けない（`{…}` に文字列を書く）".into()),
+            }
+        }
+        Some(c) if !c.is_whitespace() && !matches!(c, '}' | '^' | '_') => {
+            sc.bump();
+            Ok(c.to_string())
+        }
+        _ => Err("字がない".into()),
     }
 }
 
@@ -627,7 +763,7 @@ fn skip_to_close(sc: &mut Scanner<'_>, mut depth: usize) {
 }
 
 fn is_escapable(c: char) -> bool {
-    matches!(c, '{' | '}' | '|' | '/' | '\\')
+    matches!(c, '{' | '}' | '|' | '/' | '\\' | '^' | '_')
 }
 
 /// 命令の引数（`{…}`）の中身。
@@ -758,6 +894,8 @@ struct Builder {
     in_note: bool,
     /// 今の書体（`\textstyle` などの中）。
     inline_style: InlineStyle,
+    /// 書きかけの文字列の最後の字の、原稿での始まり（添え字の親文字として取り出すため）。
+    last_start: usize,
 }
 
 impl Builder {
@@ -780,9 +918,22 @@ impl Builder {
     }
 
     fn push_char(&mut self, c: char, start: usize, end: usize) {
+        self.last_start = start;
         self.resolve_ws(Some(c));
         self.append_text(c, span(start, end));
         self.last_char = Some(c);
+    }
+
+    /// 書きかけの文字列の最後の字を、添え字の親文字として取り出す（字と、その原稿での始まり）。直前が字でなければ
+    /// （空白・命令の後ろ）`None`。
+    fn pop_char(&mut self) -> Option<(char, usize)> {
+        if self.pending_ws.is_some() || self.last_char.is_none() {
+            return None;
+        }
+        let c = self.text.pop()?;
+        self.text_span.end = self.last_start as u32;
+        self.last_char = self.text.chars().last();
+        Some((c, self.last_start))
     }
 
     fn append_text(&mut self, c: char, s: SourceSpan) {
