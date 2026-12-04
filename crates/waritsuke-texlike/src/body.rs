@@ -15,7 +15,8 @@
 //!   注の中に注は書けない）、`\endnotes`（ここに後注を置く）。
 //! - 命令：`\textstyle{family=sans, weight=bold, shape=italic, size=1.2, raise=0.2zw}{中身}`（書体。キーはどれも
 //!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
-//!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`）。中身は本文と同じに書け、入れ子にできる。
+//!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`、`\textgt` は `gothic`、`\textmc` は主のファミリー）、
+//!   `\raise{長さ}{中身}`（`raise=長さ` の略記）。中身は本文と同じに書け、入れ子にできる。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
@@ -338,10 +339,12 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.blocks.push(Block::Endnotes);
             Ok(())
         }
-        "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt" => {
+        "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt"
+        | "textmc" | "textgt" | "raise" => {
             let mut style = b.inline_style.clone();
-            if name == "textstyle" {
+            if name == "textstyle" || name == "raise" {
                 let arg = read_arg(sc, false)?.pieces.concat();
+                let arg = if name == "raise" { format!("raise={arg}") } else { arg };
                 inline_style(&arg, &mut style).map_err(|m| ParseError::new(at, sc.pos, m))?;
             } else {
                 match name {
@@ -350,7 +353,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     "textit" => style.shape = FontShape::Italic,
                     "textsl" => style.shape = FontShape::Oblique,
                     "textup" => style.shape = FontShape::Upright,
-                    "textrm" => style.family.clear(),
+                    "textrm" | "textmc" => style.family.clear(),
+                    "textgt" => style.family = "gothic".into(),
                     "textsf" => style.family = "sans".into(),
                     _ => style.family = "mono".into(),
                 }

@@ -147,6 +147,8 @@ TeX・pTeX と同じ。
 | `\noindent` | その段落の先頭行を字下げしない（`\para{first=0zw}` と同じ。`\para{first=…}` と一緒には書けない） |
 | `\textstyle{family=sans, weight=bold, width=75, shape=italic, size=1.2, raise=0.2zw}{中身}` | 書体（NFSS にならう）。キーはどれも省ける：`family`（`face` のファミリーの名前。`rm` は主のファミリー）、`weight`（`100`〜`900`・`regular`・`bold`）、`width`（`50`〜`200`）、`shape`（`upright`・`italic`・`oblique`）、`size`（今の字の大きさに掛ける比）、`raise`（行と直角の方向に動かす量。横組は上、縦組は右が正。今の量に足す）。中身は本文と同じに書け、入れ子にできる。字の大きさと位置を変えても行送りは変えず、隣の行に掛かれば診断を返す |
 | `\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt` | `\textstyle` の略記（`{中身}` だけを取る）：太さ 700・400、形 italic・oblique・upright、ファミリー 主・`sans`・`mono` |
+| `\textgt`・`\textmc` | ファミリー `gothic`・主のファミリー（`\textmc` は `\textrm` と同じ。和文・欧文を分けずに替える） |
+| `\raise{0.5ex}{中身}` | `\textstyle{raise=0.5ex}{中身}` の略記 |
 | `\kern{0.25zw}` | 明示的な空き（伸び縮みしない） |
 | `\ ` | 強制空白（和欧間の空きに足される） |
 | `\{ \} \| \/ \\` | エスケープ |

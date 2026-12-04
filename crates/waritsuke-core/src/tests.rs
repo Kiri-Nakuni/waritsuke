@@ -2094,5 +2094,16 @@ fn inline_styles() {
         let far = InlineStyle { raise: Length::Abs(Sp(20 * pt)), ..Default::default() };
         let l = layout(vec![styled("い", far)]);
         assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
+
+        // 同じエンジンで、書体だけを変えた段落を組み直す（中間表現の鍵に書体を含める）。
+        let mut engine = Engine::new();
+        let doc = |style: InlineStyle| Document {
+            settings: s.clone(),
+            blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", style)]))],
+        };
+        let l = engine.layout(&doc(Default::default()), Mode::Preview { focus: None });
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
+        let l = engine.layout(&doc(bold.clone()), Mode::Preview { focus: None });
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
     }
 }

@@ -793,6 +793,10 @@ fn context_key(s: &Settings) -> u128 {
             r.chars.hash(&mut h);
         }
     }
+    s.fonts.faces.len().hash(&mut h);
+    for f in &s.fonts.faces {
+        (&f.family, f.weight, f.width, f.shape, f.script, f.font.id()).hash(&mut h);
+    }
     s.font_size.hash(&mut h);
     s.ja_font_scale.hash(&mut h);
     s.rules.hash(&mut h);
@@ -813,6 +817,7 @@ fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool, numbers
             InlineKind::Note(n) => n.kind.hash(&mut h),
             kind => kind.hash(&mut h),
         }
+        i.style.hash(&mut h);
     }
     numbers.hash(&mut h);
     h.digest128()

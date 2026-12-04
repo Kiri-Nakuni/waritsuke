@@ -660,6 +660,12 @@ fn inline_styles() {
             ..Default::default()
         }
     );
+    let d = doc(&format!("{FRONT}\\textgt{{あ\\textmc{{い}}}}\\raise{{1pt}}{{\\raise{{1pt}}{{E}}}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let s: Vec<&InlineStyle> = p.inlines.iter().map(|i| &i.style).collect();
+    assert_eq!(s[0].family, "gothic");
+    assert_eq!(s[1], &InlineStyle::default());
+    assert_eq!(s[2].raise, Length::Abs(Sp(2 * 65536)));
     assert!(!body_err("\\textstyle{shape=bold}{a}").is_empty());
     assert!(!body_err("\\textstyle{color=red}{a}").is_empty());
 }
