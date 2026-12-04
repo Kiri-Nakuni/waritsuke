@@ -20,8 +20,9 @@ pub(crate) struct Prepared {
     footnote_ids: Vec<Vec<Option<usize>>>,
     /// [`Block::Endnotes`] ごと（出てくる順）と、最後に文書の末尾に置く後注。置く後注がなければ `None`。
     endnotes: Vec<Option<Quote>>,
-    /// 注の領域に置く注（横組の脚注・縦組の傍注。ページありのモード）。
-    footnotes: Vec<Quote>,
+    /// 注の領域に置く注（横組の脚注・縦組の傍注）と並列注（§4.2.7）。ページありのモード。どちらかは種類で
+    /// 分かる（[`placement`]）。
+    footnotes: Vec<(NoteKind, Quote)>,
     /// ページなしのモードの、注の領域に置く種類の注：文書の末尾に、後注の後ろにまとめて置く。
     trailing_footnotes: Option<Quote>,
 }
@@ -37,7 +38,7 @@ impl Prepared {
         self.footnote_ids.get(k).map_or(&[], Vec::as_slice)
     }
 
-    pub fn footnotes(&self) -> &[Quote] {
+    pub fn footnotes(&self) -> &[(NoteKind, Quote)] {
         &self.footnotes
     }
 
@@ -65,10 +66,11 @@ pub(crate) fn prepare(
     // 注の領域に置くのは、横組の脚注（§4.2.5）と縦組の傍注（§4.2.6）。縦組の脚注・横組の傍注（§4.2.7）は
     // v0.8.0 の作業中。
     let paged = matches!(doc.settings.page.mode, PageMode::Paged { .. });
-    let area = area_kind(doc.settings.direction);
-    let area_style = notes.style(area);
-    let block = |style: &NoteStyle, items: &mut Vec<(u32, &Inline, &Note)>| {
-        note_block(doc, style, items, measure, ja_size, &resolve)
+    let dir = doc.settings.direction;
+    let parallel_chars = notes.parallel.chars;
+    let block = |kind: NoteKind, items: &mut Vec<(u32, &Inline, &Note)>| {
+        let chars = (placement(dir, kind) == Some(Placement::Parallel)).then_some(parallel_chars);
+        note_block(doc, notes.style(kind), chars, items, measure, ja_size, &resolve)
     };
     let mut st = State::default();
     let mut endnotes = Vec::new();
@@ -88,7 +90,7 @@ pub(crate) fn prepare(
             }
             Block::Quote(q) => &q.paragraphs,
             Block::Endnotes => {
-                endnotes.push(block(&notes.endnote, &mut st.endnotes));
+                endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
                 continue;
             }
             Block::BlankLines(_) | Block::PageBreak(_) => continue,
@@ -98,22 +100,24 @@ pub(crate) fn prepare(
             let mut ids = Vec::new();
             for inline in &p.inlines {
                 let InlineKind::Note(note) = &inline.kind else { continue };
-                let c = &mut st.counters[KINDS.iter().position(|&k| k == note.kind).expect("三つの種類")];
+                let c = &mut st.counters[KINDS.iter().position(|&k| k == note.kind).expect("四つの種類")];
                 *c += 1;
                 nums.push(*c);
                 let mut id = None;
                 match note.kind {
                     NoteKind::Endnote => st.endnotes.push((*c, inline, note)),
-                    k if k == area && paged => {
-                        id = Some(footnotes.len());
-                        footnotes.extend(block(area_style, &mut vec![(*c, inline, note)]));
-                    }
-                    k if k == area => st.footnotes.push((*c, inline, note)),
-                    NoteKind::Footnote | NoteKind::Sidenote => diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::Input,
-                        source: inline.source,
-                        message: "縦組の脚注と横組の傍注の本文はまだ置けない（合印だけを置く）".into(),
-                    }),
+                    k => match placement(dir, k) {
+                        Some(_) if paged => {
+                            id = Some(footnotes.len());
+                            footnotes.extend(block(k, &mut vec![(*c, inline, note)]).map(|q| (k, q)));
+                        }
+                        Some(_) => st.footnotes.push((*c, inline, note)),
+                        None => diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::Input,
+                            source: inline.source,
+                            message: "横組には頭注がない（合印だけを置く）".into(),
+                        }),
+                    },
                 }
                 ids.push(id);
                 if note.body.iter().any(|b| b.inlines.iter().any(|i| matches!(i.kind, InlineKind::Note(_)))) {
@@ -128,15 +132,16 @@ pub(crate) fn prepare(
             st.ids.push(ids);
         }
     }
-    endnotes.push(block(&notes.endnote, &mut st.endnotes));
-    let trailing_footnotes = block(area_style, &mut st.footnotes);
+    endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
+    // ページなしのモード：注の領域・並列注に置く注は、後注と同じ形で文書の末尾にまとめる。
+    let trailing_footnotes = block(NoteKind::Endnote, &mut st.footnotes);
     Prepared { numbers: st.numbers, footnote_ids: st.ids, endnotes, footnotes, trailing_footnotes }
 }
 
 /// [`prepare`] の途中の状態。
 #[derive(Default)]
 struct State<'a> {
-    counters: [u32; 3],
+    counters: [u32; 4],
     numbers: Vec<Vec<u32>>,
     ids: Vec<Vec<Option<usize>>>,
     /// まだ置いていない後注と、ページなしのモードの脚注（番号、合印、注）。
@@ -144,15 +149,48 @@ struct State<'a> {
     footnotes: Vec<(u32, &'a Inline, &'a Note)>,
 }
 
-/// 注の領域（ページ組版が段の末尾に置く領域）に置く注の種類：横組は脚注、縦組は傍注。
-pub(crate) fn area_kind(direction: crate::Direction) -> NoteKind {
-    match direction {
-        crate::Direction::Yoko => NoteKind::Footnote,
-        crate::Direction::Tate => NoteKind::Sidenote,
+/// 後注のほかの注の置き場所。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// 段の末尾の注の領域（横組の脚注 §4.2.5、縦組の傍注 §4.2.6）。
+    Area,
+    /// 本文と並ぶ並列注の領域（縦組の頭注・脚注、横組の傍注。§4.2.7）。
+    Parallel,
+}
+
+/// 種類 `kind` の注の置き場所。後注と、横組の頭注（ない）は `None`。
+pub(crate) fn placement(direction: crate::Direction, kind: NoteKind) -> Option<Placement> {
+    use crate::Direction::{Tate, Yoko};
+    match (direction, kind) {
+        (_, NoteKind::Endnote) | (Yoko, NoteKind::Headnote) => None,
+        (Yoko, NoteKind::Footnote) | (Tate, NoteKind::Sidenote) => Some(Placement::Area),
+        (Yoko, NoteKind::Sidenote) | (Tate, NoteKind::Footnote | NoteKind::Headnote) => Some(Placement::Parallel),
     }
 }
 
-const KINDS: [NoteKind; 3] = [NoteKind::Footnote, NoteKind::Endnote, NoteKind::Sidenote];
+/// 文書にある並列注の種類（並列注の領域を取るかどうか。文書の全体で決める）。
+pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
+    let mut kinds = Vec::new();
+    for b in &doc.blocks {
+        let paragraphs: &[Paragraph] = match b {
+            Block::Paragraph(p) => std::slice::from_ref(p),
+            Block::Heading(h) => std::slice::from_ref(&h.paragraph),
+            Block::Quote(q) => &q.paragraphs,
+            _ => continue,
+        };
+        for i in paragraphs.iter().flat_map(|p| &p.inlines) {
+            if let InlineKind::Note(n) = &i.kind
+                && placement(doc.settings.direction, n.kind) == Some(Placement::Parallel)
+                && !kinds.contains(&n.kind)
+            {
+                kinds.push(n.kind);
+            }
+        }
+    }
+    kinds
+}
+
+const KINDS: [NoteKind; 4] = [NoteKind::Footnote, NoteKind::Endnote, NoteKind::Sidenote, NoteKind::Headnote];
 
 /// 注の本文を、別行の引用と同じブロックにする（後注は JLReq §4.2.4、脚注は §4.2.5）。後注では、引用の仕組み
 /// （字を小さくし、行間を狭め、前後の本文との間に基本版面の行間を取り、版面の末尾に来たら末尾に接して置く）が
@@ -163,6 +201,7 @@ const KINDS: [NoteKind; 3] = [NoteKind::Footnote, NoteKind::Endnote, NoteKind::S
 fn note_block(
     doc: &Document,
     style: &NoteStyle,
+    parallel: Option<u32>,
     pending: &mut Vec<(u32, &Inline, &Note)>,
     measure: Sp,
     ja_size: Sp,
@@ -175,8 +214,15 @@ fn note_block(
     let size = if style.size.0 > 0 { style.size } else { Scaled::ONE };
     let zw = ja_size.scale(size);
     let indent = resolve(style.indent).max(Sp::ZERO);
-    let chars = if zw.0 > 0 { (measure - indent).max(Sp::ZERO).0 / zw.0 } else { 0 };
-    let start = measure - Sp(zw.0 * chars);
+    // 並列注は、行長を領域の字数にし、天付き（`indent` だけ下げる）で、番号の後ろは二分アキ、2 行目以下を
+    // 下げない（§4.2.7）。ほかは番号の後ろを全角アキにし、2 行目以下を全角下げる。
+    let (start, end, hang, kern) = match parallel {
+        Some(n) => (Sp::ZERO, measure - Sp(zw.0 * i64::from(n)), Sp::ZERO, zw.half()),
+        None => {
+            let chars = if zw.0 > 0 { (measure - indent).max(Sp::ZERO).0 / zw.0 } else { 0 };
+            (measure - Sp(zw.0 * chars), Sp::ZERO, zw, zw)
+        }
+    };
     let mut paragraphs = Vec::new();
     for (n, mark, note) in pending.drain(..) {
         for (k, body) in note.body.iter().enumerate() {
@@ -197,14 +243,18 @@ fn note_block(
                     inlines.push(Inline { kind, source: mark.source });
                     rest = tail;
                 }
-                inlines.push(Inline { kind: InlineKind::Kern(Length::Abs(zw)), source: mark.source });
+                inlines.push(Inline { kind: InlineKind::Kern(Length::Abs(kern)), source: mark.source });
             }
             inlines.extend(body.inlines.iter().filter(|i| !matches!(i.kind, InlineKind::Note(_))).cloned());
-            let first_indent = if k == 0 { -zw } else { Sp::ZERO };
+            let first_indent = match parallel {
+                Some(_) if k == 0 => indent,
+                None if k == 0 => -hang,
+                _ => Sp::ZERO,
+            };
             paragraphs.push(Paragraph {
                 inlines,
                 style: ParagraphStyle {
-                    start_indent: Length::Abs(zw),
+                    start_indent: Length::Abs(hang),
                     end_indent: Length::Abs(Sp::ZERO),
                     first_indent: Some(Length::Abs(first_indent)),
                     ..body.style
@@ -217,6 +267,6 @@ fn note_block(
         size,
         leading: style.leading,
         start_indent: Length::Abs(start),
-        end_indent: Length::Abs(Sp::ZERO),
+        end_indent: Length::Abs(end),
     })
 }

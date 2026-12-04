@@ -11,7 +11,7 @@
 //!   `\sup{親}{上付き}`・`\sub{親}{下付き}`・`\subsup{親}{下付き}{上付き}`（添え字）。
 //! - 命令：`\par`（段落を終える。空行と同じ。段落のないところでは空き行一行）、`\blankline`・`\blankline[n]`（空き行）、`\newline`（強制改行）、`\noindent`（その段落の先頭行を字下げしない）。
 //! - 環境：`\begin{quote}[size=0.8, leading=0.5zw, start=2zw, end=0zw]` 〜 `\end{quote}`（別行の引用。中は段落だけ）。
-//! - 命令：`\footnote{中身}`・`\endnote{中身}`・`\sidenote{中身}`（注。中身は本文と同じに書け、空行で段落を分ける。
+//! - 命令：`\footnote{中身}`・`\endnote{中身}`・`\sidenote{中身}`・`\headnote{中身}`（注。中身は本文と同じに書け、空行で段落を分ける。
 //!   注の中に注は書けない）、`\endnotes`（ここに後注を置く）。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
@@ -297,10 +297,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.noindent = true;
             Ok(())
         }
-        "footnote" | "endnote" | "sidenote" => {
+        "footnote" | "endnote" | "sidenote" | "headnote" => {
             let kind = match name {
                 "footnote" => NoteKind::Footnote,
                 "endnote" => NoteKind::Endnote,
+                "headnote" => NoteKind::Headnote,
                 _ => NoteKind::Sidenote,
             };
             let (from, to) = balanced_arg(sc)?;

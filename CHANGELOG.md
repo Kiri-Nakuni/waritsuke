@@ -3,22 +3,28 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
-## 未公開
+## 0.8.0（2026-12-05）
 
 ### 追加
 
-- 注（JLReq §4.2。作業中：合印・番号・後注・横組の脚注まで）：`InlineKind::Note`（`Note`：種類 `NoteKind` の `Footnote`・
-  `Endnote`・`Sidenote` と、本文の段落）と `Block::Endnotes`。設定 `Settings::notes`（`Notes`：種類ごとの
+- 注（JLReq §4.2）：`InlineKind::Note`（`Note`：種類 `NoteKind` の `Footnote`・
+  `Endnote`・`Sidenote`・`Headnote` と、本文の段落）と `Block::Endnotes`。設定 `Settings::notes`（`Notes`：種類ごとの
   `NoteStyle`。合印の置き方 `MarkPlacement`（行の中・行間）、番号 `NoteNumbering`（書き方 `NoteNumberStyle`・
   前後の文字列・1 に戻す単位 `NoteReset`）、注の字の大きさ・行間・後注の字下げ）。合印は合印中の文字（cl-20）
-  として組む。後注は `Endnotes` の位置（なければ文書の末尾）に、行長を注の字の整数倍にして行末を版面の端に
+  として組み、行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（§4.2.3）。後注は `Endnotes` の位置（なければ文書の末尾）に、行長を注の字の整数倍にして行末を版面の端に
   揃えて置く。横組の脚注（§4.2.5）は、合印のある段の版面の末尾に接して、区切りの罫（表罫、行長の 1/3）の後ろに
   置き、本文との間の半端は罫の前に取る。入りきらない脚注の行は、次の段・ページの脚注の領域の先頭に回す。回るのが脚注の最後の一行だけなら、
   最後の段落を追い込んで組み直して回さず、追い込めなければ前の行も一緒に回す
   （ページなしのモードでは文書の末尾にまとめる）。縦組の傍注（§4.2.6）は、見開きの合印の注を奇数ページの
   左端（段組では最後の段）にまとめて同じ形で置き、改ページの直前と文書の末尾では、偶数ページでも本文の後ろに
-  置いて空きを注の後ろに残す。表示リストの役割 `RunRole::NoteMark`。テスト用の記法 `\footnote`・`\endnote`・`\sidenote`・
-  `\endnotes` と、`footnote`・`endnote`・`sidenote` で始まるキー。
+  置いて空きを注の後ろに残す。並列注（§4.2.7：縦組の頭注 `NoteKind::Headnote`・脚注、横組の傍注）は、本文と
+  並ぶ領域に、合印のある行の始まりに揃えて置き（重なれば後ろへずらし、領域を越えれば前へ詰め、それでも入らない
+  分は次のページの領域の先頭へ）、天付き・番号の後ろ二分アキで組む。領域は `Notes::parallel`
+  （`ParallelNotes`：取る場所 `ParallelArea`（版面の中で本文の行長を縮める・版面の外の余白）、横組の傍注の側
+  `SidenoteSide`（小口・右）、字数、本文との空き）で、文書にその種類の注があるときだけ、文書の全体で一つ取る。
+  表示リストの役割 `RunRole::NoteMark`。テスト用の記法 `\footnote`・`\endnote`・`\sidenote`・`\headnote`・
+  `\endnotes` と、`footnote`・`endnote`・`sidenote`・`headnote` で始まるキー、`parallelarea`・`sidenoteside`・
+  `parallelchars`・`parallelgap`。
 - 設定 `Settings::focus_breaking`（`LineBreaking`）：プレビューで書いている途中の段落（`Mode::Preview` の
   `focus`）を貪欲法（既定）で組むか、段落最適化で組むか。テスト用の記法のキー `focusbreak`。
 

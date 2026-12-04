@@ -13,7 +13,9 @@ use crate::display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
     RunRole,
 };
-use crate::doc::{Block, Document, Heading, HeadingSpan, InlineKind, PageBreak, Paragraph, Quote, SourceSpan};
+use crate::doc::{
+    Block, Document, Heading, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
+};
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
@@ -88,7 +90,12 @@ impl Engine {
         }
         let faces = Fonts::new(&s.fonts, &self.faces);
         let latin = faces.latin();
-        let geometry = Geometry::new(s, latin.to_sp(latin.x_height(), s.font_size));
+        // 並列注の領域は、ページありのモードで、文書にその種類の注があるときだけ取る（文書の全体で一つ）。
+        let parallel_kinds = match s.page.mode {
+            crate::PageMode::Paged { .. } => crate::notes::parallel_kinds(doc),
+            crate::PageMode::Unpaged => Vec::new(),
+        };
+        let geometry = Geometry::new(s, latin.to_sp(latin.x_height(), s.font_size), &parallel_kinds);
         if let Some(msg) = geometry.check() {
             diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Settings,
@@ -151,7 +158,7 @@ impl Engine {
         let foot_paras: Vec<std::ops::Range<usize>> = notes
             .footnotes()
             .iter()
-            .map(|q| {
+            .map(|(_, q)| {
                 let from = paragraphs.len();
                 paragraphs.extend(q.paragraphs.iter().map(|p| (p, Kind::Quote(q), None)));
                 from..paragraphs.len()
@@ -337,13 +344,21 @@ impl Engine {
                 r.clone().flat_map(|i| set_lines_of(i, &mut diagnostics).into_iter().map(move |l| (i, l))).collect()
             })
             .collect();
-        let foot_lines: Vec<usize> = foot_sets.iter().map(Vec::len).collect();
+        // 注ごとの種類と、段の末尾の注の領域に置く注の行数（並列注は 0：ページ組版では置かない）。
+        let foot_kinds: Vec<NoteKind> = notes.footnotes().iter().map(|(k, _)| *k).collect();
+        let in_area = |k: NoteKind| crate::notes::placement(s.direction, k) == Some(crate::notes::Placement::Area);
+        let foot_lines: Vec<usize> =
+            foot_sets.iter().zip(&foot_kinds).map(|(l, &k)| if in_area(k) { l.len() } else { 0 }).collect();
         // 最後の段落を最も追い込んで組んだ（追い込み優先の改行で、行の数が最も少ない）脚注。行が減るときだけ。
         // （最後の段落、その前の段落の行の数、最後の段落の行）。
         let foot_tight: Vec<Option<(usize, usize, Vec<SetLine>)>> = foot_paras
             .iter()
             .zip(&foot_sets)
-            .map(|(r, sets)| {
+            .zip(&foot_kinds)
+            .map(|((r, sets), &k)| {
+                if !in_area(k) {
+                    return None;
+                }
                 let i = r.end.checked_sub(1).filter(|&i| i >= r.start)?;
                 let para = &self.paras[&keys[i].0].value;
                 let ends = line::break_lines(para, shapes[i].0, Method::Greedy);
@@ -362,13 +377,22 @@ impl Engine {
             .collect();
         let tight_lines: Vec<Option<usize>> =
             foot_tight.iter().map(|t| t.as_ref().map(|(_, kept, l)| kept + l.len())).collect();
-        let footnote = s.notes.style(crate::notes::area_kind(s.direction));
-        let foot_scale = if footnote.size.0 > 0 { footnote.size } else { Scaled::ONE };
-        let foot_size = s.ja_font_size().scale(foot_scale);
-        let foot_leading = match footnote.leading {
-            Some(l) => para::resolve_length(l, foot_size, s.font_size.scale(foot_scale), latin_ex.scale(foot_scale)),
-            None => geometry.leading().scale(foot_scale),
+        // 種類 `k` の注の字の大きさと行間。
+        let note_metrics = |k: NoteKind| {
+            let style = s.notes.style(k);
+            let scale = if style.size.0 > 0 { style.size } else { Scaled::ONE };
+            let size = s.ja_font_size().scale(scale);
+            let leading = match style.leading {
+                Some(l) => para::resolve_length(l, size, s.font_size.scale(scale), latin_ex.scale(scale)),
+                None => geometry.leading().scale(scale),
+            };
+            (size, leading)
         };
+        let area_kind = match s.direction {
+            Direction::Yoko => NoteKind::Footnote,
+            Direction::Tate => NoteKind::Sidenote,
+        };
+        let (foot_size, foot_leading) = note_metrics(area_kind);
         let foot = crate::page::Footnotes {
             of_piece: &piece_notes,
             lines: &foot_lines,
@@ -382,8 +406,30 @@ impl Engine {
         };
         let paginated = geometry.paginate(&pieces, keep_at_verso, &foot);
         let placed = &paginated.placed;
-        let page_count =
-            placed.iter().chain(paginated.foot_lines.iter().map(|l| &l.at)).map(|p| p.page + 1).max().unwrap_or(0);
+        // 並列注（§4.2.7）：種類ごとに、ページごとの合印の行の位置に揃えて置く。
+        let parallel_lines: Vec<(NoteKind, crate::parallel::Line, Sp)> = parallel_kinds
+            .iter()
+            .flat_map(|&kind| {
+                let (size, leading) = note_metrics(kind);
+                let mut marks: Vec<Vec<(usize, Sp)>> = Vec::new();
+                for (ids, p) in piece_notes.iter().zip(placed) {
+                    for &id in ids.iter().filter(|&&id| foot_kinds[id] == kind) {
+                        marks.resize(marks.len().max(p.page + 1), Vec::new());
+                        marks[p.page].push((id, p.start));
+                    }
+                }
+                let lines: Vec<usize> = foot_sets.iter().map(Vec::len).collect();
+                let area = crate::parallel::Area { capacity: geometry.capacity(), extent: size, leading };
+                crate::parallel::place(&area, &marks, &lines).into_iter().map(move |l| (kind, l, size))
+            })
+            .collect();
+        let page_count = placed
+            .iter()
+            .chain(paginated.foot_lines.iter().map(|l| &l.at))
+            .map(|p| p.page + 1)
+            .chain(parallel_lines.iter().map(|(_, l, _)| l.page + 1))
+            .max()
+            .unwrap_or(0);
         let mut used = vec![Sp::ZERO; page_count];
         // 要素のないページ（改丁などで入れた白ページ）。
         let mut blank = vec![true; page_count];
@@ -394,6 +440,9 @@ impl Engine {
         for l in &paginated.foot_lines {
             used[l.at.page] = used[l.at.page].max(l.at.start + foot_size);
             blank[l.at.page] = false;
+        }
+        for (_, l, _) in &parallel_lines {
+            blank[l.page] = false;
         }
 
         // 表示リストを作る。
@@ -459,6 +508,12 @@ impl Engine {
                 foot_size,
                 &mut items_of[l.at.page],
             );
+        }
+        for &(kind, l, size) in &parallel_lines {
+            let (pi, set) = &foot_sets[l.note][l.line];
+            let (origin, center) = geometry.parallel_origin(kind, l.page, l.start + size.half());
+            let para = &self.paras[&keys[*pi].0].value;
+            emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, &mut items_of[l.page]);
         }
         let mut pages = Vec::with_capacity(page_count);
         for (page_no, items) in items_of.into_iter().enumerate() {
@@ -564,6 +619,19 @@ impl Emit<'_> {
         // 熟語の中で改行した熟語ルビを、この行の部分だけで組み直す。
         for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
             shifts.entry(gi).or_default().0 += d;
+        }
+        // 行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（該当項目の末尾は越えてよい。
+        // JLReq §4.2.3）。
+        for (unit, start, glyphs) in &para.interlinear_marks {
+            let Some(n) = (*unit as usize).checked_sub(set.start).filter(|&n| n < set.positions.len()) else {
+                continue;
+            };
+            let over = set.positions[n] + *start;
+            if over < Sp::ZERO {
+                for gi in glyphs.clone() {
+                    shifts.entry(gi).or_default().0 -= over;
+                }
+            }
         }
         // ハイフンで終わる行は、最後の箱の後ろにハイフンを置く。
         let hyphenated = set.last + 1 < para.units.len() && para.seams[set.last].hyphen;

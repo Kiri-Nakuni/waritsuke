@@ -35,6 +35,41 @@ pub struct Notes {
     pub footnote: NoteStyle,
     pub endnote: NoteStyle,
     pub sidenote: NoteStyle,
+    /// 頭注（縦組だけ）。
+    pub headnote: NoteStyle,
+    /// 並列注（縦組の頭注・脚注、横組の傍注。JLReq §4.2.7）の領域。文書の全体で一つ（ページごとに変えると、
+    /// 行長がページ分割に依存し、文書全体の最適化を損なう）。
+    pub parallel: ParallelNotes,
+}
+
+/// 並列注の領域（JLReq §4.2.7）。領域は、文書にその種類の注があるときだけ取る。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParallelNotes {
+    pub area: ParallelArea,
+    /// 横組の傍注の領域の側。
+    pub side: SidenoteSide,
+    /// 領域の行長（注の字の大きさの字数。JLReq は 15〜20 字くらい）。
+    pub chars: u32,
+    /// 本文と領域の間の空き（本文の字の大きさで解決する。JLReq は本文の字の大きさの 2 倍くらい）。
+    pub gap: Length,
+}
+
+/// 並列注の領域を取る場所。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParallelArea {
+    /// 基本版面の中：本文の行長を、領域と空きの分だけ短くする。
+    TextBlock,
+    /// 基本版面の外の余白：本文の行長は変えない。
+    Margin,
+}
+
+/// 横組の傍注の領域の側。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SidenoteSide {
+    /// 小口側（左右のページで入れ替わる。JLReq の図の例 1）。
+    ForeEdge,
+    /// 常にページの右側（JLReq の図の例 2）。
+    Right,
 }
 
 impl Notes {
@@ -61,7 +96,15 @@ impl Notes {
         // 脚注は字下げせず（区切りの罫で分ける）、行間は注の字の二分（JLReq §4.2.5）。
         let footnote =
             NoteStyle { leading: Some(Length::Zw(Scaled(65536 / 2))), indent: Length::Zw(Scaled(0)), ..style.clone() };
-        Notes { footnote, endnote: style.clone(), sidenote: style }
+        // 並列注（縦組の頭注・脚注、横組の傍注）は天付き、行間は注の字の二分（JLReq §4.2.7）。縦組の傍注は
+        // 横組の脚注と同じ形（§4.2.6）。
+        let parallel = ParallelNotes {
+            area: ParallelArea::TextBlock,
+            side: SidenoteSide::ForeEdge,
+            chars: 15,
+            gap: Length::Zw(Scaled(2 * 65536)),
+        };
+        Notes { footnote: footnote.clone(), endnote: style, sidenote: footnote.clone(), headnote: footnote, parallel }
     }
 
     pub fn style(&self, kind: crate::NoteKind) -> &NoteStyle {
@@ -69,6 +112,7 @@ impl Notes {
             crate::NoteKind::Footnote => &self.footnote,
             crate::NoteKind::Endnote => &self.endnote,
             crate::NoteKind::Sidenote => &self.sidenote,
+            crate::NoteKind::Headnote => &self.headnote,
         }
     }
 }

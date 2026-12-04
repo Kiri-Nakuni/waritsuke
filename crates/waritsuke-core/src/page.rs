@@ -6,9 +6,11 @@
 //! 行の方向に並ぶ（横組は左から右、縦組は上から下）。
 
 use crate::display::{Folio, PagePlace, PageSide, Rect};
-use crate::doc::PageBreak;
+use crate::doc::{NoteKind, PageBreak};
 use crate::length::Sp;
-use crate::settings::{Binding, Columns, Direction, LineSpacing, PageMode, Pagination, Settings};
+use crate::settings::{
+    Binding, Columns, Direction, LineSpacing, PageMode, Pagination, ParallelArea, Settings, SidenoteSide,
+};
 
 /// ページなしのモードで、一つの区画に入れる行の数。
 const UNPAGED_CHUNK_LINES: usize = 20;
@@ -16,8 +18,12 @@ const UNPAGED_CHUNK_LINES: usize = 20;
 /// 版面の寸法と、ページ・行の置き場所。
 pub(crate) struct Geometry<'a> {
     direction: Direction,
-    /// 行長（一段の）。
+    /// 本文の行長（一段の。並列注の領域を版面の中に取るなら、その分を引いたもの）。
     measure: Sp,
+    /// 基本版面の字詰め方向の大きさ（すべての段と段間）。
+    full_span: Sp,
+    /// 並列注の領域（JLReq §4.2.7）。
+    parallel: Parallel,
     /// 段数（1 以上）と段間。
     columns: usize,
     column_gap: Sp,
@@ -28,6 +34,14 @@ pub(crate) struct Geometry<'a> {
     /// 一ページ（ページなしのモードでは一区画）の行数。
     lines_per_page: usize,
     paged: Option<Paged<'a>>,
+}
+
+/// 並列注の領域：文書にある種類ごとの、領域の行の方向の長さと、本文との空き・取る場所・横組の傍注の側。
+struct Parallel {
+    areas: Vec<(NoteKind, Sp)>,
+    gap: Sp,
+    area: ParallelArea,
+    side: SidenoteSide,
 }
 
 /// ページありのモードの紙と版面の位置。
@@ -109,7 +123,8 @@ pub(crate) struct Paginated {
 }
 
 impl<'a> Geometry<'a> {
-    pub fn new(s: &'a Settings, latin_ex: Sp) -> Geometry<'a> {
+    /// `parallel` は、文書にある並列注の種類（その領域を取る）。
+    pub fn new(s: &'a Settings, latin_ex: Sp, parallel: &[NoteKind]) -> Geometry<'a> {
         let ja_size = s.ja_font_size();
         let resolve = |l| crate::para::resolve_length(l, ja_size, s.font_size, latin_ex);
         let pitch = match s.page.line_spacing {
@@ -125,11 +140,28 @@ impl<'a> Geometry<'a> {
             ),
             PageMode::Unpaged => (UNPAGED_CHUNK_LINES, Columns::default(), None),
         };
+        let n = (columns.count as i64).max(1);
+        let column_gap = resolve(columns.gap);
+        let full_span = Sp(measure.0 * n + column_gap.0 * (n - 1));
+        let p = &s.notes.parallel;
+        let areas: Vec<(NoteKind, Sp)> =
+            parallel.iter().map(|&k| (k, Sp(ja_size.scale(s.notes.style(k).size).0 * i64::from(p.chars)))).collect();
+        let gap = resolve(p.gap);
+        // 版面の中に取るなら、本文の行長（すべての段の分）から領域と空きを引く。
+        let measure = match p.area {
+            ParallelArea::TextBlock => {
+                let taken: Sp = areas.iter().map(|&(_, l)| l + gap).sum();
+                Sp((full_span - taken - Sp(column_gap.0 * (n - 1))).0 / n)
+            }
+            ParallelArea::Margin => measure,
+        };
         Geometry {
             direction: s.direction,
             measure,
+            full_span,
+            parallel: Parallel { areas, gap, area: p.area, side: p.side },
             columns: (columns.count as usize).max(1),
-            column_gap: resolve(columns.gap),
+            column_gap,
             pitch,
             ja_size,
             lines_per_page,
@@ -164,7 +196,7 @@ impl<'a> Geometry<'a> {
     }
 
     /// 版面（ページなしのモードでは区画）の行送り方向の大きさ。
-    fn capacity(&self) -> Sp {
+    pub fn capacity(&self) -> Sp {
         self.block_extent(self.lines_per_page)
     }
 
@@ -173,8 +205,8 @@ impl<'a> Geometry<'a> {
         let p = self.paged.as_ref()?;
         let block = self.capacity();
         let (need_w, need_h) = match self.direction {
-            Direction::Yoko => (p.gutter + self.span_measure(), p.head + block),
-            Direction::Tate => (p.gutter + block, p.head + self.span_measure()),
+            Direction::Yoko => (p.gutter + self.full_span, p.head + block),
+            Direction::Tate => (p.gutter + block, p.head + self.full_span),
         };
         (need_w > p.width || need_h > p.height).then(|| "版面がページに収まらない".to_owned())
     }
@@ -213,8 +245,8 @@ impl<'a> Geometry<'a> {
         let p = self.paged.as_ref()?;
         let left = self.place(page_no).is_some_and(|p| p.side == PageSide::Left);
         let (w, h) = match self.direction {
-            Direction::Yoko => (self.span_measure(), self.capacity()),
-            Direction::Tate => (self.capacity(), self.span_measure()),
+            Direction::Yoko => (self.full_span, self.capacity()),
+            Direction::Tate => (self.capacity(), self.full_span),
         };
         let x = if left { p.width - p.gutter - w } else { p.gutter };
         Some(Rect { x, y: p.head, width: w, height: h })
@@ -223,7 +255,45 @@ impl<'a> Geometry<'a> {
     /// ページ `page_no` の段 `column` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の
     /// 位置と、中心線の位置（ページの座標）。段抜きの行は段 0。
     pub fn line_origin(&self, page_no: usize, column: usize, center: Sp) -> (Sp, Sp) {
-        let offset = Sp((self.measure.0 + self.column_gap.0) * column as i64);
+        let offset = Sp((self.measure.0 + self.column_gap.0) * column as i64) + self.body_offset(page_no);
+        self.origin_at(page_no, offset, center)
+    }
+
+    /// 並列注の領域の行の、行頭と中心線の位置（[`Geometry::line_origin`] と同じ形）。
+    pub fn parallel_origin(&self, kind: NoteKind, page_no: usize, center: Sp) -> (Sp, Sp) {
+        let p = &self.parallel;
+        let len = p.areas.iter().find(|a| a.0 == kind).map_or(Sp::ZERO, |a| a.1);
+        let offset = match (self.at_line_start(kind, page_no), p.area) {
+            (true, ParallelArea::TextBlock) => Sp::ZERO,
+            (true, ParallelArea::Margin) => -(len + p.gap),
+            (false, ParallelArea::TextBlock) => self.full_span - len,
+            (false, ParallelArea::Margin) => self.full_span + p.gap,
+        };
+        self.origin_at(page_no, offset, center)
+    }
+
+    /// 並列注の領域が、ページ `page_no` の行頭の側（縦組の天、横組の左）にあるか。
+    fn at_line_start(&self, kind: NoteKind, page_no: usize) -> bool {
+        match (self.direction, kind) {
+            (Direction::Tate, k) => k == NoteKind::Headnote,
+            (Direction::Yoko, _) => {
+                self.parallel.side == SidenoteSide::ForeEdge
+                    && self.place(page_no).is_some_and(|p| p.side == PageSide::Left)
+            }
+        }
+    }
+
+    /// 本文の行頭の、版面の行頭からの距離：版面の中の行頭の側の並列注の領域と空き。
+    fn body_offset(&self, page_no: usize) -> Sp {
+        let p = &self.parallel;
+        if p.area == ParallelArea::Margin {
+            return Sp::ZERO;
+        }
+        p.areas.iter().filter(|a| self.at_line_start(a.0, page_no)).map(|&(_, l)| l + p.gap).sum()
+    }
+
+    /// 版面の行頭から `offset` の位置で始まる行の、行頭と中心線の位置。
+    fn origin_at(&self, page_no: usize, offset: Sp, center: Sp) -> (Sp, Sp) {
         match (self.text_block(page_no), self.direction) {
             (Some(b), Direction::Yoko) => (b.x + offset, b.y + center),
             (Some(b), Direction::Tate) => (b.y + offset, b.x + b.width - center),

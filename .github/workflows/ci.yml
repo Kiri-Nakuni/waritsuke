@@ -6,7 +6,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ["v*"]
   pull_request:
 
@@ -84,7 +84,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   semver:
-    # Qt の層は Qt が要るので除く。基準は直前の版のタグ。
+    # Qt の層は Qt が要るので除く。基準は直前の版のタグ。作業中（dev への push）は版を上げる前の破壊的な変更が
+    # 当然あるので、main への PR と版のタグでだけ検査する。
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
