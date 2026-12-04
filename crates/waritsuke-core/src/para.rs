@@ -319,6 +319,8 @@ pub(crate) struct Ctx<'a> {
     pub notes: &'a crate::Notes,
     /// 段落の注の番号（出てくる順）。
     pub numbers: &'a [u32],
+    /// 見出しの約物の空き（本文は `Normal`）。
+    pub heading_punctuation: crate::HeadingPunctuation,
 }
 
 /// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は欧文のフォントの
@@ -1930,7 +1932,7 @@ impl Builder<'_> {
         let level = cx.rules.kinsoku;
         let same_group = a.group.is_some() && a.group == b.group;
         let (ra, lb) = (a.right, b.left);
-        let mut spaces_mid = jlreq::spacing(Side::Char(ra), Side::Char(lb), method).unwrap_or_default();
+        let mut spaces_mid = spacing(Side::Char(ra), Side::Char(lb), &cx).unwrap_or_default();
         // 「これは−5」：漢字・仮名の後ろの演算記号に連数字・欧文が続くときは、演算記号の前を四分にする
         // （JLReq §3.7.4 の注）。和欧間と同じく、段階 6 で八分まで詰める。
         if lb == Class::MATH_OPERATOR
@@ -1972,8 +1974,8 @@ impl Builder<'_> {
         let ca = jlreq::Char { c: a.last, class: ra };
         let cb = jlreq::Char { c: b.first, class: lb };
         let space_char = jlreq::Char { c: ' ', class: Class::WESTERN_SPACE };
-        let end_spaces = jlreq::spacing(Side::Char(ra), Side::End, method);
-        let head_spaces = jlreq::spacing(Side::Head, Side::Char(lb), method);
+        let end_spaces = spacing(Side::Char(ra), Side::End, &cx);
+        let head_spaces = spacing(Side::Head, Side::Char(lb), &cx);
         let breakable = kern == Sp::ZERO
             && if spaces > 0 {
                 jlreq::can_break(space_char, cb, level)
@@ -2075,7 +2077,29 @@ fn absorb(mut g: GlueSpec, onto: Sp) -> (GlueSpec, Sp) {
 
 /// 表1・表3 から、二つの位置の間の空き（と詰める量）を作る。
 fn spacing_glue(a: Side, b: Side, cx: &Ctx<'_>, a_size: Sp, b_size: Sp) -> GlueSpec {
-    spaces_to_glue(&jlreq::spacing(a, b, cx.rules.reduction).unwrap_or_default(), a_size, b_size)
+    spaces_to_glue(&spacing(a, b, cx).unwrap_or_default(), a_size, b_size)
+}
+
+/// 表1・表3 の空き。見出しの中では、始め括弧類の前と、終わり括弧類・読点類の後ろの空きを
+/// [`Ctx::heading_punctuation`] の量までにする（JLReq §4.1.2）。
+fn spacing(a: Side, b: Side, cx: &Ctx<'_>) -> Option<Vec<jlreq::Space>> {
+    let mut spaces = jlreq::spacing(a, b, cx.rules.reduction)?;
+    let cap = match cx.heading_punctuation {
+        crate::HeadingPunctuation::Normal => return Some(spaces),
+        crate::HeadingPunctuation::Quarter => 2,
+        crate::HeadingPunctuation::Solid => 0,
+    };
+    let after_a = matches!(a, Side::Char(Class::CLOSING | Class::COMMA));
+    let before_b = matches!(b, Side::Char(Class::OPENING));
+    for sp in &mut spaces {
+        if (sp.basis == Basis::Before && after_a) || (sp.basis == Basis::After && before_b) {
+            sp.amount = sp.amount.min(cap);
+            if let Some(sh) = &mut sp.shrink {
+                sh.min = sh.min.min(sp.amount);
+            }
+        }
+    }
+    Some(spaces)
 }
 
 /// 空きの成分の列をグルーにする。

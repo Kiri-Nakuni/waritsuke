@@ -71,6 +71,7 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
         rules: s.rules,
         notes: &s.notes,
         numbers: &[],
+        heading_punctuation: Default::default(),
     };
     para::build(p, &cx)
 }
@@ -1222,6 +1223,38 @@ fn run_in_heading() {
     assert!(all.contains('1') && all.contains('2'), "{all}");
 }
 
+/// 見出しの中の約物の空き（JLReq §4.1.2）：始め括弧類の前と、終わり括弧類・読点類の後ろの二分を、四分か
+/// ベタにできる。
+#[test]
+fn heading_punctuation() {
+    use crate::HeadingPunctuation as P;
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for (punct, want) in [(P::Normal, 20), (P::Quarter, 175), (P::Solid, 15)] {
+        let mut h = match heading_of("", 1, Scaled::ONE) {
+            Block::Heading(h) => h,
+            _ => unreachable!(),
+        };
+        h.paragraph = para_of(vec![text("見「出」、し")]);
+        h.punctuation = punct;
+        let doc = Document { settings: settings(f.clone(), Direction::Yoko, 20), blocks: vec![Block::Heading(h)] };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let x = |t: &str| glyph_of(&l, t).1;
+        let want = if want > 100 { Sp(want * pt / 10) } else { Sp(want * pt) };
+        // 「見」から「出」まで：全角＋（前の空き＋始め括弧の字面の二分）。
+        assert_eq!(x("出") - x("見"), want, "{punct:?}");
+        // 「出」から「し」まで：全角＋終わり括弧と読点（字面の二分ずつと、その後ろの空き）。
+        let after = x("し") - x("出");
+        let base = Sp(20 * pt);
+        let extra = match punct {
+            P::Normal => Sp(5 * pt),
+            P::Quarter => Sp(25 * pt / 10),
+            P::Solid => Sp(0),
+        };
+        assert_eq!(after, base + extra, "{punct:?}");
+    }
+}
+
 /// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
 #[test]
 fn heading_lines() {
@@ -1256,6 +1289,27 @@ fn heading_lines() {
     let (a, b) = (glyph_of(&l, "見"), glyph_of(&l, "出"));
     assert_eq!((a.3, b.2.0 - a.2.0), (Sp(20 * 65536), 30 * 65536));
     assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 5 * pitch);
+
+    // 続けて掲げる見出し（§4.1.6）：すぐ前が見出しなら `lines_after_heading` の行取り。
+    let mut second = match heading_of("中", 3, Scaled::ONE) {
+        Block::Heading(h) => h,
+        _ => unreachable!(),
+    };
+    second.lines_after_heading = Some(2);
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        heading_of("大", 3, Scaled::ONE),
+        Block::Heading(second.clone()),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 6 * pitch);
+    // 単独なら三行取りのまま。
+    let l = layout(vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Heading(second),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ]);
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 4 * pitch);
 }
 
 /// ページの末尾の見出し（JLReq §4.1.7）：行取りが残っていなければ、また後ろに本文が入らなければ次のページへ
@@ -1294,6 +1348,25 @@ fn heading_at_page_end() {
     assert_eq!(page(Direction::Tate, 6, 2, true), 1);
     assert_eq!(page(Direction::Tate, 6, 2, false), 2);
     assert_eq!(page(Direction::Yoko, 6, 2, true), 2);
+
+    // 続けて掲げる見出し（§4.1.6）は分けない：二つ目の後ろに本文が入らなければ、一つ目も送る。
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let blocks = vec![
+        Block::BlankLines(2),
+        heading_of("大", 1, Scaled::ONE),
+        heading_of("中", 1, Scaled::ONE),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    assert_eq!((glyph_of(&l, "大").0, glyph_of(&l, "中").0), (1, 1));
 }
 
 /// 添え字（JLReq §3.7.1）：親文字の後ろにベタで続け、字の大きさと位置はフォントの OS/2（原ノ味・TeX Gyre

@@ -230,12 +230,16 @@ impl Engine {
         for (i, (p, kind, doc_para)) in paragraphs.iter().enumerate() {
             let measure = shapes[i].0;
             let scale = kind.scale();
-            let heading = matches!(kind, Kind::Heading(_) | Kind::Subtitle(_));
+            let heading = match kind {
+                Kind::Heading(h) | Kind::Subtitle(h) => Some(h.punctuation),
+                _ => None,
+            };
             let numbers = doc_para.map_or(&[][..], |k| notes.numbers(k));
             let key = paragraph_key(p, ctx_key, scale, heading, numbers);
             let entry = self.paras.entry(key).or_insert_with(|| {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
-                let rules = if heading { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
+                let rules =
+                    if heading.is_some() { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
                 let cx = Ctx {
                     fonts: faces.view(),
                     direction: s.direction,
@@ -244,6 +248,7 @@ impl Engine {
                     rules,
                     notes: &s.notes,
                     numbers,
+                    heading_punctuation: heading.unwrap_or_default(),
                 };
                 Cached { value: para::build(p, &cx), used: generation }
             });
@@ -372,7 +377,9 @@ impl Engine {
                 Kind::Heading(h) => {
                     let sub = h.subtitle.is_some().then(|| (i + 1, set_lines_of(i + 1, &mut diagnostics)));
                     let (_, extent) = heading_stack(s, h, set_lines.len(), sub.as_ref().map(|(_, l)| l.len()));
-                    let mut slots = h.lines.max(1) as usize;
+                    let after_heading = matches!(rows.last(), Some(Row::Heading { .. }));
+                    let lines = if after_heading { h.lines_after_heading.unwrap_or(h.lines) } else { h.lines };
+                    let mut slots = lines.max(1) as usize;
                     while geometry.block_extent(slots) < extent {
                         slots += 1;
                     }
@@ -924,7 +931,13 @@ fn context_key(s: &Settings) -> u128 {
 
 /// 段落（見出しの文字列も）の中間表現の鍵。原稿の範囲（`source`）は含めない。
 /// 注は種類だけを含め（本文は段落の組み方に影響しない）、番号（`numbers`）を含める。
-fn paragraph_key(p: &Paragraph, ctx: u128, scale: Scaled, heading: bool, numbers: &[u32]) -> u128 {
+fn paragraph_key(
+    p: &Paragraph,
+    ctx: u128,
+    scale: Scaled,
+    heading: Option<crate::HeadingPunctuation>,
+    numbers: &[u32],
+) -> u128 {
     let mut h = Xxh3::new();
     ctx.hash(&mut h);
     scale.hash(&mut h);

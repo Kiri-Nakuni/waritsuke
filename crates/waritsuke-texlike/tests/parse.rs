@@ -776,3 +776,21 @@ fn run_in_headings() {
     assert!(!body_err("\\heading{form=runin}見\\subtitle{副}").is_empty());
     assert!(!body_err("\\heading{form=inline}見").is_empty());
 }
+
+#[test]
+fn heading_punct_and_afterlines() {
+    use waritsuke_core::HeadingPunctuation;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+               heading2 = punct=quarter, afterlines=2\n---\n\\heading{level=2}「見」\n\n\\heading{level=2, punct=solid}見";
+    let hs: Vec<_> = doc(src)
+        .blocks
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Heading(h) => Some(h),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((hs[0].punctuation, hs[0].lines_after_heading), (HeadingPunctuation::Quarter, Some(2)));
+    assert_eq!(hs[1].punctuation, HeadingPunctuation::Solid);
+    assert!(!body_err("\\heading{punct=eighth}見").is_empty());
+}

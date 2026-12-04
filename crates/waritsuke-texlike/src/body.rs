@@ -998,6 +998,8 @@ impl Builder {
                         span: h.span,
                         subtitle,
                         form: h.form,
+                        punctuation: h.punct,
+                        lines_after_heading: h.afterlines,
                     })
                 }
             });

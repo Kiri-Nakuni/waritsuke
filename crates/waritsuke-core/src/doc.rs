@@ -119,6 +119,24 @@ pub struct Heading {
     pub subtitle: Option<Subtitle>,
     /// 見出しの形（別行見出しか同行見出しか）。
     pub form: HeadingForm,
+    /// 見出しの中の約物の空き（JLReq §4.1.2）。同行見出しでは使わない。
+    pub punctuation: HeadingPunctuation,
+    /// すぐ前が別行見出しのときの行取りの行数（JLReq §4.1.6：レベルの異なる見出しを続けて掲げるとき、単独の
+    /// ときと見た目の空きを揃えるために行取りを変える）。`None` は [`Heading::lines`] と同じ。
+    pub lines_after_heading: Option<u32>,
+}
+
+/// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
+/// 大きいので、二分の空きを四分かベタにすることがある（JLReq §4.1.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum HeadingPunctuation {
+    /// 本文と同じ（二分）。
+    #[default]
+    Normal,
+    /// 四分。
+    Quarter,
+    /// ベタ。
+    Solid,
 }
 
 /// 見出しの形（JLReq §4.1.1）。
@@ -146,6 +164,8 @@ impl Default for Heading {
             span: HeadingSpan::Column,
             subtitle: None,
             form: HeadingForm::Block,
+            punctuation: HeadingPunctuation::Normal,
+            lines_after_heading: None,
         }
     }
 }

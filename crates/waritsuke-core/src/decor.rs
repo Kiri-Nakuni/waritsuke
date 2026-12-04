@@ -248,6 +248,7 @@ impl<'a> Canvas<'a> {
             rules: Rules { indent: Length::Abs(Sp::ZERO), hanging: false, ..s.rules },
             notes: &s.notes,
             numbers: &[],
+            heading_punctuation: Default::default(),
         };
         let source = Paragraph {
             inlines: vec![Inline {

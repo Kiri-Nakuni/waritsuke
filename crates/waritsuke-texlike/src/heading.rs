@@ -3,7 +3,9 @@
 //! 見出しの指定は、組み込みの既定（[`builtin`]）、フロントマターのその階層の指定、`\heading` の引数の順に
 //! 重ねる。引数はどれも `キー=値` をコンマで区切った列で、同じキーを使う。
 
-use waritsuke_core::{Direction, HeadingForm, HeadingSpan, InlineStyle, Length, ParagraphStyle, Scaled};
+use waritsuke_core::{
+    Direction, HeadingForm, HeadingPunctuation, HeadingSpan, InlineStyle, Length, ParagraphStyle, Scaled,
+};
 
 use crate::body::paragraph_style;
 use crate::dimen::{parse_length, parse_scaled};
@@ -24,6 +26,10 @@ pub(crate) struct HeadingSpec {
     pub subindent: Length,
     /// 別行見出しか同行見出しか。
     pub form: HeadingForm,
+    /// 見出しの中の約物の空き。
+    pub punct: HeadingPunctuation,
+    /// すぐ前が見出しのときの行取り。
+    pub afterlines: Option<u32>,
 }
 
 impl HeadingSpec {
@@ -91,6 +97,15 @@ impl HeadingSpec {
                     self.subsize = Some(s);
                 }
                 "subindent" => self.subindent = parse_length(value)?,
+                "punct" => {
+                    self.punct = match value {
+                        "half" => HeadingPunctuation::Normal,
+                        "quarter" => HeadingPunctuation::Quarter,
+                        "solid" => HeadingPunctuation::Solid,
+                        _ => return Err(format!("`punct` は `half`・`quarter`・`solid` のどれか：`{value}`")),
+                    }
+                }
+                "afterlines" => self.afterlines = Some(count("続けて掲げるときの行取りの行数")?),
                 "form" => {
                     self.form = match value {
                         "block" => HeadingForm::Block,
@@ -196,6 +211,8 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         subsize: None,
         subindent: Length::Zw(Scaled(65536 * 2)),
         form: HeadingForm::Block,
+        punct: HeadingPunctuation::Normal,
+        afterlines: None,
     }
 }
 
