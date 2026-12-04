@@ -13,6 +13,7 @@
 //! jafont = "fonts/ja.otf"
 //! font = "TeX Gyre Termes"
 //! fallback = "Noto Sans Symbols 2"
+//! face = sans latin bold "Noto Sans"
 //! ---
 //! \ruby{山茶花}{さざんか}の\ruby{親子}{おや|こ}。
 //! ```
@@ -26,7 +27,7 @@ mod front;
 
 use std::fmt;
 
-use waritsuke_core::{Block, Document, FontData, FontRule, FontSet, PageSpec, Settings, SourceSpan};
+use waritsuke_core::{Block, Document, FontData, FontRule, FontSet, PageSpec, Settings, SourceSpan, StyledFont};
 
 pub use fonts::{FontError, FontSpec, SystemFonts};
 
@@ -72,7 +73,7 @@ pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
 
 impl Manuscript {
     /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたフォントの指定（`jafont`、`font`、
-    /// `override`、`fallback`）を受け取り、フォントを返す。パスの解決（原稿の位置からの相対パス など）と名前の
+    /// `override`、`fallback`、`face`）を受け取り、フォントを返す。パスの解決（原稿の位置からの相対パス など）と名前の
     /// 検索は `load` の責務（ふつうは [`SystemFonts::load`]）。
     pub fn into_document<E>(self, mut load: impl FnMut(&FontSpec) -> Result<FontData, E>) -> Result<Document, E> {
         let f = self.front;
@@ -80,8 +81,22 @@ impl Manuscript {
             specs.into_iter().map(|r| Ok(FontRule { font: load(&r.font)?, chars: r.chars })).collect()
         };
         let (overrides, fallback) = (rules(f.overrides)?, rules(f.fallback)?);
-        let fonts =
-            FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces: Vec::new() };
+        let faces = f
+            .faces
+            .into_iter()
+            .map(|s| {
+                let font = load(&s.font)?;
+                Ok(StyledFont {
+                    family: s.family,
+                    weight: s.weight,
+                    width: s.width,
+                    shape: s.shape,
+                    script: s.script,
+                    font,
+                })
+            })
+            .collect::<Result<_, E>>()?;
+        let fonts = FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces };
         let settings = Settings {
             lang: f.lang,
             direction: f.direction,

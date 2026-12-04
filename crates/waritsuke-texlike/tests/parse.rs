@@ -636,3 +636,39 @@ fn notes() {
     );
     assert_eq!(s.notes.headnote.size, Scaled(45875));
 }
+
+#[test]
+fn inline_styles() {
+    use waritsuke_core::{FontShape, FontWeight, InlineStyle};
+    let d = doc(&format!(
+        "{FRONT}あ\\textbf{{い\\textit{{Ab}}}}う\\textstyle{{family=sans, size=1.5, raise=1pt}}{{\\ruby{{漢}}{{かん}}}}"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let styles: Vec<(&InlineKind, &InlineStyle)> = p.inlines.iter().map(|i| (&i.kind, &i.style)).collect();
+    assert_eq!(styles.len(), 5, "{styles:?}");
+    assert_eq!(styles[0].1, &InlineStyle::default());
+    assert_eq!(styles[1], (&t("い"), &InlineStyle { weight: FontWeight::BOLD, ..Default::default() }));
+    assert_eq!(styles[2].1, &InlineStyle { weight: FontWeight::BOLD, shape: FontShape::Italic, ..Default::default() });
+    assert_eq!(styles[3], (&t("う"), &InlineStyle::default()));
+    assert!(matches!(styles[4].0, InlineKind::Ruby(_)));
+    assert_eq!(
+        styles[4].1,
+        &InlineStyle {
+            family: "sans".into(),
+            size: Scaled(65536 * 3 / 2),
+            raise: Length::Abs(Sp(65536)),
+            ..Default::default()
+        }
+    );
+    assert!(!body_err("\\textstyle{shape=bold}{a}").is_empty());
+    assert!(!body_err("\\textstyle{color=red}{a}").is_empty());
+}
+
+#[test]
+fn front_matter_faces() {
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\n---\n本文";
+    let f = doc(src).settings.fonts;
+    assert_eq!(f.faces.len(), 2);
+    assert_eq!(f.faces[0].font.bytes(), b"S:700:false");
+    assert_eq!(f.faces[1].family, "sans");
+}

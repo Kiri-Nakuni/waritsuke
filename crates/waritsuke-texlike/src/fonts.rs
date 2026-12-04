@@ -27,7 +27,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use waritsuke_core::FontData;
+use waritsuke_core::{FontData, FontShape, FontWeight, FontWidth, Script};
 
 /// フォントの指定。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +60,69 @@ pub(crate) struct RuleSpec {
 pub(crate) fn parse_font(value: &str) -> Result<FontSpec, String> {
     let rule = parse_item(value, false)?;
     Ok(rule.font)
+}
+
+/// 書体のファミリーに属するフォント一つ（`face`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FaceSpec {
+    pub family: String,
+    pub script: Script,
+    pub weight: FontWeight,
+    pub width: FontWidth,
+    pub shape: FontShape,
+    pub font: FontSpec,
+}
+
+/// `face` の値：`ファミリー 文字の種類 [太さ] [italic|oblique] [width=幅] フォント`。文字の種類は `ja`（和文）か
+/// `latin`（欧文）。太さ・形はそのフォントの書体を宣言する（名前のフォントは、この太さ・形で探す）。
+///
+/// ```text
+/// face = sans ja "Noto Sans CJK JP"
+/// face = sans latin bold "Noto Sans"
+/// face = mono latin italic width=75 fonts/mono-ci.otf
+/// ```
+pub(crate) fn parse_face(value: &str) -> Result<FaceSpec, String> {
+    let (family, rest) = next_word(value);
+    if family.is_empty() || family.starts_with('"') {
+        return Err(format!("`face` の先頭はファミリーの名前：`{value}`"));
+    }
+    let (script, mut rest) = next_word(rest);
+    let script = match script {
+        "ja" => Script::Ja,
+        "latin" => Script::Latin,
+        _ => return Err(format!("`face` の文字の種類は `ja` か `latin`：`{script}`")),
+    };
+    let (mut weight, mut width, mut shape) = (FontWeight::REGULAR, FontWidth::NORMAL, FontShape::Upright);
+    loop {
+        let (w, after) = next_word(rest);
+        if let Some(n) = w.strip_prefix("width=") {
+            width = FontWidth(
+                n.parse().ok().filter(|n| (50..=200).contains(n)).ok_or_else(|| format!("幅は 50〜200：`{w}`"))?,
+            );
+        } else if w == "italic" {
+            shape = FontShape::Italic;
+        } else if w == "oblique" {
+            shape = FontShape::Oblique;
+        } else if let Some(n) = parse_weight(w) {
+            weight = FontWeight(n);
+        } else {
+            break;
+        }
+        rest = after;
+    }
+    let mut font = parse_font(rest)?;
+    if let FontSpec::Name { weight: w, italic, .. } = &mut font {
+        *w = weight.0;
+        *italic = shape != FontShape::Upright;
+    }
+    Ok(FaceSpec { family: family.to_owned(), script, weight, width, shape, font })
+}
+
+/// 先頭の空白で区切った語と、その後ろ（前の空白を除く）。
+fn next_word(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    let end = s.find(char::is_whitespace).unwrap_or(s.len());
+    (&s[..end], s[end..].trim_start())
 }
 
 /// `override` の値（フォント一つと範囲）を読む。
@@ -260,5 +323,23 @@ mod tests {
         assert_eq!(rs[1].font, FontSpec::Path("sym.otf".into()));
         assert_eq!(rs[2].chars, Some(vec!['\u{1F300}'..='\u{1FAFF}']));
         assert!(parse_rule("\"A\" U+309F-3041").is_err());
+    }
+
+    #[test]
+    fn faces() {
+        let f = parse_face("sans latin bold italic \"Noto Sans\"").unwrap();
+        assert_eq!(
+            (f.family.as_str(), f.script, f.weight, f.shape),
+            ("sans", Script::Latin, FontWeight::BOLD, FontShape::Italic)
+        );
+        assert_eq!(f.font, name("Noto Sans", 700, true));
+        let f = parse_face("mono ja width=75 fonts/m.otf").unwrap();
+        assert_eq!(
+            (f.width, f.weight, f.font),
+            (FontWidth(75), FontWeight::REGULAR, FontSpec::Path("fonts/m.otf".into()))
+        );
+        assert!(parse_face("sans greek \"A\"").is_err());
+        assert!(parse_face("\"A\"").is_err());
+        assert!(parse_face("sans ja bold fonts/a.otf").is_ok());
     }
 }

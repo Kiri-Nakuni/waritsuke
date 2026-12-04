@@ -57,6 +57,7 @@
 | `jafont` / `font` | フォント | （必須） | 和文 / 欧文のフォント |
 | `override` | フォントと範囲 | なし | 主のフォントより先に使うフォント。範囲の字だけに使う（範囲を書かなければ全部の字）。繰り返して書いた順に試す |
 | `fallback` | フォントと範囲の並び | なし | 主のフォントに字形がないときに使うフォント。カンマで区切り、書いた順に試す |
+| `face` | ファミリー、文字の種類、書体、フォント | なし | 書体（本文の `\textstyle` など）に使うフォント。一行に一つ書き、繰り返して足す（下を見よ） |
 
 フォントの値はパスか名前。`/`・`\` を含むか、拡張子が `.otf`・`.ttf`・`.ttc`・`.otc` ならパス（原稿からの相対
 パスも可）、それ以外はシステムのフォントの名前（ファミリー名か PostScript 名）。値の後ろに空白で区切って、
@@ -73,6 +74,21 @@ fallback = "Noto Sans Symbols 2", "Noto Color Emoji" U+1F300-1FAFF
 
 字ごとに、範囲に合う `override`、主のフォント（和文の部分は `jafont`、欧文の部分は `font`）、範囲に合う
 `fallback` の順に、字形を持つ最初のフォントで組む。
+
+`face` は `ファミリー 文字の種類 [太さ] [italic|oblique] [width=幅] フォント` の形で書く。文字の種類は `ja`（和文）
+か `latin`（欧文）、幅は `50`〜`200`（100 が普通の幅）。太さと形は、そのフォントがどの書体かの宣言で、名前の
+フォントはこの太さと形で探す。`jafont`・`font` は、ファミリーの名前が空の、太さ 400・普通の幅・直立の書体として
+扱う。
+
+```text
+face = sans ja "Noto Sans CJK JP"
+face = sans latin "Noto Sans"
+face = sans latin bold "Noto Sans"
+face = mono latin italic width=75 fonts/mono-ci.otf
+```
+
+本文で頼んだ書体がなければ、同じファミリーの中で、形（欧文だけ）・太さ・幅の順に近いものを使い、診断を返す。
+ファミリーが和文・欧文のどちらにもなければ、主のファミリーで組み、診断を返す。
 
 注（JLReq §4.2）の設定は、種類ごとに `footnote`・`endnote`・`sidenote`・`headnote` を前に付けたキーで書く（例：
 `endnotemark = interlinear`）。どれも省ける。
@@ -129,6 +145,8 @@ TeX・pTeX と同じ。
 | `\newpage`・`\newpage[recto]`・`\newpage[verso]`・`\newpage[column]` | 次を新しいページから始める（JLReq §4.1.4）：改ページ・改丁（奇数ページから）・偶数ページから・改段（新しい段から。1 段組では改ページ）。横組の段組では、改ページの前のページの各段の行数を揃える。前のページの末尾は空けておき、偶奇が合わなければ白ページ（ノンブルを置かない）を一つ入れる。ページの先頭・原稿の末尾の改ページと、`mode = unpaged` では何もしない。続けて書いたものは後のものを使う。引用の中には書けない |
 | `\newline` | 強制改行。前の行は空けずに組む（両端そろえの最終行と同じ）。段落の先頭・末尾の `\newline` と、続けて書いた二つ目以降は無視する |
 | `\noindent` | その段落の先頭行を字下げしない（`\para{first=0zw}` と同じ。`\para{first=…}` と一緒には書けない） |
+| `\textstyle{family=sans, weight=bold, width=75, shape=italic, size=1.2, raise=0.2zw}{中身}` | 書体（NFSS にならう）。キーはどれも省ける：`family`（`face` のファミリーの名前。`rm` は主のファミリー）、`weight`（`100`〜`900`・`regular`・`bold`）、`width`（`50`〜`200`）、`shape`（`upright`・`italic`・`oblique`）、`size`（今の字の大きさに掛ける比）、`raise`（行と直角の方向に動かす量。横組は上、縦組は右が正。今の量に足す）。中身は本文と同じに書け、入れ子にできる。字の大きさと位置を変えても行送りは変えず、隣の行に掛かれば診断を返す |
+| `\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt` | `\textstyle` の略記（`{中身}` だけを取る）：太さ 700・400、形 italic・oblique・upright、ファミリー 主・`sans`・`mono` |
 | `\kern{0.25zw}` | 明示的な空き（伸び縮みしない） |
 | `\ ` | 強制空白（和欧間の空きに足される） |
 | `\{ \} \| \/ \\` | エスケープ |

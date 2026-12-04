@@ -13,7 +13,7 @@ use waritsuke_core::{
 
 use crate::ParseError;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
-use crate::fonts::{FontSpec, RuleSpec, parse_font, parse_rule, parse_rules};
+use crate::fonts::{FaceSpec, FontSpec, RuleSpec, parse_face, parse_font, parse_rule, parse_rules};
 
 /// フロントマターの内容。フォントは指定（パスか名前）のまま持ち、文書を作るときに読み込む。
 #[derive(Debug)]
@@ -32,6 +32,7 @@ pub(crate) struct FrontMatter {
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
     pub fallback: Vec<RuleSpec>,
+    pub faces: Vec<FaceSpec>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -107,6 +108,7 @@ struct Raw {
     latin_font: Option<FontSpec>,
     overrides: Vec<RuleSpec>,
     fallback: Option<Vec<RuleSpec>>,
+    faces: Vec<FaceSpec>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -462,6 +464,11 @@ impl Raw {
                 Ok(())
             }
             "fallback" => put(&mut self.fallback, parse_rules(raw).map_err(&err)?, dup),
+            // 書体のフォントは一行に一つ。
+            "face" => {
+                self.faces.push(parse_face(raw).map_err(&err)?);
+                Ok(())
+            }
             _ => Err(err(format!("知らない設定：`{key}`"))),
         }
     }
@@ -619,6 +626,7 @@ impl Raw {
             latin_font,
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
+            faces: self.faces,
         }
     }
 }

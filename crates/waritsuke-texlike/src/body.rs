@@ -13,13 +13,17 @@
 //! - 環境：`\begin{quote}[size=0.8, leading=0.5zw, start=2zw, end=0zw]` 〜 `\end{quote}`（別行の引用。中は段落だけ）。
 //! - 命令：`\footnote{中身}`・`\endnote{中身}`・`\sidenote{中身}`・`\headnote{中身}`（注。中身は本文と同じに書け、空行で段落を分ける。
 //!   注の中に注は書けない）、`\endnotes`（ここに後注を置く）。
+//! - 命令：`\textstyle{family=sans, weight=bold, shape=italic, size=1.2, raise=0.2zw}{中身}`（書体。キーはどれも
+//!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
+//!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`）。中身は本文と同じに書け、入れ子にできる。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`。
 //! - 命令の引数の中に命令や `{` は書けない（入れ子は禁止）。例外は縦中横の中の `\ruby`。
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, Heading, HeadingSpan, Inline, InlineKind, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, SourceSpan, TcyPart,
+    Align, Block, Direction, FontShape, FontWeight, FontWidth, Heading, HeadingSpan, Inline, InlineKind, InlineStyle,
+    Length, Note, NoteKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
+    Scaled, SourceSpan, Sp, TcyPart,
 };
 
 use crate::ParseError;
@@ -334,6 +338,33 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.blocks.push(Block::Endnotes);
             Ok(())
         }
+        "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt" => {
+            let mut style = b.inline_style.clone();
+            if name == "textstyle" {
+                let arg = read_arg(sc, false)?.pieces.concat();
+                inline_style(&arg, &mut style).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            } else {
+                match name {
+                    "textbf" => style.weight = FontWeight::BOLD,
+                    "textmd" => style.weight = FontWeight::REGULAR,
+                    "textit" => style.shape = FontShape::Italic,
+                    "textsl" => style.shape = FontShape::Oblique,
+                    "textup" => style.shape = FontShape::Upright,
+                    "textrm" => style.family.clear(),
+                    "textsf" => style.family = "sans".into(),
+                    _ => style.family = "mono".into(),
+                }
+            }
+            let (from, to) = balanced_arg(sc)?;
+            // 中身は本文と同じに読み、書体だけを替える。
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
         "warichu" => {
             let arg = read_arg(sc, false)?;
             let text = arg.pieces.concat();
@@ -424,6 +455,59 @@ fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError>
         Some("naka") => Ok(Some(RubyPosition::Naka)),
         Some(value) => Err(ParseError::new(at, sc.pos, format!("ルビの位置は `kata` か `naka`：`{value}`"))),
     }
+}
+
+/// `\textstyle` の引数：`キー=値` をコンマで区切った列。`family`（ファミリーの名前。`rm` は主のファミリー）、
+/// `weight`（`100`〜`900`、`regular`、`bold`）、`width`（`50`〜`200`。100 が普通の幅）、`shape`
+/// （`upright`・`italic`・`oblique`）、`size`（今の大きさに掛ける倍率）、`raise`（行と直角の方向に動かす量。
+/// 横組では上、縦組では右が正。今の量に足す）。
+fn inline_style(arg: &str, style: &mut InlineStyle) -> Result<(), String> {
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let number = |lo: u16, hi: u16| {
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (lo..=hi).contains(n))
+                .ok_or_else(|| format!("`{key}` の値：`{value}`"))
+        };
+        match key {
+            "family" => style.family = if value == "rm" { String::new() } else { value.to_owned() },
+            "weight" => {
+                style.weight = match value {
+                    "regular" => FontWeight::REGULAR,
+                    "bold" => FontWeight::BOLD,
+                    _ => FontWeight(number(100, 900)?),
+                }
+            }
+            "width" => style.width = FontWidth(number(50, 200)?),
+            "shape" => {
+                style.shape = match value {
+                    "upright" => FontShape::Upright,
+                    "italic" => FontShape::Italic,
+                    "oblique" => FontShape::Oblique,
+                    _ => return Err(format!("`shape` は `upright`・`italic`・`oblique`：`{value}`")),
+                }
+            }
+            "size" => {
+                let k = parse_scaled(value)?;
+                style.size = Scaled(((i64::from(style.size.0) * i64::from(k.0)) >> 16) as i32);
+            }
+            "raise" => {
+                let r = parse_length(value)?;
+                style.raise = match (style.raise, r) {
+                    (Length::Abs(a), Length::Abs(b)) => Length::Abs(a + b),
+                    (Length::Abs(a), _) if a == Sp::ZERO => r,
+                    _ => return Err("`raise` を単位の違う量に重ねられない".into()),
+                };
+            }
+            _ => return Err(format!("知らないキー：`{key}`")),
+        }
+    }
+    Ok(())
 }
 
 /// `\para` の引数：`キー=値` をコンマで区切った列。キーは `align`（`justify`・`start`・`center`・`end`・
@@ -668,6 +752,8 @@ struct Builder {
     quote: Option<(Quote, usize, usize)>,
     /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。
     in_note: bool,
+    /// 今の書体（`\textstyle` などの中）。
+    inline_style: InlineStyle,
 }
 
 impl Builder {
@@ -708,7 +794,7 @@ impl Builder {
     fn push_inline(&mut self, kind: InlineKind, source: SourceSpan, first: Option<char>, last: Option<char>) {
         self.resolve_ws(first);
         self.flush_text();
-        self.inlines.push(Inline { kind, source, style: Default::default() });
+        self.inlines.push(Inline { kind, source, style: self.inline_style.clone() });
         self.last_char = last;
     }
 
@@ -718,7 +804,7 @@ impl Builder {
             self.inlines.push(Inline {
                 kind: InlineKind::Text(text),
                 source: self.text_span,
-                style: Default::default(),
+                style: self.inline_style.clone(),
             });
         }
     }

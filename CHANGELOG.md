@@ -3,6 +3,22 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+### 追加
+
+- 書体（NFSS にならう）：インライン要素ごとの書体 `Inline::style`（`InlineStyle`：ファミリー、太さ `FontWeight`、
+  幅 `FontWidth`、形 `FontShape`、字の大きさの比、行と直角の方向の位置 `raise`）。書体のフォントは
+  `FontSet::faces`（`StyledFont`：ファミリー、書体、文字の種類 `Script`）で宣言する。
+  - 頼んだ書体がなければ、同じファミリーの近いものか、主のファミリーで組み、診断を返す。
+  - 字の大きさと位置を変えても行送りは変えない。隣の行に掛かれば診断を返す。TeX のロゴのように、字を上下にずらして組める。
+- テスト用の記法：`\textstyle{…}{中身}` と略記 `\textbf`・`\textit`・`\textsf` など、フロントマターの `face`。
+
+### 変更（互換を壊す）
+
+- `Inline` にフィールド `style` を足した（`Inline::new(kind, source)` は既定の書体で作る）。`FontSet` に
+  フィールド `faces` を足した。
+
 ## 0.8.0（2026-12-05）
 
 ### 追加
