@@ -17,6 +17,8 @@
 //!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
 //!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`、`\textgt` は `gothic`、`\textmc` は主のファミリー）、
 //!   `\raise{長さ}{中身}`（`raise=長さ` の略記）。中身は本文と同じに書け、入れ子にできる。
+//! - 命令：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`（外部オブジェクト。`[…]` は
+//!   [`crate::object`]）、`\endoverlay{名前}`（後ろの全ページに描く重ねて描くものを終える）。
 //! - 添え字：`a^2`・`a_i`（直前の字が親文字）、`a^1_2`（上下に重ねる）、`a^1{}_2`（空の `{}` で区切って横に
 //!   並べる）、`^^1__2x`（x の前に付ける）、`{xy}^2`（`{}` でまとめた親文字）。添え字は一字か `{…}`。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`、`\^`、`\_`。
@@ -405,6 +407,43 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "注の中身が空"));
             }
             b.push_inline(InlineKind::Note(Note { kind, body }), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "object" | "blockobject" | "overlay" => {
+            use crate::object::{ObjectCommand, ObjectOptions};
+            let command = match name {
+                "object" => ObjectCommand::Inline,
+                "blockobject" => ObjectCommand::Block,
+                _ => ObjectCommand::Overlay,
+            };
+            let options = read_option(sc)?;
+            let key = read_arg(sc, false)?.pieces.concat();
+            let o =
+                ObjectOptions::parse(command, &key, options.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if command == ObjectCommand::Inline {
+                b.push_inline(InlineKind::Object(o.inline()), span(at, sc.pos), None, None);
+                return Ok(());
+            }
+            if b.quote.is_some() || b.in_note {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注の中に置けない")));
+            }
+            b.end_paragraph();
+            b.blocks.push(match command {
+                ObjectCommand::Block => Block::Object(o.block()),
+                _ => Block::Overlay(o.overlay()),
+            });
+            Ok(())
+        }
+        "endoverlay" => {
+            let name = read_arg(sc, false)?.pieces.concat();
+            if name.trim().is_empty() {
+                return Err(ParseError::new(at, sc.pos, "`\\endoverlay` の引数（名前）が空"));
+            }
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\endoverlay` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::OverlayEnd(name.trim().into()));
             Ok(())
         }
         "nofolio" => {
@@ -1131,7 +1170,7 @@ fn title_page_options(arg: &str) -> Result<(TitlePageKind, bool), String> {
 }
 
 impl Builder {
-    /// 扉を終える。中身は見出し・段落・空き行だけ。
+    /// 扉を終える。中身は見出し・段落・空き行・外部オブジェクト（重ねて描くものを含む）だけ。
     fn end_title_page(&mut self) -> Result<(), ParseError> {
         self.end_paragraph();
         let Some(t) = self.title_page.take() else { return Ok(()) };
@@ -1141,7 +1180,15 @@ impl Builder {
                 Block::Heading(h) => TitleItem::Heading(h),
                 Block::Paragraph(p) => TitleItem::Paragraph(p),
                 Block::BlankLines(n) => TitleItem::BlankLines(n),
-                _ => return Err(ParseError::new(t.at, t.end, "扉の中には見出し・段落・空き行だけを書く")),
+                Block::Object(o) => TitleItem::Object(o),
+                Block::Overlay(o) => TitleItem::Overlay(o),
+                _ => {
+                    return Err(ParseError::new(
+                        t.at,
+                        t.end,
+                        "扉の中には見出し・段落・空き行・外部オブジェクトだけを書く",
+                    ));
+                }
             });
         }
         self.blocks.push(Block::TitlePage(TitlePage { content, kind: t.kind, folio: t.folio }));

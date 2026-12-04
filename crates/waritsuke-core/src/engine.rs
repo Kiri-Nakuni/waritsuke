@@ -197,6 +197,7 @@ impl Engine {
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
+                Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
                 Block::Object(o) => order.push(Slot::Object(o)),
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
@@ -355,7 +356,8 @@ impl Engine {
         let mut title_start = 0;
         let mut no_folio: Vec<usize> = Vec::new();
         // 重ねて描くものと、その後ろの最初の要素の番号（文書の順）。
-        let mut overlays: Vec<(usize, &crate::Overlay)> = Vec::new();
+        // 重ねて描くものと、その終わり（`Err` は名前）。次の要素の番号と。
+        let mut overlays: Vec<(usize, Result<&crate::Overlay, &str>)> = Vec::new();
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
@@ -401,7 +403,11 @@ impl Engine {
                     continue;
                 }
                 Slot::Overlay(o) => {
-                    overlays.push((pieces.len(), o));
+                    overlays.push((pieces.len(), Ok(o)));
+                    continue;
+                }
+                Slot::OverlayEnd(name) => {
+                    overlays.push((pieces.len(), Err(name)));
                     continue;
                 }
                 Slot::Object(o) => {
@@ -746,12 +752,27 @@ impl Engine {
         // 重ねて描くものの、描くページ（文書の順）。
         let page_of = |n: usize| placed.get(n).map(|p| p.page).or(page_count.checked_sub(1));
         let mut overlays_of: Vec<Vec<&crate::Overlay>> = vec![Vec::new(); page_count];
+        // 後ろの全ページに描くもの（描き始めるページ）。
+        let mut repeating: Vec<(usize, &crate::Overlay)> = Vec::new();
         for &(n, o) in &overlays {
+            let o = match o {
+                Ok(o) => o,
+                Err(name) => {
+                    finish_repeating(&mut repeating, &mut overlays_of, Some(name), page_of(n).unwrap_or(page_count));
+                    continue;
+                }
+            };
             let page = match &o.anchor {
                 crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(p, _)| p),
                 _ => page_of(n),
             };
             match page {
+                Some(p) if o.repeat && matches!(o.anchor, crate::Anchor::Region(_)) => {
+                    if let Some(name) = o.object.name.as_deref() {
+                        finish_repeating(&mut repeating, &mut overlays_of, Some(name), p);
+                    }
+                    repeating.push((p, o));
+                }
                 Some(p) => overlays_of[p].push(o),
                 None => diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Input,
@@ -760,6 +781,7 @@ impl Engine {
                 }),
             }
         }
+        finish_repeating(&mut repeating, &mut overlays_of, None, page_count);
         let mut pages = Vec::with_capacity(page_count);
         for (page_no, mut items) in items_of.into_iter().enumerate() {
             let mut decorations = Vec::new();
@@ -849,7 +871,7 @@ fn object_lines(para: &Para, p: &Paragraph, set: &SetLine) -> u32 {
     para.units[set.start..=set.last]
         .iter()
         .filter_map(|u| match &p.inlines[u.inline as usize].kind {
-            InlineKind::Object(o) if o.flow == crate::ObjectFlow::Expand => Some(o.lines.max(1)),
+            InlineKind::Object(o) if o.wrap == crate::ObjectWrap::Expand => Some(o.lines.max(1)),
             _ => None,
         })
         .max()
@@ -1114,7 +1136,7 @@ impl Emit<'_> {
             let InlineKind::Object(o) = &p.inlines[u.inline as usize].kind else { continue };
             let extent = Sp(self.pitch.0 * (i64::from(o.lines.max(1)) - 1)) + ja_size;
             let at = origin + set.positions[n];
-            let later = o.flow == crate::ObjectFlow::RunAround;
+            let later = o.wrap == crate::ObjectWrap::RunAround;
             let rect = match (self.direction, later) {
                 (Direction::Yoko, false) => {
                     Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent }
@@ -1137,6 +1159,25 @@ impl Emit<'_> {
     }
 }
 
+/// 後ろの全ページに描く重ねて描くもの（描き始めるページ、もの）のうち、名前が `name` のもの（`None` なら全部）
+/// を、ページ `end` の前で終え、描くページの一覧に足す。
+fn finish_repeating<'a>(
+    repeating: &mut Vec<(usize, &'a crate::Overlay)>,
+    overlays_of: &mut [Vec<&'a crate::Overlay>],
+    name: Option<&str>,
+    end: usize,
+) {
+    repeating.retain(|&(from, o)| {
+        if name.is_some() && o.object.name.as_deref() != name {
+            return true;
+        }
+        for list in &mut overlays_of[from.min(end)..end] {
+            list.push(o);
+        }
+        false
+    });
+}
+
 /// 行の並びの元。
 enum Slot<'a> {
     /// 段落（`paragraphs` の番号）。
@@ -1146,6 +1187,8 @@ enum Slot<'a> {
     TitleEnd(&'a crate::TitlePage),
     /// 次の要素のページにノンブルを置かない。
     NoFolio,
+    /// 後ろの全ページに描く重ねて描くものの終わり（名前）。
+    OverlayEnd(&'a str),
     /// 重ねて描くもの（次の要素のページ）。
     Overlay(&'a crate::Overlay),
     /// ブロックの外部オブジェクト。

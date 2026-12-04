@@ -3,6 +3,31 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+### 追加
+
+- 外部オブジェクト（`Object`：描く側が解決する `key`、代替テキスト `alt`、名前 `name`）。core は中身の形式を知らず、
+  表示リストに `DisplayItem::Object`（`PlacedObject`：`key`、矩形、重なりの深さ）を出す。
+  - インライン：`InlineKind::Object`（`InlineObject`：行の方向の長さと、取る行数）。`ObjectWrap::Expand` は行送りを
+    広げ、`ObjectWrap::RunAround` は段落の先頭に置いて 2 行目からの行を箱の分だけ下げる（本文を回り込ませる）。
+    回り込ませる行はページで分けない。
+  - ブロック：`Block::Object`（`BlockObject`：行取りの行数、長さ、そろえ）。
+  - 重ねて描くもの：`Block::Overlay`（`Overlay`：ページの領域か名前の付いた外部オブジェクトの箱 `Anchor` に描く）。
+    重なりの順は `Layer`（本文の上か下か `Plane`、同じ面の中の高さ `level`、名前で指定する上下 `above`・`below`）から
+    ページごとに決め、矛盾があれば診断を返す。`Overlay::repeat` で後ろの全ページに描き、同じ名前の次のものか
+    `Block::OverlayEnd` で終える。
+  - 扉の中身 `TitleItem::Object`・`TitleItem::Overlay`。飾りからは `Canvas::object` で描く。
+- ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
+- テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
+- SVG の出力：外部オブジェクトを `<image>` で描く。
+
+### 変更（互換を壊す）
+
+- `Block` に `Overlay`・`OverlayEnd`・`Object` を、`TitleItem` に `Object`・`Overlay` を、`InlineKind` に `Object` を、
+  `DisplayItem` に `Object` を足した。`Page` にフィールド `regions` を足した。
+- `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
+
 ## 0.9.0（2026-12-05）
 
 ### 追加

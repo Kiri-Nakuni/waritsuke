@@ -846,3 +846,56 @@ fn title_page_and_nofolio() {
     assert!(t("\\begin{titlepage}[kind=quarter]\\heading{}扉\\end{titlepage}").is_err());
     assert!(t("\\begin{quote}\\nofolio\\end{quote}").is_err());
 }
+
+#[test]
+fn objects() {
+    use waritsuke_core::{Align, Anchor, ObjectWrap, Plane, Region, TitleItem};
+    let src = format!(
+        "{FRONT}\\object[lines=3, length=2zw, wrap=around, alt=\"図1, 地図\", name=map]{{fig/map.png}}本文\n\n\
+         \\blockobject[lines=4, align=start, alt=表]{{t.svg}}\
+         \\overlay[anchor=textblock, plane=under, level=-1, above=a b, repeat=true, name=hashira]{{h.png}}\
+         \\overlay[anchor=map]{{mark.png}}後\\endoverlay{{hashira}}\
+         \\begin{{titlepage}}\\overlay[anchor=column1]{{cover.png}}\\blockobject{{logo.png}}\\end{{titlepage}}"
+    );
+    let d = doc(&src);
+    let [
+        Block::Paragraph(p),
+        Block::Object(b),
+        Block::Overlay(h),
+        Block::Overlay(m),
+        Block::Paragraph(_),
+        Block::OverlayEnd(end),
+        Block::TitlePage(t),
+    ] = d.blocks.as_slice()
+    else {
+        panic!("{:?}", d.blocks);
+    };
+    let InlineKind::Object(o) = &p.inlines[0].kind else { panic!("{:?}", p.inlines) };
+    assert_eq!(
+        (o.object.key.as_str(), o.object.alt.as_str(), o.object.name.as_deref(), o.lines, o.length, o.wrap),
+        ("fig/map.png", "図1, 地図", Some("map"), 3, Length::Zw(Scaled(2 * 65536)), ObjectWrap::RunAround)
+    );
+    assert_eq!((b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align), ("t.svg", "表", 4, Align::Start));
+    assert_eq!(
+        (h.anchor.clone(), h.layer.plane, h.layer.level, h.repeat),
+        (Anchor::Region(Region::TextBlock), Plane::Under, -1, true)
+    );
+    assert_eq!(h.layer.above, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(m.anchor, Anchor::Object("map".into()));
+    assert_eq!(end, "hashira");
+    assert!(matches!(
+        t.content.as_slice(),
+        [TitleItem::Overlay(c), TitleItem::Object(_)] if c.anchor == Anchor::Region(Region::Column(0))
+    ));
+    // 既定：1 行、1 字、行送りを広げる。
+    let InlineKind::Object(o) = &body("\\object{a.png}")[0][0] else { panic!() };
+    assert_eq!((o.lines, o.length, o.wrap), (1, Length::Zw(Scaled::ONE), ObjectWrap::Expand));
+    let t = |body: &str| parse(&format!("{FRONT}{body}"));
+    // 命令に合わないキー、値の誤り、空のパス、引用の中のブロック。
+    assert!(t("\\object[align=start]{a.png}").is_err());
+    assert!(t("\\blockobject[wrap=around]{a.png}").is_err());
+    assert!(t("\\overlay[anchor=column0]{a.png}").is_err());
+    assert!(t("\\object[lines=0]{a.png}").is_err());
+    assert!(t("\\object{}").is_err());
+    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_err());
+}

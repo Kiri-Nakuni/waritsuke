@@ -185,7 +185,7 @@ pub(crate) struct Para {
     /// 字形ごとの、[`Para::text`] の中の文字列の範囲（[`crate::GlyphRun::glyph_text`] と同じ規則。同じクラスタの
     /// 二つ目以降は空）。
     pub glyph_text: Vec<(u32, u32)>,
-    /// 段落の先頭の、本文を回り込ませる外部オブジェクト（[`crate::ObjectFlow::RunAround`]）の行数と、2 行目から
+    /// 段落の先頭の、本文を回り込ませる外部オブジェクト（[`crate::ObjectWrap::RunAround`]）の行数と、2 行目から
     /// その行数の行までの下げ（1 行目の先頭の空きと箱の幅）。
     pub run_around: Option<(usize, Sp)>,
 }
@@ -475,7 +475,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     let mut para = b.finish(first_indent, p.style.align);
     for (idx, inline) in p.inlines.iter().enumerate() {
         let InlineKind::Object(o) = &inline.kind else { continue };
-        if o.flow != crate::ObjectFlow::RunAround || o.lines <= 1 {
+        if o.wrap != crate::ObjectWrap::RunAround || o.lines <= 1 {
             continue;
         }
         if idx == 0 && !para.units.is_empty() {

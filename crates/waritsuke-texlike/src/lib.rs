@@ -25,6 +25,7 @@ mod dimen;
 mod fonts;
 mod front;
 mod heading;
+mod object;
 mod style;
 
 use std::fmt;

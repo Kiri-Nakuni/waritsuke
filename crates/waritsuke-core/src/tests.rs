@@ -2480,6 +2480,7 @@ fn stack_depths() {
     use crate::{Layer, Plane};
     let layer = |plane, above: &[&str], below: &[&str]| Layer {
         plane,
+        level: 0,
         above: above.iter().map(|s| s.to_string()).collect(),
         below: below.iter().map(|s| s.to_string()).collect(),
     };
@@ -2528,7 +2529,8 @@ fn regions_and_overlays() {
         Block::Overlay(Overlay {
             object: obj(key, name),
             anchor,
-            layer: Layer { plane, above: vec![], below: below.iter().map(|s| s.to_string()).collect() },
+            layer: Layer { plane, below: below.iter().map(|s| s.to_string()).collect(), ..Layer::default() },
+            repeat: false,
         })
     };
     let blocks = vec![
@@ -2608,6 +2610,7 @@ fn block_objects() {
             object: obj("mark", None),
             anchor: Anchor::Object("fig".into()),
             layer: Layer::default(),
+            repeat: false,
         }),
         Block::Paragraph(para_of(vec![text("後")])),
         Block::TitlePage(TitlePage {
@@ -2616,6 +2619,7 @@ fn block_objects() {
                     object: obj("cover", None),
                     anchor: Anchor::Region(Region::Paper),
                     layer: Layer { plane: crate::Plane::Under, ..Layer::default() },
+                    repeat: false,
                 }),
                 TitleItem::Object(BlockObject {
                     object: obj("logo", None),
@@ -2661,7 +2665,7 @@ fn block_objects() {
 /// 端を字の行の枠の後ろの端に揃える。
 #[test]
 fn inline_objects_expand_the_line() {
-    use crate::{DisplayItem, InlineObject, Length, Object, ObjectFlow, Region};
+    use crate::{DisplayItem, InlineObject, Length, Object, ObjectWrap, Region};
     let Some(f) = fonts() else { return };
     let em = Sp(10 * 65536);
     let pitch = Sp(em.0 * 7 / 4);
@@ -2679,7 +2683,7 @@ fn inline_objects_expand_the_line() {
             object: Object { key: "eq".into(), ..Object::default() },
             length: Length::Zw(Scaled(2 * 65536)),
             lines: 2,
-            flow: ObjectFlow::Expand,
+            wrap: ObjectWrap::Expand,
         }));
         let blocks = vec![
             Block::Paragraph(para_of(vec![text("一")])),
@@ -2722,7 +2726,7 @@ fn inline_objects_expand_the_line() {
 /// 箱の行はページで分けない。
 #[test]
 fn inline_objects_run_around() {
-    use crate::{DisplayItem, InlineObject, Length, Object, ObjectFlow, Region};
+    use crate::{DisplayItem, InlineObject, Length, Object, ObjectWrap, Region};
     let Some(f) = fonts() else { return };
     let em = Sp(10 * 65536);
     let pitch = Sp(em.0 * 7 / 4);
@@ -2743,7 +2747,7 @@ fn inline_objects_run_around() {
                 object: Object { key: "fig".into(), ..Object::default() },
                 length: Length::Zw(Scaled(2 * 65536)),
                 lines: 3,
-                flow: ObjectFlow::RunAround,
+                wrap: ObjectWrap::RunAround,
             }));
             let mut blocks: Vec<Block> = (0..before).map(|_| Block::Paragraph(para_of(vec![text("前")]))).collect();
             blocks.push(Block::Paragraph(para_of(vec![object, text(body)])));
@@ -2799,4 +2803,58 @@ fn inline_objects_run_around() {
             }
         }
     }
+}
+
+/// 後ろの全ページに描く重ねて描くもの：同じ名前の次のものか `Block::OverlayEnd` のページの前まで。`level` は
+/// 同じ `plane` の中の高さ。
+#[test]
+fn repeating_overlays_and_levels() {
+    use crate::{Anchor, DisplayItem, Layer, Object, Overlay, Region};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 1,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let overlay = |key: &str, name: Option<&str>, level: i32, repeat: bool| {
+        Block::Overlay(Overlay {
+            object: Object { key: key.into(), name: name.map(Into::into), ..Object::default() },
+            anchor: Anchor::Region(Region::TextBlock),
+            layer: Layer { level, ..Layer::default() },
+            repeat,
+        })
+    };
+    let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    let blocks = vec![
+        overlay("h1", Some("h"), 0, true),
+        overlay("top", None, 5, false),
+        overlay("low", None, -5, false),
+        p("一"),
+        p("二"),
+        overlay("h2", Some("h"), 0, true),
+        overlay("x", Some("x"), 0, true),
+        p("三"),
+        Block::OverlayEnd("h".into()),
+        p("四"),
+        p("五"),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    let keys: Vec<Vec<String>> = l
+        .pages
+        .iter()
+        .map(|p| {
+            p.all_items()
+                .filter_map(|i| match i {
+                    DisplayItem::Object(o) => Some(o.key.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(keys, vec![v(&["low", "h1", "top"]), v(&["h1"]), v(&["h2", "x"]), v(&["x"]), v(&["x"])]);
 }

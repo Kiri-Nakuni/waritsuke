@@ -35,6 +35,9 @@ pub enum Block {
     /// 重ねて描く外部オブジェクト（[`Overlay`]）。本文の流れの中で場所を取らない。ページの領域に重ねるものは、
     /// 次のブロックの最初の行が載るページ（後ろにブロックがなければ最後のページ）に描く。
     Overlay(Overlay),
+    /// この名前の、後ろの全ページに描く重ねて描くもの（[`Overlay::repeat`]）を、次のブロックの最初の行が載る
+    /// ページから描かない。
+    OverlayEnd(String),
     /// ブロックの外部オブジェクト（[`BlockObject`]）。
     Object(BlockObject),
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
@@ -119,6 +122,9 @@ pub struct Overlay {
     pub object: Object,
     pub anchor: Anchor,
     pub layer: Layer,
+    /// 後ろの全ページにも描く（領域の `anchor` だけ）。同じ名前（[`Object::name`]）の次の重ねて描くものか
+    /// [`Block::OverlayEnd`] のページの前のページまで。
+    pub repeat: bool,
 }
 
 /// 重ねて描くものの矩形。
@@ -144,6 +150,8 @@ impl Default for Anchor {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Layer {
     pub plane: Plane,
+    /// 同じ `plane` の中での大まかな高さ。小さいものを下に描く。`above`・`below` と違い、矛盾しない。
+    pub level: i32,
     /// この名前のものより上に描く。
     pub above: Vec<String>,
     /// この名前のものより下に描く。
@@ -508,13 +516,13 @@ pub struct InlineObject {
     pub length: Length,
     /// 行送り方向に取る行数（0 は 1）。
     pub lines: u32,
-    pub flow: ObjectFlow,
+    pub wrap: ObjectWrap,
 }
 
 /// 2 行以上のインラインの外部オブジェクトの、行送り方向の扱い。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
-pub enum ObjectFlow {
+pub enum ObjectWrap {
     /// 置いた行の行送りを広げる（前の行との間を `lines - 1` 行分空ける）。
     #[default]
     Expand,

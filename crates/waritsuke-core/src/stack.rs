@@ -11,7 +11,7 @@ pub(crate) struct Node<'a> {
 /// `nodes`（文書の順）の深さを決める。本文の層を 0 とし、下に描くものから順に、本文より下は負、上は正の
 /// 連番にする。`is_text(name)` は、その名前が本文の層のもの（インライン・ブロックの外部オブジェクト）か。
 ///
-/// 上下の関係（`plane`、`above`、`below`）を辺とする有向グラフを、位相的に並べる。並べ方が複数あれば、文書の
+/// 上下の関係（`plane`、`level`、`above`、`below`）を辺とする有向グラフを、位相的に並べる。並べ方が複数あれば、文書の
 /// 順で前のもの（本文の層は最初）を先にする。閉路があれば（関係に矛盾があれば）、`plane` と文書の順で並べ、
 /// 二つ目の値を `true` にする。
 pub(crate) fn depths(nodes: &[Node<'_>], is_text: impl Fn(&str) -> bool) -> (Vec<i32>, bool) {
@@ -27,6 +27,12 @@ pub(crate) fn depths(nodes: &[Node<'_>], is_text: impl Fn(&str) -> bool) -> (Vec
         match node.layer.plane {
             Plane::Over => edges[TEXT].push(me),
             Plane::Under => edges[me].push(TEXT),
+        }
+        // 同じ `plane` の中では `level` の小さいものを下に（`plane` と合わせて矛盾しない）。
+        for (j, other) in nodes.iter().enumerate() {
+            if other.layer.plane == node.layer.plane && node.layer.level < other.layer.level {
+                edges[me].push(j + 1);
+            }
         }
         for other in node.layer.above.iter().filter_map(|x| resolve(x)) {
             edges[other].push(me);

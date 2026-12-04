@@ -31,7 +31,7 @@ pub use display::{
 };
 pub use doc::{
     Align, Anchor, Block, BlockObject, Document, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline,
-    InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object, ObjectFlow, Overlay, PageBreak, Paragraph,
+    InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object, ObjectWrap, Overlay, PageBreak, Paragraph,
     ParagraphStyle, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts, SourceSpan, Subtitle,
     TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
