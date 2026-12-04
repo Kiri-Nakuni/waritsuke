@@ -16,6 +16,7 @@ mod line;
 mod notes;
 mod page;
 mod para;
+mod parallel;
 mod ruby;
 mod settings;
 mod shape;
@@ -39,5 +40,6 @@ pub use settings::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
     GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineBreaking, LineSpacing, MarkPlacement,
     NoteNumberStyle, NoteNumbering, NoteReset, NoteStyle, Notes, Numbering, PageMode, PageSpec, Pagination, PaperSize,
-    RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, TcyFit,
+    ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Settings, SidenoteSide,
+    TcyFit,
 };

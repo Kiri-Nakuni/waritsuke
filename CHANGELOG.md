@@ -17,8 +17,14 @@
   最後の段落を追い込んで組み直して回さず、追い込めなければ前の行も一緒に回す
   （ページなしのモードでは文書の末尾にまとめる）。縦組の傍注（§4.2.6）は、見開きの合印の注を奇数ページの
   左端（段組では最後の段）にまとめて同じ形で置き、改ページの直前と文書の末尾では、偶数ページでも本文の後ろに
-  置いて空きを注の後ろに残す。表示リストの役割 `RunRole::NoteMark`。テスト用の記法 `\footnote`・`\endnote`・`\sidenote`・
-  `\endnotes` と、`footnote`・`endnote`・`sidenote` で始まるキー。
+  置いて空きを注の後ろに残す。並列注（§4.2.7：縦組の頭注 `NoteKind::Headnote`・脚注、横組の傍注）は、本文と
+  並ぶ領域に、合印のある行の始まりに揃えて置き（重なれば後ろへずらし、領域を越えれば前へ詰め、それでも入らない
+  分は次のページの領域の先頭へ）、天付き・番号の後ろ二分アキで組む。領域は `Notes::parallel`
+  （`ParallelNotes`：取る場所 `ParallelArea`（版面の中で本文の行長を縮める・版面の外の余白）、横組の傍注の側
+  `SidenoteSide`（小口・右）、字数、本文との空き）で、文書にその種類の注があるときだけ、文書の全体で一つ取る。
+  表示リストの役割 `RunRole::NoteMark`。テスト用の記法 `\footnote`・`\endnote`・`\sidenote`・`\headnote`・
+  `\endnotes` と、`footnote`・`endnote`・`sidenote`・`headnote` で始まるキー、`parallelarea`・`sidenoteside`・
+  `parallelchars`・`parallelgap`。
 - 設定 `Settings::focus_breaking`（`LineBreaking`）：プレビューで書いている途中の段落（`Mode::Preview` の
   `focus`）を貪欲法（既定）で組むか、段落最適化で組むか。テスト用の記法のキー `focusbreak`。
 

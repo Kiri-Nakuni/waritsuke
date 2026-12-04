@@ -6,8 +6,9 @@
 use waritsuke_core::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, GroupRubySpacing,
     HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking, LineSpacing, MarkPlacement,
-    NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination, PaperSize, Reduction, RubyLineEdge,
-    RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SourceSpan, Sp, TcyFit,
+    NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination, PaperSize, ParallelArea, Reduction,
+    RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, SidenoteSide, SourceSpan, Sp,
+    TcyFit,
 };
 
 use crate::ParseError;
@@ -128,11 +129,16 @@ struct Raw {
     ruby_line_edge: Option<RubyLineEdge>,
     /// `Some(None)` は `none`（空けない）。
     warichu_gap: Option<Option<Length>>,
-    /// 脚注・後注・傍注の順。
-    notes: [RawNote; 3],
+    /// 脚注・後注・傍注・頭注の順。
+    notes: [RawNote; 4],
+    /// 並列注の領域（`parallelarea`・`sidenoteside`・`parallelchars`・`parallelgap`）。
+    parallel_area: Option<ParallelArea>,
+    sidenote_side: Option<SidenoteSide>,
+    parallel_chars: Option<u32>,
+    parallel_gap: Option<Length>,
 }
 
-/// 注の一つの種類の設定（`footnote…`・`endnote…`・`sidenote…` のキー）。
+/// 注の一つの種類の設定（`footnote…`・`endnote…`・`sidenote…`・`headnote…` のキー）。
 #[derive(Default)]
 struct RawNote {
     mark: Option<MarkPlacement>,
@@ -220,7 +226,7 @@ impl Raw {
         let uint = || value.parse::<u32>().map_err(|_| err(format!("`{key}` は正の整数：`{value}`")));
         let abs = |v: &str| parse_abs(v).map_err(&err);
         let dup = || err(format!("`{key}` が二度指定された"));
-        for (k, kind) in ["footnote", "endnote", "sidenote"].into_iter().enumerate() {
+        for (k, kind) in ["footnote", "endnote", "sidenote", "headnote"].into_iter().enumerate() {
             if let Some(name) = key.strip_prefix(kind)
                 && let Some(result) = self.notes[k].read(name, key, value)
             {
@@ -332,6 +338,20 @@ impl Raw {
                 };
                 put(&mut self.reduction, m, dup)
             }
+            "parallelarea" => put(
+                &mut self.parallel_area,
+                choose(key, value, &[("textblock", ParallelArea::TextBlock), ("margin", ParallelArea::Margin)])
+                    .map_err(&err)?,
+                dup,
+            ),
+            "sidenoteside" => put(
+                &mut self.sidenote_side,
+                choose(key, value, &[("foreedge", SidenoteSide::ForeEdge), ("right", SidenoteSide::Right)])
+                    .map_err(&err)?,
+                dup,
+            ),
+            "parallelchars" => put(&mut self.parallel_chars, uint()?, dup),
+            "parallelgap" => put(&mut self.parallel_gap, parse_length(value).map_err(&err)?, dup),
             "focusbreak" => put(
                 &mut self.focus_breaking,
                 choose(key, value, &[("greedy", LineBreaking::Greedy), ("optimal", LineBreaking::Optimal)])
@@ -583,10 +603,16 @@ impl Raw {
             focus_breaking: self.focus_breaking.unwrap_or_default(),
             notes: {
                 let mut notes = Notes::for_direction(direction);
-                let [f, e, s] = self.notes;
+                let [f, e, s, h] = self.notes;
                 f.apply(&mut notes.footnote);
                 e.apply(&mut notes.endnote);
                 s.apply(&mut notes.sidenote);
+                h.apply(&mut notes.headnote);
+                let p = &mut notes.parallel;
+                p.area = self.parallel_area.unwrap_or(p.area);
+                p.side = self.sidenote_side.unwrap_or(p.side);
+                p.chars = self.parallel_chars.unwrap_or(p.chars);
+                p.gap = self.parallel_gap.unwrap_or(p.gap);
                 notes
             },
             ja_font,

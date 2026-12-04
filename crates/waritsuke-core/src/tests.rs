@@ -1857,3 +1857,94 @@ fn sidenotes() {
     let (p_last, ..) = glyph_of(&l, "参");
     assert_eq!(glyph_of(&l, "乙").0, p_last, "最後のページには、偶数・奇数に関わらず置く");
 }
+
+/// 並列注（JLReq §4.2.7）：横組の傍注は、小口側の領域に、合印のある行の始まりに揃えて置き、本文の行長を
+/// 領域と空きの分だけ短くする。余白に置くなら、本文の行長は変えない。縦組の頭注は版面の天、脚注は地に置く。
+#[test]
+fn parallel_notes() {
+    use crate::display::DisplayItem;
+    use crate::{Note, NoteKind, Pagination, ParallelArea, SidenoteSide};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let note = |kind, t: &str| Inline {
+        kind: InlineKind::Note(Note { kind, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+    };
+    let paged = |dir| PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(300 * pt), height: Sp(300 * pt) },
+        lines_per_page: 10,
+        head: Sp(20 * pt),
+        gutter: Sp(20 * pt),
+        pagination: Pagination::for_direction(dir),
+        columns: crate::Columns::default(),
+    };
+    // 本文の字の、行の方向の位置の範囲（最初の字の始まりと最後の字の始まり）。
+    let body_span = |l: &crate::Layout, yoko: bool| {
+        let pos: Vec<Sp> = l.pages[0]
+            .all_items()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs(r) if r.size == Sp(10 * pt) => {
+                    Some(r.glyphs.iter().map(move |g| if yoko { g.x } else { g.y }))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        (*pos.iter().min().unwrap(), *pos.iter().max().unwrap())
+    };
+
+    // 横組：1 ページ目は右ページなので、小口は右。合印は 3 行目。
+    let mut s = settings(f.clone(), Direction::Yoko, 20);
+    s.page.mode = paged(Direction::Yoko);
+    s.notes.parallel.chars = 5;
+    let blocks = |s: &Settings| {
+        let d = Document {
+            settings: s.clone(),
+            blocks: vec![Block::Paragraph(para_of(vec![
+                text(&"あ".repeat(45)),
+                text("壱"),
+                note(NoteKind::Sidenote, "甲乙"),
+            ]))],
+        };
+        Engine::new().layout(&d, Mode::Preview { focus: None })
+    };
+    let l = blocks(&s);
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, x_mark, y_mark, ..) = glyph_of(&l, "壱");
+    let (_, x_note, y_note, size_note, _) = glyph_of(&l, "甲");
+    let (_, right) = body_span(&l, true);
+    assert!(x_note > right, "本文の右に置く：{x_note:?} {right:?}");
+    assert!(x_mark < Sp(20 * pt + 10 * 20 * pt), "{x_mark:?}");
+    // 行の始まり（上端）を揃える：字の大きさの違いの分だけ、基準線がずれる。
+    let top = |y: Sp, size: Sp| y - size.scale(crate::Scaled(65536 * 88 / 100));
+    assert!((top(y_note, size_note) - top(y_mark, Sp(10 * pt))).0.abs() < 2 * pt, "{y_note:?} {y_mark:?}");
+    // 版面の中：本文の行長は 200 − 5×8 − 20 = 140 pt。
+    let (left, right) = body_span(&l, true);
+    assert!(right - left < Sp(140 * pt), "{left:?} {right:?}");
+    // 余白：本文の行長は 200 pt のまま、注は版面の外。右側に固定。
+    s.notes.parallel.area = ParallelArea::Margin;
+    s.notes.parallel.side = SidenoteSide::Right;
+    let l = blocks(&s);
+    let (left, right) = body_span(&l, true);
+    assert!(right - left > Sp(180 * pt), "{left:?} {right:?}");
+    assert!(glyph_of(&l, "甲").1 > Sp(20 * pt + 200 * pt), "版面の外");
+
+    // 縦組：頭注は天（本文の上）、脚注は地（本文の下）。
+    let mut s = settings(f, Direction::Tate, 20);
+    s.page.mode = paged(Direction::Tate);
+    s.notes.parallel.chars = 5;
+    let d = Document {
+        settings: s,
+        blocks: vec![Block::Paragraph(para_of(vec![
+            text("壱"),
+            note(NoteKind::Headnote, "甲"),
+            text("弐"),
+            note(NoteKind::Footnote, "乙"),
+        ]))],
+    };
+    let l = Engine::new().layout(&d, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (top_body, bottom_body) = body_span(&l, false);
+    assert!(glyph_of(&l, "甲").2 < top_body, "頭注は本文の上");
+    assert!(glyph_of(&l, "乙").2 > bottom_body, "脚注は本文の下");
+}

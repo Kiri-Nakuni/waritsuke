@@ -620,4 +620,19 @@ fn notes() {
     assert_eq!(s.notes.footnote.numbering.style, NoteNumberStyle::Symbols);
     // 縦組の既定の括弧。
     assert_eq!(s.notes.sidenote.numbering.label(1), "（1）");
+
+    // 頭注と並列注の領域。
+    let blocks = doc(&format!("{FRONT}猫\\headnote{{頭}}")).blocks;
+    let Block::Paragraph(p) = &blocks[0] else { panic!("{blocks:?}") };
+    assert!(p.inlines.iter().any(|i| matches!(&i.kind, InlineKind::Note(n) if n.kind == NoteKind::Headnote)));
+    let front = "---\nchars = 40\nbaselineskip = 1.75zw\njafont = ja.otf\nfont = latin.otf\n\
+                 mode = unpaged\nparallelarea = margin\nsidenoteside = right\nparallelchars = 18\nparallelgap = 3zw\n\
+                 headnotesize = 0.7\n---\n本文";
+    let s = doc(front).settings;
+    let p = &s.notes.parallel;
+    assert_eq!(
+        (p.area, p.side, p.chars, p.gap),
+        (waritsuke_core::ParallelArea::Margin, waritsuke_core::SidenoteSide::Right, 18, Length::Zw(Scaled(3 * 65536)))
+    );
+    assert_eq!(s.notes.headnote.size, Scaled(45875));
 }
