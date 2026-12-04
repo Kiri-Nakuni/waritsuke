@@ -2656,3 +2656,64 @@ fn block_objects() {
     assert_eq!(title[0].rect, l.pages[2].region(Region::Paper).unwrap());
     assert_eq!(title[1].rect.y, b.y + Sp(pitch.0 * 2));
 }
+
+/// インラインの外部オブジェクト：行の方向に指定の長さ、行送り方向に 2 行分。置いた行の行送りを広げ、箱の後ろの
+/// 端を字の行の枠の後ろの端に揃える。
+#[test]
+fn inline_objects_expand_the_line() {
+    use crate::{DisplayItem, InlineObject, Length, Object, ObjectFlow, Region};
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let pitch = Sp(em.0 * 7 / 4);
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), direction, 10);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: 8,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(direction),
+            columns: crate::Columns::default(),
+        };
+        let object = inline(InlineKind::Object(InlineObject {
+            object: Object { key: "eq".into(), ..Object::default() },
+            length: Length::Zw(Scaled(2 * 65536)),
+            lines: 2,
+            flow: ObjectFlow::Expand,
+        }));
+        let blocks = vec![
+            Block::Paragraph(para_of(vec![text("一")])),
+            Block::Paragraph(para_of(vec![text("あ"), object, text("い")])),
+            Block::Paragraph(para_of(vec![text("後")])),
+        ];
+        let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+        let b = l.pages[0].region(Region::TextBlock).unwrap();
+        let o = l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                DisplayItem::Object(o) => Some(o.clone()),
+                _ => None,
+            })
+            .expect("外部オブジェクト");
+        // 行送り方向の位置（横組は y、縦組は右からの距離）と行の方向の位置。
+        let block = |g: (usize, Sp, Sp, Sp, crate::Rotation)| match direction {
+            Direction::Yoko => (g.2, g.1),
+            Direction::Tate => (b.x + b.width - g.1, g.2),
+        };
+        let (one, a, after) = (block(glyph_of(&l, "一")), block(glyph_of(&l, "あ")), block(glyph_of(&l, "後")));
+        // あ の行は 2・3 行目の行取りで、字は 3 行目。後 は 4 行目。
+        assert_eq!((a.0 - one.0, after.0 - one.0), (Sp(pitch.0 * 2), Sp(pitch.0 * 3)), "{direction:?}");
+        // 箱：2・3 行目（行送り方向に 1 行送り + 1 字）、あ の後ろ（字下げ 1 字 + あ）から 2 字。
+        let (len, ext) = (Sp(em.0 * 2), pitch + em);
+        match direction {
+            Direction::Yoko => {
+                assert_eq!((o.rect.y, o.rect.height, o.rect.width), (b.y + pitch, ext, len));
+                assert_eq!(o.rect.x, b.x + em + em);
+            }
+            Direction::Tate => {
+                assert_eq!((o.rect.x + o.rect.width, o.rect.width, o.rect.height), (b.x + b.width - pitch, ext, len));
+                assert_eq!(o.rect.y, b.y + em + em);
+            }
+        }
+    }
+}

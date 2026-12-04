@@ -306,7 +306,12 @@ impl<'a> Canvas<'a> {
             Direction::Yoko => (x, y + half),
             Direction::Tate => (y, x + half),
         };
-        let emit = Emit { direction: text.direction, connect_dashes: self.s.rules.connect_dashes, fonts: self.fonts };
+        let emit = Emit {
+            direction: text.direction,
+            connect_dashes: self.s.rules.connect_dashes,
+            fonts: self.fonts,
+            pitch: text.ja_size,
+        };
         emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
     }
 

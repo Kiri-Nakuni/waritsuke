@@ -495,6 +495,29 @@ pub enum InlineKind {
     /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
     /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
     Note(Note),
+    /// インラインの外部オブジェクト（[`InlineObject`]）。
+    Object(InlineObject),
+}
+
+/// インラインの外部オブジェクト（インラインの数式・画像、JLReq §3.7）：行の方向に `length`、行送り方向に基本
+/// 版面の `lines` 行分（行取り）の大きさを取る箱。箱の行送り方向の後ろの端（横組は下、縦組は左）を、置いた行の
+/// 字の枠の後ろの端に揃え、前の行の側へ広げる。字間は漢字等（cl-19）と同じに扱い、中で改行しない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineObject {
+    pub object: Object,
+    pub length: Length,
+    /// 行送り方向に取る行数（0 は 1）。
+    pub lines: u32,
+    pub flow: ObjectFlow,
+}
+
+/// 2 行以上のインラインの外部オブジェクトの、行送り方向の扱い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum ObjectFlow {
+    /// 置いた行の行送りを広げる（前の行との間を `lines - 1` 行分空ける）。
+    #[default]
+    Expand,
 }
 
 /// 注。

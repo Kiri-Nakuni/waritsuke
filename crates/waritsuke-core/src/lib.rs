@@ -31,9 +31,9 @@ pub use display::{
 };
 pub use doc::{
     Align, Anchor, Block, BlockObject, Document, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline,
-    InlineKind, InlineStyle, Layer, Note, NoteKind, Object, Overlay, PageBreak, Paragraph, ParagraphStyle, Plane,
-    Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts, SourceSpan, Subtitle, TcyPart, TitleItem,
-    TitlePage, TitlePageKind,
+    InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object, ObjectFlow, Overlay, PageBreak, Paragraph,
+    ParagraphStyle, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts, SourceSpan, Subtitle,
+    TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

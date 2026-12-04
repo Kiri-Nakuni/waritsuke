@@ -445,6 +445,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
             InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
+            InlineKind::Object(o) => {
+                let width = cx.resolve(o.length).max(Sp::ZERO);
+                let unit = Unit { width, glyphs: 0..0, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+                let class = Class::IDEOGRAPHIC;
+                b.push_atom(unit, class, class, cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
+            }
         }
         if styled {
             b.raise(&inline.style, first_glyph, idx);

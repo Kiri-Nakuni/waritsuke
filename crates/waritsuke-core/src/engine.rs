@@ -438,7 +438,11 @@ impl Engine {
             match kind {
                 Kind::Body => {
                     piece_notes.extend(set_lines.iter().map(notes_of));
-                    pieces.extend(set_lines.iter().map(|_| body));
+                    let p = paragraphs[i].0;
+                    pieces.extend(set_lines.iter().map(|set| Piece {
+                        extent: geometry.block_extent(object_lines(para, p, set) as usize),
+                        ..body
+                    }));
                     rows.extend(set_lines.into_iter().map(|set| Row::Line(i, set)));
                 }
                 Kind::Quote(q) => {
@@ -454,7 +458,9 @@ impl Engine {
                     for (j, set) in set_lines.into_iter().enumerate() {
                         piece_notes.push(notes_of(&set));
                         let gap = if first && j == 0 { geometry.leading() } else { leading };
-                        pieces.push(Piece { extent: size, gap, on_grid: false, ..body });
+                        let extra = geometry.block_extent(object_lines(para, paragraphs[i].0, &set) as usize)
+                            - geometry.ja_size();
+                        pieces.push(Piece { extent: size + extra, gap, on_grid: false, ..body });
                         rows.push(Row::Line(i, set));
                     }
                 }
@@ -604,7 +610,8 @@ impl Engine {
         }
 
         // 表示リストを作る。
-        let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces };
+        let pitch = geometry.block_extent(2) - geometry.ja_size();
+        let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces, pitch };
         // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
         let mut named: HashMap<&str, (usize, Rect)> = HashMap::new();
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
@@ -651,10 +658,18 @@ impl Engine {
                             text: HeadingMark::text_of(&h.paragraph),
                         });
                     }
-                    let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent.half());
-                    let para = &self.paras[&keys[*pi].0].value;
+                    // 字の行は要素の最後の行（前は、何行かを取る外部オブジェクトの分）。
                     let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
-                    emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, items);
+                    let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent - size.half());
+                    let para = &self.paras[&keys[*pi].0].value;
+                    let p = paragraphs[*pi].0;
+                    for (inline, rect) in emit.line(para, p, set, (origin + shapes[*pi].1, center), size, items) {
+                        if let InlineKind::Object(o) = &p.inlines[inline as usize].kind
+                            && let Some(name) = &o.object.name
+                        {
+                            named.entry(name.as_str()).or_insert((page_no, rect));
+                        }
+                    }
                 }
                 Row::Heading { para: pi, lines, sub } => {
                     let Kind::Heading(h) = paragraphs[*pi].1 else { unreachable!("見出しの行の並び") };
@@ -815,6 +830,18 @@ impl Engine {
     }
 }
 
+/// 行 `set` の中のインラインの外部オブジェクトが取る行数の最大（なければ 1）。
+fn object_lines(para: &Para, p: &Paragraph, set: &SetLine) -> u32 {
+    para.units[set.start..=set.last]
+        .iter()
+        .filter_map(|u| match &p.inlines[u.inline as usize].kind {
+            InlineKind::Object(o) => Some(o.lines.max(1)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(1)
+}
+
 /// 確定した行の並び（ページに分ける前）。
 enum Row<'a> {
     /// 段落の行（段落の番号）。
@@ -934,11 +961,14 @@ pub(crate) struct Emit<'a> {
     /// 続くダッシュの間を罫で埋めるか（[`Rules::connect_dashes`]）。
     pub connect_dashes: bool,
     pub fonts: &'a Fonts<'a>,
+    /// 基本版面の行送り（何行かを取るインラインの外部オブジェクトの大きさ）。
+    pub pitch: Sp,
 }
 
 impl Emit<'_> {
-    /// 確定した行一つの字形と罫を足す。`origin` は行頭の行の方向の位置、`center` は行の中心線、`ja_size` はその
-    /// 段落の和文の字の大きさ（割注の組み直しに使う）。
+    /// 確定した行一つの字形と罫、インラインの外部オブジェクトを足し、置いた外部オブジェクト（インライン要素の
+    /// 番号と矩形）を返す。`origin` は行頭の行の方向の位置、`center` は行の中心線、`ja_size` はその段落の和文の
+    /// 字の大きさ（割注の組み直しと、外部オブジェクトの揃えに使う）。
     pub fn line(
         &self,
         para: &Para,
@@ -947,7 +977,7 @@ impl Emit<'_> {
         (origin, center): (Sp, Sp),
         ja_size: Sp,
         items: &mut Vec<DisplayItem>,
-    ) {
+    ) -> Vec<(u32, Rect)> {
         // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
         let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
         shifts.extend(para::warichu_layout(para, set.start, set.last, &set.positions, self.direction, ja_size));
@@ -1061,6 +1091,25 @@ impl Emit<'_> {
         }
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
         items.extend(rules.into_iter().map(DisplayItem::Rule));
+        // インラインの外部オブジェクト：行の字の枠の後ろの端に揃え、前の行の側へ `lines` 行分。
+        let mut placed = Vec::new();
+        for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
+            let InlineKind::Object(o) = &p.inlines[u.inline as usize].kind else { continue };
+            let extent = Sp(self.pitch.0 * (i64::from(o.lines.max(1)) - 1)) + ja_size;
+            let at = origin + set.positions[n];
+            let rect = match self.direction {
+                Direction::Yoko => Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent },
+                Direction::Tate => Rect { x: center - ja_size.half(), y: at, width: extent, height: u.width },
+            };
+            items.push(DisplayItem::Object(crate::PlacedObject {
+                key: o.object.key.clone(),
+                alt: o.object.alt.clone(),
+                rect,
+                depth: 0,
+            }));
+            placed.push((u.inline, rect));
+        }
+        placed
     }
 }
 
