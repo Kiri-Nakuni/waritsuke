@@ -20,9 +20,9 @@ pub(crate) struct Prepared {
     footnote_ids: Vec<Vec<Option<usize>>>,
     /// [`Block::Endnotes`] ごと（出てくる順）と、最後に文書の末尾に置く後注。置く後注がなければ `None`。
     endnotes: Vec<Option<Quote>>,
-    /// 脚注の領域に置く脚注（横組のページありのモード）。
+    /// 注の領域に置く注（横組の脚注・縦組の傍注。ページありのモード）。
     footnotes: Vec<Quote>,
-    /// ページなしのモードの脚注：文書の末尾に、後注の後ろにまとめて置く。
+    /// ページなしのモードの、注の領域に置く種類の注：文書の末尾に、後注の後ろにまとめて置く。
     trailing_footnotes: Option<Quote>,
 }
 
@@ -62,9 +62,11 @@ pub(crate) fn prepare(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Prepared {
     let notes = &doc.settings.notes;
-    // 脚注の領域は横組のページありのモードだけ（縦組の脚注・傍注、横組の傍注は v0.8.0 の作業中）。
+    // 注の領域に置くのは、横組の脚注（§4.2.5）と縦組の傍注（§4.2.6）。縦組の脚注・横組の傍注（§4.2.7）は
+    // v0.8.0 の作業中。
     let paged = matches!(doc.settings.page.mode, PageMode::Paged { .. });
-    let yoko = doc.settings.direction == crate::Direction::Yoko;
+    let area = area_kind(doc.settings.direction);
+    let area_style = notes.style(area);
     let block = |style: &NoteStyle, items: &mut Vec<(u32, &Inline, &Note)>| {
         note_block(doc, style, items, measure, ja_size, &resolve)
     };
@@ -102,15 +104,15 @@ pub(crate) fn prepare(
                 let mut id = None;
                 match note.kind {
                     NoteKind::Endnote => st.endnotes.push((*c, inline, note)),
-                    NoteKind::Footnote if yoko && paged => {
+                    k if k == area && paged => {
                         id = Some(footnotes.len());
-                        footnotes.extend(block(&notes.footnote, &mut vec![(*c, inline, note)]));
+                        footnotes.extend(block(area_style, &mut vec![(*c, inline, note)]));
                     }
-                    NoteKind::Footnote if yoko => st.footnotes.push((*c, inline, note)),
+                    k if k == area => st.footnotes.push((*c, inline, note)),
                     NoteKind::Footnote | NoteKind::Sidenote => diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Input,
                         source: inline.source,
-                        message: "縦組の脚注と傍注の本文はまだ置けない（合印だけを置く）".into(),
+                        message: "縦組の脚注と横組の傍注の本文はまだ置けない（合印だけを置く）".into(),
                     }),
                 }
                 ids.push(id);
@@ -127,7 +129,7 @@ pub(crate) fn prepare(
         }
     }
     endnotes.push(block(&notes.endnote, &mut st.endnotes));
-    let trailing_footnotes = block(&notes.footnote, &mut st.footnotes);
+    let trailing_footnotes = block(area_style, &mut st.footnotes);
     Prepared { numbers: st.numbers, footnote_ids: st.ids, endnotes, footnotes, trailing_footnotes }
 }
 
@@ -140,6 +142,14 @@ struct State<'a> {
     /// まだ置いていない後注と、ページなしのモードの脚注（番号、合印、注）。
     endnotes: Vec<(u32, &'a Inline, &'a Note)>,
     footnotes: Vec<(u32, &'a Inline, &'a Note)>,
+}
+
+/// 注の領域（ページ組版が段の末尾に置く領域）に置く注の種類：横組は脚注、縦組は傍注。
+pub(crate) fn area_kind(direction: crate::Direction) -> NoteKind {
+    match direction {
+        crate::Direction::Yoko => NoteKind::Footnote,
+        crate::Direction::Tate => NoteKind::Sidenote,
+    }
 }
 
 const KINDS: [NoteKind; 3] = [NoteKind::Footnote, NoteKind::Endnote, NoteKind::Sidenote];

@@ -82,6 +82,10 @@ pub(crate) struct Footnotes<'a> {
     /// 罫の太さと、罫と最初の行の間の空き。
     pub rule: Sp,
     pub rule_gap: Sp,
+    /// 見開きごとに置くか（縦組の傍注、§4.2.6）。置くのは見開きの奇数ページ（表）の最後の段だけで、ほかの段・
+    /// ページの注はそこまで回す。改ページの直前では、奇数・偶数に関わらずその段の本文の後ろに置き、空きは注の
+    /// 後ろに残す（入りきらなければ次のページの先頭から置く）。
+    pub spread: bool,
 }
 
 /// 脚注の一行を置いた場所（脚注の番号と、その中の行の番号）。
@@ -280,14 +284,21 @@ impl<'a> Geometry<'a> {
         }
         // 最終ページも、改ページの直前のページと同じに扱う（§4.1.5）。
         flow.close_band_for_break(pieces.len());
+        flow.settle_spread(false);
         flow.flush_foot();
+        if flow.foot.spread && !flow.carry.is_empty() {
+            // 見開きの注の領域にも入りきらなかった注：次のページの先頭から置く。
+            (flow.page, flow.column, flow.end, flow.floor) = (flow.page + 1, 0, None, None);
+            flow.settle_spread(true);
+        }
         // 回した脚注の行は、後ろの段・ページに置く。
-        while !flow.col_lines.is_empty() {
+        while !flow.carry.is_empty() {
             if flow.column + 1 < self.columns {
                 flow.column += 1;
             } else {
                 (flow.page, flow.column) = (flow.page + 1, 0);
             }
+            flow.pull_carry();
             flow.flush_foot();
         }
         flow.out
@@ -362,6 +373,7 @@ impl Flow<'_, '_> {
                 _ => {
                     if !self.page_is_empty() {
                         self.close_band_for_break(n);
+                        self.settle_spread(false);
                         self.new_page(n);
                     }
                     while !g.parity_fits(self.page, b) {
@@ -373,7 +385,7 @@ impl Flow<'_, '_> {
         if piece.span && g.columns > 1 {
             return self.place_span(n);
         }
-        let mut new: Vec<(usize, usize)> = self
+        let all: Vec<(usize, usize)> = self
             .foot
             .of_piece
             .get(n)
@@ -382,6 +394,9 @@ impl Flow<'_, '_> {
             .flat_map(|&note| (0..self.foot.lines[note]).map(move |line| (note, line)))
             .collect();
         loop {
+            // 注の領域のない段では、注を領域のある段まで回す（段・ページを移るたびに決め直す）。
+            let area = self.at_area();
+            let mut new = if area { all.clone() } else { Vec::new() };
             let start = self.start_of(&piece);
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
@@ -407,6 +422,9 @@ impl Flow<'_, '_> {
                 self.end = Some(end);
                 self.col_lines.extend_from_slice(&new[..k]);
                 self.carry.extend(&new[k..]);
+                if !area {
+                    self.carry.extend(&all);
+                }
                 return;
             }
             self.next_column(n, overflow && !piece.keep_with_body);
@@ -458,10 +476,53 @@ impl Flow<'_, '_> {
                 self.out.foot_lines.push(FootLine { note, line, at: at(first + Sp(pitch.0 * k as i64)) });
             }
         }
-        while !self.carry.is_empty() && self.reserve(self.col_lines.len() + 1) <= capacity {
+    }
+
+    /// 新しい段の始まりに、回した注の行を入るだけ取る（注の領域のある段だけ）。
+    fn pull_carry(&mut self) {
+        let capacity = self.g.capacity();
+        while self.at_area() && !self.carry.is_empty() && self.reserve(self.col_lines.len() + 1) <= capacity {
             let l = self.carry.pop_front().expect("空でない");
             self.col_lines.push(l);
         }
+    }
+
+    /// 今の段に注の領域があるか：見開きごとなら、奇数ページ（表）の最後の段だけ。
+    fn at_area(&self) -> bool {
+        !self.foot.spread || (self.column + 1 == self.g.columns && self.g.place(self.page).is_none_or(|p| p.is_recto()))
+    }
+
+    /// 見開きごとの注で、改ページの直前（と文書の末尾）：回している注を、今の段の本文の後ろに置く（空きは注の
+    /// 後ろに残す）。入りきらない行は、次のページの先頭から置く。
+    /// `force` なら、注の領域のある段でも置く。
+    fn settle_spread(&mut self, force: bool) {
+        if !self.foot.spread || (self.at_area() && !force) || self.carry.is_empty() {
+            return;
+        }
+        let (f, capacity) = (self.foot, self.g.capacity());
+        let pitch = f.extent + f.leading;
+        let mut first = self.end.or(self.floor).map(|e| e + self.g.leading());
+        while !self.carry.is_empty() {
+            let start = first.unwrap_or(Sp::ZERO) + f.rule + f.rule_gap;
+            let room =
+                if capacity < start + f.extent { 0 } else { ((capacity - start - f.extent).0 / pitch.0) as usize + 1 };
+            if room == 0 && first.is_some() {
+                self.page += 1;
+                (self.column, first) = (0, None);
+                continue;
+            }
+            let at = |start| Placed { page: self.page, column: self.column, start };
+            self.out.foot_rules.push(at(start - f.rule_gap - f.rule));
+            for k in 0..room.max(1) {
+                let Some((note, line)) = self.carry.pop_front() else { break };
+                self.out.foot_lines.push(FootLine { note, line, at: at(start + Sp(pitch.0 * k as i64)) });
+            }
+            if !self.carry.is_empty() {
+                self.page += 1;
+                (self.column, first) = (0, None);
+            }
+        }
+        (self.end, self.floor) = (None, None);
     }
 
     /// 今の段の空き（`end`、なければ `floor`）の後ろに `piece` を置く位置。
@@ -493,6 +554,7 @@ impl Flow<'_, '_> {
         if self.column + 1 < self.g.columns {
             self.flush_foot();
             (self.column, self.end, self.column_first) = (self.column + 1, None, n);
+            self.pull_carry();
         } else {
             self.new_page(n);
         }
@@ -503,6 +565,7 @@ impl Flow<'_, '_> {
         self.page += 1;
         (self.column, self.floor, self.end) = (0, None, None);
         (self.band_first, self.column_first) = (n, n);
+        self.pull_carry();
     }
 
     /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。

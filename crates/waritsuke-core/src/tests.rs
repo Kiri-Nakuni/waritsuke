@@ -1810,3 +1810,50 @@ fn footnotes() {
     assert_eq!((glyph_of(&l, "乙").0, glyph_of(&l, "終").0), (0, 0));
     assert_eq!(l.pages.len(), 1);
 }
+
+/// 縦組の傍注（JLReq §4.2.6）：見開きの奇数ページの左端にまとめ、偶数ページの注もそこへ回す。最後のページ
+/// では、偶数ページでも本文の後ろに置く。
+#[test]
+fn sidenotes() {
+    use crate::{Note, NoteKind, Pagination};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let mut s = settings(f, Direction::Tate, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * pt), height: Sp(200 * pt) },
+        lines_per_page: 6,
+        head: Sp(10 * pt),
+        gutter: Sp(10 * pt),
+        pagination: Pagination::for_direction(Direction::Tate),
+        columns: crate::Columns::default(),
+    };
+    let sidenote = |t: &str| Inline {
+        kind: InlineKind::Note(Note { kind: NoteKind::Sidenote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+    };
+    let fill = || Block::Paragraph(para_of(vec![text(&"あ".repeat(50))]));
+    // 1 ページ目（奇数）は 5 行、2 ページ目（偶数）に「弐」と傍注、3 ページ目（奇数）に続き、4 ページ目に「参」。
+    let blocks = vec![
+        fill(),
+        Block::Paragraph(para_of(vec![text("弐"), sidenote("甲")])),
+        fill(),
+        fill(),
+        Block::Paragraph(para_of(vec![text("参"), sidenote("乙")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (p_mark, ..) = glyph_of(&l, "弐");
+    let (p_note, x_note, ..) = glyph_of(&l, "甲");
+    assert_eq!((p_mark, p_note), (1, 2), "偶数ページの傍注は、同じ見開きの奇数ページに置く");
+    let body_left = l.pages[2]
+        .all_items()
+        .filter_map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) if r.size == Sp(10 * pt) => r.glyphs.iter().map(|g| g.x).min(),
+            _ => None,
+        })
+        .min()
+        .expect("本文がある");
+    assert!(x_note < body_left, "本文の左に置く：{x_note:?} {body_left:?}");
+    let (p_last, ..) = glyph_of(&l, "参");
+    assert_eq!(glyph_of(&l, "乙").0, p_last, "最後のページには、偶数・奇数に関わらず置く");
+}

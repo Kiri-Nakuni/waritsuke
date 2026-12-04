@@ -362,7 +362,7 @@ impl Engine {
             .collect();
         let tight_lines: Vec<Option<usize>> =
             foot_tight.iter().map(|t| t.as_ref().map(|(_, kept, l)| kept + l.len())).collect();
-        let footnote = &s.notes.footnote;
+        let footnote = s.notes.style(crate::notes::area_kind(s.direction));
         let foot_scale = if footnote.size.0 > 0 { footnote.size } else { Scaled::ONE };
         let foot_size = s.ja_font_size().scale(foot_scale);
         let foot_leading = match footnote.leading {
@@ -378,6 +378,7 @@ impl Engine {
             // 表罫（0.1 mm）。罫と脚注の間は、脚注の行間よりやや広く（1.5 倍）。
             rule: Sp(18647),
             rule_gap: foot_leading.scale(Scaled(65536 * 3 / 2)),
+            spread: s.direction == Direction::Tate,
         };
         let paginated = geometry.paginate(&pieces, keep_at_verso, &foot);
         let placed = &paginated.placed;
