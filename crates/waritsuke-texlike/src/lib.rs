@@ -24,6 +24,8 @@ mod body;
 mod dimen;
 mod fonts;
 mod front;
+mod heading;
+mod style;
 
 use std::fmt;
 
@@ -67,7 +69,7 @@ pub struct Manuscript {
 pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
     let (front, body_start) = front::parse(src)?;
     let mut errors = Vec::new();
-    let blocks = body::parse(src, body_start, front.direction, &mut errors);
+    let blocks = body::parse(src, body_start, &front.headings, &mut errors);
     if errors.is_empty() { Ok(Manuscript { front, blocks }) } else { Err(errors) }
 }
 

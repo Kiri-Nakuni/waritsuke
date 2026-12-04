@@ -14,6 +14,7 @@ use waritsuke_core::{
 use crate::ParseError;
 use crate::dimen::{parse_abs, parse_length, parse_scaled};
 use crate::fonts::{FaceSpec, FontSpec, RuleSpec, parse_face, parse_font, parse_rule, parse_rules};
+use crate::heading::HeadingLevels;
 
 /// フロントマターの内容。フォントは指定（パスか名前）のまま持ち、文書を作るときに読み込む。
 #[derive(Debug)]
@@ -28,6 +29,7 @@ pub(crate) struct FrontMatter {
     pub rules: Rules,
     pub focus_breaking: LineBreaking,
     pub notes: Notes,
+    pub headings: HeadingLevels,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
     pub overrides: Vec<RuleSpec>,
@@ -123,6 +125,8 @@ struct Raw {
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
     heading_even_end: Option<bool>,
+    /// `heading1`〜`heading9`（確かめてある）。
+    heading_levels: [Option<String>; 9],
     ruby_overhang: Option<RubyOverhang>,
     ruby_bracket: Option<BracketOverhang>,
     jukugo_reach: Option<RubyReach>,
@@ -469,7 +473,17 @@ impl Raw {
                 self.faces.push(parse_face(raw).map_err(&err)?);
                 Ok(())
             }
-            _ => Err(err(format!("知らない設定：`{key}`"))),
+            _ => {
+                // 見出しの階層ごとの既定：`heading1`〜`heading9`。
+                if let Some(level) =
+                    key.strip_prefix("heading").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=9).contains(n))
+                {
+                    HeadingLevels::new(Direction::Tate).set(level, value).map_err(&err)?;
+                    let slot = &mut self.heading_levels[usize::from(level) - 1];
+                    return put(slot, value.to_owned(), dup);
+                }
+                Err(err(format!("知らない設定：`{key}`")))
+            }
         }
     }
 
@@ -627,6 +641,15 @@ impl Raw {
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
             faces: self.faces,
+            headings: {
+                let mut levels = HeadingLevels::new(direction);
+                for (k, arg) in self.heading_levels.iter().enumerate() {
+                    if let Some(arg) = arg {
+                        levels.set(k as u8 + 1, arg).expect("読んだときに確かめてある");
+                    }
+                }
+                levels
+            },
         }
     }
 }

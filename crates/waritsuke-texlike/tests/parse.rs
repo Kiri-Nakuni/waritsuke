@@ -697,3 +697,34 @@ fn front_matter_faces() {
     assert_eq!(f.faces[0].font.bytes(), b"S:700:false");
     assert_eq!(f.faces[1].family, "sans");
 }
+
+#[test]
+fn heading_levels_and_faces() {
+    use waritsuke_core::{FontWeight, Heading, InlineStyle};
+    let front = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+                 heading1 = family=gothic, weight=bold, lines=4\nheading3 = size=1\n---\n";
+    let heading = |body: &str| -> Heading {
+        match doc(&format!("{front}{body}")).blocks.into_iter().next() {
+            Some(Block::Heading(h)) => h,
+            other => panic!("{other:?}"),
+        }
+    };
+    // 階層の既定の書体が、見出しの文字列の書体になる。中の命令はその上に重ねる。
+    let h = heading("\\heading{}見出し\\textmc{本文体}");
+    assert_eq!(h.lines, 4);
+    let gothic = InlineStyle { family: "gothic".into(), weight: FontWeight::BOLD, ..Default::default() };
+    assert_eq!(h.paragraph.inlines[0].style, gothic);
+    assert_eq!(h.paragraph.inlines[1].style, InlineStyle { family: String::new(), ..gothic.clone() });
+    // `\heading` の引数で上書きする。
+    let h = heading("\\heading{level=1, family=rm, lines=2}見出し");
+    assert_eq!((h.lines, h.paragraph.inlines[0].style.family.as_str()), (2, ""));
+    assert_eq!(h.paragraph.inlines[0].style.weight, FontWeight::BOLD);
+    // 階層 4 以上は、指定がなければ階層 3（フロントマターの指定を含む）と同じ。
+    let h = heading("\\heading{level=5}見出し");
+    assert_eq!(h.size, Scaled::ONE);
+    assert_eq!(h.paragraph.inlines[0].style, InlineStyle::default());
+    // 誤り。
+    assert!(parse(&front.replace("heading3 = size=1", "heading3 = level=2")).is_err());
+    assert!(parse(&front.replace("heading3 = size=1", "heading3 = raise=1pt")).is_err());
+    assert!(!body_err("\\heading{shape=round}見出し").is_empty());
+}

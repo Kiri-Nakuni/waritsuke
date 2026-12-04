@@ -24,18 +24,19 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Direction, FontShape, FontWeight, FontWidth, Heading, HeadingSpan, Inline, InlineKind, InlineStyle,
-    Length, Note, NoteKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
-    Scaled, ScriptColumn, Scripts, SourceSpan, Sp, TcyPart,
+    Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, TcyPart,
 };
 
 use crate::ParseError;
 use crate::dimen::{parse_length, parse_scaled};
+use crate::heading::{HeadingLevels, HeadingSpec, level_of};
+use crate::style::{StyleDelta, StyleKeys};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(src: &str, start: usize, direction: Direction, errors: &mut Vec<ParseError>) -> Vec<Block> {
+pub(crate) fn parse(src: &str, start: usize, levels: &HeadingLevels, errors: &mut Vec<ParseError>) -> Vec<Block> {
     let mut sc = Scanner { src, pos: start };
-    let mut b = Builder { direction: Some(direction), ..Builder::default() };
+    let mut b = Builder { levels: levels.clone(), ..Builder::default() };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
     if let Some((_, at, end)) = &b.quote {
@@ -230,8 +231,10 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "引用の中に見出しは書けない"));
             }
             let arg = read_arg(sc, false)?.pieces.concat();
-            let h = heading_options(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
-            if b.heading.replace(h).is_some() {
+            let level = level_of(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let mut spec = b.levels.spec(level);
+            spec.apply(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.heading.replace((level, spec)).is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\heading` が一つの段落に二度ある"));
             }
             Ok(())
@@ -339,7 +342,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             // 引数の中は本文と同じに読む（命令を書ける。空行で段落を分ける）。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
-            let mut nb = Builder { direction: b.direction, in_note: true, ..Builder::default() };
+            let mut nb = Builder { levels: b.levels.clone(), in_note: true, ..Builder::default() };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
             let mut body = Vec::new();
@@ -365,24 +368,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt"
         | "textmc" | "textgt" | "raise" => {
-            let mut style = b.inline_style.clone();
-            if name == "textstyle" || name == "raise" {
+            let delta = if name == "textstyle" || name == "raise" {
                 let arg = read_arg(sc, false)?.pieces.concat();
                 let arg = if name == "raise" { format!("raise={arg}") } else { arg };
-                inline_style(&arg, &mut style).map_err(|m| ParseError::new(at, sc.pos, m))?;
+                StyleDelta::parse(&arg, StyleKeys::All).map_err(|m| ParseError::new(at, sc.pos, m))?
             } else {
-                match name {
-                    "textbf" => style.weight = FontWeight::BOLD,
-                    "textmd" => style.weight = FontWeight::REGULAR,
-                    "textit" => style.shape = FontShape::Italic,
-                    "textsl" => style.shape = FontShape::Oblique,
-                    "textup" => style.shape = FontShape::Upright,
-                    "textrm" | "textmc" => style.family.clear(),
-                    "textgt" => style.family = "gothic".into(),
-                    "textsf" => style.family = "sans".into(),
-                    _ => style.family = "mono".into(),
-                }
-            }
+                StyleDelta::shorthand(name).expect("略記の命令")
+            };
+            let style = b.inline_style.then(&delta).map_err(|m| ParseError::new(at, sc.pos, m))?;
             let (from, to) = balanced_arg(sc)?;
             // 中身は本文と同じに読み、書体だけを替える。
             b.flush_text();
@@ -597,63 +590,10 @@ fn ruby_option(sc: &mut Scanner<'_>) -> Result<Option<RubyPosition>, ParseError>
     }
 }
 
-/// `\textstyle` の引数：`キー=値` をコンマで区切った列。`family`（ファミリーの名前。`rm` は主のファミリー）、
-/// `weight`（`100`〜`900`、`regular`、`bold`）、`width`（`50`〜`200`。100 が普通の幅）、`shape`
-/// （`upright`・`italic`・`oblique`）、`size`（今の大きさに掛ける倍率）、`raise`（行と直角の方向に動かす量。
-/// 横組では上、縦組では右が正。今の量に足す）。
-fn inline_style(arg: &str, style: &mut InlineStyle) -> Result<(), String> {
-    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let Some((key, value)) = item.split_once('=') else {
-            return Err(format!("`キー=値` の形でない：`{item}`"));
-        };
-        let (key, value) = (key.trim(), value.trim());
-        let number = |lo: u16, hi: u16| {
-            value
-                .parse::<u16>()
-                .ok()
-                .filter(|n| (lo..=hi).contains(n))
-                .ok_or_else(|| format!("`{key}` の値：`{value}`"))
-        };
-        match key {
-            "family" => style.family = if value == "rm" { String::new() } else { value.to_owned() },
-            "weight" => {
-                style.weight = match value {
-                    "regular" => FontWeight::REGULAR,
-                    "bold" => FontWeight::BOLD,
-                    _ => FontWeight(number(100, 900)?),
-                }
-            }
-            "width" => style.width = FontWidth(number(50, 200)?),
-            "shape" => {
-                style.shape = match value {
-                    "upright" => FontShape::Upright,
-                    "italic" => FontShape::Italic,
-                    "oblique" => FontShape::Oblique,
-                    _ => return Err(format!("`shape` は `upright`・`italic`・`oblique`：`{value}`")),
-                }
-            }
-            "size" => {
-                let k = parse_scaled(value)?;
-                style.size = Scaled(((i64::from(style.size.0) * i64::from(k.0)) >> 16) as i32);
-            }
-            "raise" => {
-                let r = parse_length(value)?;
-                style.raise = match (style.raise, r) {
-                    (Length::Abs(a), Length::Abs(b)) => Length::Abs(a + b),
-                    (Length::Abs(a), _) if a == Sp::ZERO => r,
-                    _ => return Err("`raise` を単位の違う量に重ねられない".into()),
-                };
-            }
-            _ => return Err(format!("知らないキー：`{key}`")),
-        }
-    }
-    Ok(())
-}
-
 /// `\para` の引数：`キー=値` をコンマで区切った列。キーは `align`（`justify`・`start`・`center`・`end`・
 /// `distribute`）、`start`（字下げ）、`end`（字上げ）、`first`（先頭行の字下げ。字下げからの量）。
 /// `\para` の引数を読み、`base` に重ねる。
-fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<ParagraphStyle, String> {
+pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<ParagraphStyle, String> {
     let mut style = base;
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -883,17 +823,19 @@ struct Builder {
     /// 段落の整形（`\para`）と、その引数（見出しの既定に重ね直すため）。
     style: Option<(ParagraphStyle, String)>,
     /// 見出しの指定（`\heading`）。
-    heading: Option<HeadingOptions>,
-    /// 書字方向（見出しの既定のため。`None` は縦組）。
-    direction: Option<Direction>,
+    heading: Option<(u8, HeadingSpec)>,
+    /// 見出しの階層ごとの既定。
+    levels: HeadingLevels,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
     /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。
     in_note: bool,
-    /// 今の書体（`\textstyle` などの中）。
-    inline_style: InlineStyle,
+    /// 今の書体（`\textstyle` などの中）。段落の終わりに、段落の既定の書体（見出しなら階層の書体）に重ねる。
+    inline_style: StyleDelta,
+    /// `inlines` の要素ごとの書体。
+    styles: Vec<StyleDelta>,
     /// 書きかけの文字列の最後の字の、原稿での始まり（添え字の親文字として取り出すため）。
     last_start: usize,
 }
@@ -949,18 +891,16 @@ impl Builder {
     fn push_inline(&mut self, kind: InlineKind, source: SourceSpan, first: Option<char>, last: Option<char>) {
         self.resolve_ws(first);
         self.flush_text();
-        self.inlines.push(Inline { kind, source, style: self.inline_style.clone() });
+        self.inlines.push(Inline::new(kind, source));
+        self.styles.push(self.inline_style.clone());
         self.last_char = last;
     }
 
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
-            self.inlines.push(Inline {
-                kind: InlineKind::Text(text),
-                source: self.text_span,
-                style: self.inline_style.clone(),
-            });
+            self.inlines.push(Inline::new(InlineKind::Text(text), self.text_span));
+            self.styles.push(self.inline_style.clone());
         }
     }
 
@@ -984,9 +924,8 @@ impl Builder {
         self.flush_text();
         self.pending_ws = None;
         self.last_char = None;
-        let heading =
-            self.heading.take().map(|h| (h, heading_defaults(h.level, self.direction.unwrap_or(Direction::Tate))));
-        let base = heading.map_or_else(ParagraphStyle::default, |(_, (style, ..))| style);
+        let heading = self.heading.take();
+        let base = heading.as_ref().map_or_else(ParagraphStyle::default, |(_, h)| h.style);
         // `\para` の引数は読んだときに確かめてある。
         let mut style = match self.style.take() {
             Some((_, arg)) => paragraph_style(&arg, base).unwrap_or(base),
@@ -995,8 +934,13 @@ impl Builder {
         if std::mem::take(&mut self.noindent) {
             style.first_indent = Some(Length::default());
         }
-        if !self.inlines.is_empty() {
-            let inlines = std::mem::take(&mut self.inlines);
+        // 要素ごとの書体を、段落の既定の書体に当てる。
+        let face = heading.as_ref().map_or_else(InlineStyle::default, |(_, h)| h.inline_style());
+        let mut inlines = std::mem::take(&mut self.inlines);
+        for (i, d) in inlines.iter_mut().zip(std::mem::take(&mut self.styles)) {
+            i.style = d.apply(&face);
+        }
+        if !inlines.is_empty() {
             let paragraph = Paragraph { inlines, style };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
@@ -1004,13 +948,9 @@ impl Builder {
             }
             self.blocks.push(match heading {
                 None => Block::Paragraph(paragraph),
-                Some((h, (_, size, lines))) => Block::Heading(Heading {
-                    paragraph,
-                    level: h.level,
-                    size: h.size.unwrap_or(size),
-                    lines: h.lines.unwrap_or(lines),
-                    span: h.span,
-                }),
+                Some((level, h)) => {
+                    Block::Heading(Heading { paragraph, level, size: h.size, lines: h.lines, span: h.span })
+                }
             });
         }
     }
@@ -1057,73 +997,6 @@ fn quote_options(arg: &str) -> Result<Quote, String> {
         }
     }
     Ok(q)
-}
-
-/// `\heading` の指定。
-#[derive(Clone, Copy, Debug)]
-struct HeadingOptions {
-    level: u8,
-    size: Option<Scaled>,
-    lines: Option<u32>,
-    span: HeadingSpan,
-}
-
-/// `\heading` の引数（`level`・`lines`・`size`・`span`）を読む。
-fn heading_options(arg: &str) -> Result<HeadingOptions, String> {
-    let mut h = HeadingOptions { level: 1, size: None, lines: None, span: HeadingSpan::Column };
-    let mut seen = Vec::new();
-    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let Some((key, value)) = item.split_once('=') else {
-            return Err(format!("`キー=値` の形でない：`{item}`"));
-        };
-        let (key, value) = (key.trim(), value.trim());
-        if seen.contains(&key) {
-            return Err(format!("`{key}` が二度指定された"));
-        }
-        seen.push(key);
-        let count = |what: &str| match value.parse::<u32>() {
-            Ok(n) if n >= 1 => Ok(n),
-            _ => Err(format!("{what}は 1 以上の整数：`{value}`")),
-        };
-        match key {
-            "level" => h.level = count("見出しの階層")?.min(u32::from(u8::MAX)) as u8,
-            "lines" => h.lines = Some(count("行取りの行数")?),
-            "size" => {
-                let s = parse_scaled(value)?;
-                if s.0 <= 0 {
-                    return Err(format!("見出しの字の大きさは正の数：`{value}`"));
-                }
-                h.size = Some(s);
-            }
-            "span" => {
-                h.span = match value {
-                    "all" => HeadingSpan::All,
-                    "column" => HeadingSpan::Column,
-                    _ => return Err(format!("`span` は `all`・`column` のどちらか：`{value}`")),
-                }
-            }
-            _ => return Err(format!("`\\heading` の知らないキー：`{key}`")),
-        }
-    }
-    Ok(h)
-}
-
-/// 見出しの階層ごとの既定（整形、字の大きさ、行取り）。JLReq §4.1.5 の例（本文 9 ポイントに対して大見出し 14、
-/// 中見出し 12、小見出し 10 ポイント。縦組は行頭そろえで、本文の字の大きさの 4・6・8 字下げ。横組の大・中見出しは
-/// 中央そろえ）による。行取りは 5・3・2 行。4 以下の階層は小見出しと同じ。
-fn heading_defaults(level: u8, direction: Direction) -> (ParagraphStyle, Scaled, u32) {
-    let k = usize::from(level.clamp(1, 3) - 1);
-    let size = Scaled(65536 * [14, 12, 10][k] / 9);
-    let lines = [5, 3, 2][k];
-    let align = match direction {
-        Direction::Yoko if k < 2 => Align::Center,
-        _ => Align::Start,
-    };
-    let start_indent = match direction {
-        Direction::Tate => Length::Zw(Scaled(65536 * [4, 6, 8][k])),
-        _ => Length::default(),
-    };
-    (ParagraphStyle { align, start_indent, ..ParagraphStyle::default() }, size, lines)
 }
 
 /// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。
