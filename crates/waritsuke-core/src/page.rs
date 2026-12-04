@@ -72,8 +72,10 @@ pub(crate) struct Placed {
 pub(crate) struct Footnotes<'a> {
     /// 要素ごとの、合印のある脚注の番号（[`Footnotes::lines`] の添え字）。
     pub of_piece: &'a [Vec<usize>],
-    /// 脚注ごとの行数。
+    /// 脚注ごとの行数と、最後の段落を最も追い込んで組んだときの行数（それより少なければ）。次の段へ回る行が
+    /// 脚注の最後の一行だけになるとき、追い込んだ組み方に替えて回さない（できなければ、前の行も一緒に回す）。
     pub lines: &'a [usize],
+    pub tight_lines: &'a [Option<usize>],
     /// 脚注の一行の大きさ（注の字の大きさ）と、行の間（脚注の間も同じ）。
     pub extent: Sp,
     pub leading: Sp,
@@ -97,6 +99,9 @@ pub(crate) struct Paginated {
     pub foot_lines: Vec<FootLine>,
     /// 脚注の区切りの罫の場所（罫の始まり）。
     pub foot_rules: Vec<Placed>,
+    /// 脚注ごとの、追い込んだ組み方（[`Footnotes::tight_lines`]）に替えたかどうか。替えた脚注の
+    /// [`FootLine::line`] は、その組み方の行の番号。
+    pub tightened: Vec<bool>,
 }
 
 impl<'a> Geometry<'a> {
@@ -256,7 +261,12 @@ impl<'a> Geometry<'a> {
             foot,
             col_lines: Vec::new(),
             carry: std::collections::VecDeque::new(),
-            out: Paginated { placed: Vec::new(), foot_lines: Vec::new(), foot_rules: Vec::new() },
+            out: Paginated {
+                placed: Vec::new(),
+                foot_lines: Vec::new(),
+                foot_rules: Vec::new(),
+                tightened: vec![false; foot.lines.len()],
+            },
             keep_at_verso,
             page: 0,
             column: 0,
@@ -318,7 +328,8 @@ impl<'a> Geometry<'a> {
 ///   入らなければ次のページの先頭に置き、前のページは改ページの直前のページと同じに扱う。
 /// - 脚注（§4.2.5）：合印のある行を置くとき、その脚注の行を段の脚注の領域に足し、本文に使える長さを減らす。
 ///   行と脚注の全部が入らなくても、行と脚注の最初の行が入るなら行を置き、入るだけの脚注の行を置いて、残りを
-///   次の段（最後の段なら次のページ）の脚注の領域の先頭に回す。脚注のある帯では、段の行数を揃えない。
+///   次の段（最後の段なら次のページ）の脚注の領域の先頭に回す。回るのが脚注の最後の一行だけなら、追い込んだ
+///   組み方（[`Footnotes::tight_lines`]）に替え、なければ前の行も一緒に回す（一行だけの切れ端を作らない）。脚注のある帯では、段の行数を揃えない。
 struct Flow<'g, 'p> {
     g: &'g Geometry<'g>,
     pieces: &'p [Piece],
@@ -362,7 +373,7 @@ impl Flow<'_, '_> {
         if piece.span && g.columns > 1 {
             return self.place_span(n);
         }
-        let new: Vec<(usize, usize)> = self
+        let mut new: Vec<(usize, usize)> = self
             .foot
             .of_piece
             .get(n)
@@ -381,7 +392,17 @@ impl Flow<'_, '_> {
             let overflow = !fresh && !full && !partial;
             let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(n, end);
             if !(overflow || pushed) {
-                let k = (0..=new.len()).rev().find(|&k| fits(k)).unwrap_or(0);
+                let mut k = (0..=new.len()).rev().find(|&k| fits(k)).unwrap_or(0);
+                // 回るのが脚注の最後の一行だけなら、追い込んで回さないか、前の行も一緒に回す。
+                if k > 0 && k + 1 == new.len() {
+                    let note = new[k].0;
+                    if self.foot.tight_lines[note].is_some_and(|t| t + 1 == self.foot.lines[note]) {
+                        self.out.tightened[note] = true;
+                        new.pop();
+                    } else if k >= 2 {
+                        k -= 1;
+                    }
+                }
                 self.out.placed.push(Placed { page: self.page, column: self.column, start });
                 self.end = Some(end);
                 self.col_lines.extend_from_slice(&new[..k]);

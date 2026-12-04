@@ -338,6 +338,30 @@ impl Engine {
             })
             .collect();
         let foot_lines: Vec<usize> = foot_sets.iter().map(Vec::len).collect();
+        // 最後の段落を最も追い込んで組んだ（追い込み優先の改行で、行の数が最も少ない）脚注。行が減るときだけ。
+        // （最後の段落、その前の段落の行の数、最後の段落の行）。
+        let foot_tight: Vec<Option<(usize, usize, Vec<SetLine>)>> = foot_paras
+            .iter()
+            .zip(&foot_sets)
+            .map(|(r, sets)| {
+                let i = r.end.checked_sub(1).filter(|&i| i >= r.start)?;
+                let para = &self.paras[&keys[i].0].value;
+                let ends = line::break_lines(para, shapes[i].0, Method::Greedy);
+                let kept = sets.iter().filter(|(p, _)| *p != i).count();
+                if kept + ends.len() >= sets.len() {
+                    return None;
+                }
+                let mut start = 0;
+                let mut lines = Vec::with_capacity(ends.len());
+                for last in ends {
+                    lines.push(line::set_line(para, start, last, shapes[i].0));
+                    start = last + 1;
+                }
+                Some((i, kept, lines))
+            })
+            .collect();
+        let tight_lines: Vec<Option<usize>> =
+            foot_tight.iter().map(|t| t.as_ref().map(|(_, kept, l)| kept + l.len())).collect();
         let footnote = &s.notes.footnote;
         let foot_scale = if footnote.size.0 > 0 { footnote.size } else { Scaled::ONE };
         let foot_size = s.ja_font_size().scale(foot_scale);
@@ -348,6 +372,7 @@ impl Engine {
         let foot = crate::page::Footnotes {
             of_piece: &piece_notes,
             lines: &foot_lines,
+            tight_lines: &tight_lines,
             extent: foot_size,
             leading: foot_leading,
             // 表罫（0.1 mm）。罫と脚注の間は、脚注の行間よりやや広く（1.5 倍）。
@@ -416,7 +441,13 @@ impl Engine {
             items_of[page].push(DisplayItem::Rule(rect));
         }
         for l in &paginated.foot_lines {
-            let (pi, set) = &foot_sets[l.note][l.line];
+            let (pi, set) = match &foot_tight[l.note] {
+                Some((i, kept, lines)) if paginated.tightened[l.note] && l.line >= *kept => (i, &lines[l.line - kept]),
+                _ => {
+                    let (i, set) = &foot_sets[l.note][l.line];
+                    (i, set)
+                }
+            };
             let (origin, center) = geometry.line_origin(l.at.page, l.at.column, l.at.start + foot_size.half());
             let para = &self.paras[&keys[*pi].0].value;
             emit.line(

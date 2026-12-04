@@ -1783,8 +1783,30 @@ fn footnotes() {
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
 
     // 長い脚注（7 行）：入るだけ（6 行）を置き、残りを次のページに回す。
-    let long = format!("乙{}終", "あ".repeat(76));
+    let long = format!("乙{}終", "あ".repeat(64));
     let l = layout(vec![Block::Paragraph(para_of(vec![text("弐"), footnote(&long)]))]);
     assert_eq!((glyph_of(&l, "乙").0, glyph_of(&l, "終").0), (0, 1));
     assert_eq!((rules(&l, 0), rules(&l, 1)), (1, 1));
+    // 回るのが最後の一行だけになるので、その前の行も一緒に回す（字間を詰める余地がない）。
+    let lines_on = |l: &crate::Layout, page: usize| {
+        let mut ys: Vec<Sp> = l.pages[page]
+            .all_items()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs(r) if r.size < Sp(9 * pt) => {
+                    r.glyphs.first().map(|g| g.y).filter(|&y| y > Sp(40 * pt))
+                }
+                _ => None,
+            })
+            .collect();
+        ys.sort();
+        ys.dedup();
+        ys.len()
+    };
+    assert_eq!((lines_on(&l, 0), lines_on(&l, 1)), (5, 2));
+
+    // 読点を詰めれば 6 行に入る脚注：追い込んで、次のページに回さない。
+    let squeezable = format!("乙{}終", "あ、".repeat(37));
+    let l = layout(vec![Block::Paragraph(para_of(vec![text("弐"), footnote(&squeezable)]))]);
+    assert_eq!((glyph_of(&l, "乙").0, glyph_of(&l, "終").0), (0, 0));
+    assert_eq!(l.pages.len(), 1);
 }
