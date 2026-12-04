@@ -122,6 +122,8 @@ pub struct Overlay {
     pub object: Object,
     pub anchor: Anchor,
     pub layer: Layer,
+    /// `anchor` の矩形の中の位置と大きさ。既定は `anchor` の矩形そのもの。
+    pub place: Placement,
     /// 後ろの全ページにも描く（領域の `anchor` だけ）。同じ名前（[`Object::name`]）の次の重ねて描くものか
     /// [`Block::OverlayEnd`] のページの前のページまで。
     pub repeat: bool,
@@ -140,6 +142,82 @@ pub enum Anchor {
 impl Default for Anchor {
     fn default() -> Self {
         Anchor::Region(crate::Region::Paper)
+    }
+}
+
+/// 重ねて描くものの矩形を、ページの領域（公開情報、[`crate::Region`]）の辺から決める。横は `left`・`right`・
+/// `width`、縦は `top`・`bottom`・`height` のうち二つまでを指定する。指定しない辺は基準の矩形（[`Overlay::anchor`]）
+/// の辺。一方の辺と大きさを指定すれば、もう一方の辺は大きさから決める。座標はページの物理的な向き（左・上）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Placement {
+    pub left: Option<Edge>,
+    pub right: Option<Edge>,
+    pub width: Option<Length>,
+    pub top: Option<Edge>,
+    pub bottom: Option<Edge>,
+    pub height: Option<Length>,
+}
+
+/// 領域の辺（または中央）から `offset` だけ右・下（負なら左・上）の位置。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Edge {
+    pub region: crate::Region,
+    pub side: Side,
+    pub offset: Length,
+}
+
+/// 矩形の辺。`Center` は、横の指定（`left`・`right`）では左右の中央、縦の指定では上下の中央。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+impl Placement {
+    /// 矩形を決める。`base` は基準の矩形、`regions` はページの領域、`len` は長さを sp に直す。辺の領域がページに
+    /// なければ、その領域を返す（`Err`）。
+    pub fn resolve(
+        &self,
+        base: crate::Rect,
+        regions: &[(crate::Region, crate::Rect)],
+        len: impl Fn(Length) -> crate::Sp,
+    ) -> Result<crate::Rect, crate::Region> {
+        let at = |e: &Edge, horizontal: bool| -> Result<crate::Sp, crate::Region> {
+            let r = regions.iter().find(|(k, _)| *k == e.region).map(|(_, r)| *r).ok_or(e.region)?;
+            let v = match (e.side, horizontal) {
+                (Side::Left, _) => r.x,
+                (Side::Right, _) => r.x + r.width,
+                (Side::Top, _) => r.y,
+                (Side::Bottom, _) => r.y + r.height,
+                (Side::Center, true) => r.x + r.width.half(),
+                (Side::Center, false) => r.y + r.height.half(),
+            };
+            Ok(v + len(e.offset))
+        };
+        // 一つの向き：（始めの辺、終わりの辺、大きさ）から（位置、大きさ）。
+        let axis = |start: &Option<Edge>,
+                    end: &Option<Edge>,
+                    size: Option<Length>,
+                    (b0, b1): (crate::Sp, crate::Sp),
+                    horizontal: bool|
+         -> Result<(crate::Sp, crate::Sp), crate::Region> {
+            let s = start.as_ref().map(|e| at(e, horizontal)).transpose()?;
+            let e = end.as_ref().map(|e| at(e, horizontal)).transpose()?;
+            let size = size.map(&len);
+            let (a, b) = match (s, e, size) {
+                (Some(a), _, Some(w)) => (a, a + w),
+                (None, Some(b), Some(w)) => (b - w, b),
+                (None, None, Some(w)) => (b0, b0 + w),
+                (s, e, None) => (s.unwrap_or(b0), e.unwrap_or(b1)),
+            };
+            Ok((a, b - a))
+        };
+        let (x, width) = axis(&self.left, &self.right, self.width, (base.x, base.x + base.width), true)?;
+        let (y, height) = axis(&self.top, &self.bottom, self.height, (base.y, base.y + base.height), false)?;
+        Ok(crate::Rect { x, y, width, height })
     }
 }
 

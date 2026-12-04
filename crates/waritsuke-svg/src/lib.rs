@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, SvgSink};
 use read_fonts::types::GlyphId;
-use waritsuke_core::{DisplayItem, FontId, Layout, Page, Rotation};
+use waritsuke_core::{DisplayItem, FontId, Layout, Page, PageSide, Region, Rotation, Sp};
 
 /// 字形の輪郭のキャッシュ。
 #[derive(Default)]
@@ -92,6 +92,70 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
 }
 
 /// XML の属性値・文字データの特殊文字を参照にする。
+/// ページの領域（公開情報、[`Page::regions`]）の確認用の図。`pages` を見開きに並べ（左ページを左に）、領域ごとに
+/// 枠と、`\overlay` の書き方での名前と、mm の座標（左上と大きさ）を描く。
+pub fn regions_svg(pages: &[&Page]) -> String {
+    let mut pages: Vec<&Page> = pages.to_vec();
+    pages.sort_by_key(|p| p.place.map(|pl| pl.side != PageSide::Left));
+    let gap = 20.0;
+    let width: f64 = pages.iter().map(|p| pt(p.width)).sum::<f64>() + gap * (pages.len().max(1) - 1) as f64;
+    let height = pages.iter().map(|p| pt(p.height)).fold(0.0, f64::max);
+    let mut s = String::new();
+    writeln!(
+        s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}" font-family="sans-serif">"#
+    )
+    .unwrap();
+    let mm = |v: Sp| pt(v) * 25.4 / 72.27;
+    let mut left = 0.0;
+    for page in pages {
+        writeln!(s, r#"<g transform="translate({left} 0)">"#).unwrap();
+        writeln!(
+            s,
+            r#"<rect width="{}" height="{}" fill="white" stroke="gray" stroke-width="0.5"/>"#,
+            pt(page.width),
+            pt(page.height)
+        )
+        .unwrap();
+        for (k, (region, r)) in page.regions.iter().enumerate() {
+            let name = match region {
+                Region::Paper => "paper".to_string(),
+                Region::TextBlock => "textblock".to_string(),
+                Region::Column(n) => format!("column{}", n + 1),
+                Region::Folio(n) => format!("folio{}", n + 1),
+                _ => format!("{region:?}"),
+            };
+            let color = ["#888", "#d33", "#36c", "#393", "#c6c"][k % 5];
+            let (x, y, w, h) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));
+            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{w:.3}" height="{h:.3}" fill="none" stroke="{color}" stroke-width="0.6"/>"#).unwrap();
+            let label = format!("{name}  ({:.1}, {:.1}) {:.1}×{:.1} mm", mm(r.x), mm(r.y), mm(r.width), mm(r.height));
+            // 名前は枠の左上の内側（紙は下の外にはみ出さないよう、行をずらす）。
+            writeln!(
+                s,
+                r#"<text x="{:.3}" y="{:.3}" font-size="5" fill="{color}">{}</text>"#,
+                x + 1.5,
+                y + 6.0 + 6.0 * (k % 2) as f64,
+                escape(&label)
+            )
+            .unwrap();
+        }
+        if let Some(place) = page.place {
+            let side = if place.side == PageSide::Left { "left" } else { "right" };
+            writeln!(
+                s,
+                r##"<text x="2" y="{:.3}" font-size="6" fill="#444">p. {} ({side})</text>"##,
+                pt(page.height) - 3.0,
+                place.number
+            )
+            .unwrap();
+        }
+        writeln!(s, "</g>").unwrap();
+        left += pt(page.width) + gap;
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
 fn escape(t: &str) -> String {
     t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }

@@ -833,6 +833,21 @@ impl Engine {
                     });
                     continue;
                 };
+                let len = |l| para::resolve_length(l, geometry.ja_size(), s.font_size, latin_ex);
+                let rect = match o.place.resolve(rect, &regions, len) {
+                    Ok(rect) => rect,
+                    Err(region) => {
+                        diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::Input,
+                            source: SourceSpan::default(),
+                            message: format!(
+                                "重ねて描くもの `{}` の位置の領域 {region:?} がページにない",
+                                o.object.key
+                            ),
+                        });
+                        continue;
+                    }
+                };
                 layers.push((false, items.len(), o.object.name.clone(), o.layer.clone()));
                 items.push(DisplayItem::Object(crate::PlacedObject {
                     key: o.object.key.clone(),

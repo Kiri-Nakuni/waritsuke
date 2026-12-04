@@ -849,7 +849,7 @@ fn title_page_and_nofolio() {
 
 #[test]
 fn objects() {
-    use waritsuke_core::{Align, Anchor, ObjectWrap, Plane, Region, TitleItem};
+    use waritsuke_core::{Align, Anchor, Edge, ObjectWrap, Placement, Plane, Region, Side, TitleItem};
     let src = format!(
         "{FRONT}\\object[lines=3, length=2zw, wrap=around, alt=\"図1, 地図\", name=map]{{fig/map.png}}本文\n\n\
          \\blockobject[lines=4, align=start, alt=表]{{t.svg}}\
@@ -898,4 +898,20 @@ fn objects() {
     assert!(t("\\object[lines=0]{a.png}").is_err());
     assert!(t("\\object{}").is_err());
     assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_err());
+    // 位置：領域の辺から。
+    let d = doc(&format!("{FRONT}\\overlay[left=textblock.right+3mm, width=2zw, bottom=folio1.top-1zw]{{h.png}}本文"));
+    let Block::Overlay(h) = &d.blocks[0] else { panic!("{:?}", d.blocks) };
+    let e = |region, side, offset| Some(Edge { region, side, offset });
+    assert_eq!(
+        h.place,
+        Placement {
+            left: e(Region::TextBlock, Side::Right, Length::Abs(Sp(3 * 7227 * 65536 / 2540))),
+            width: Some(Length::Zw(Scaled(2 * 65536))),
+            bottom: e(Region::Folio(0), Side::Top, Length::Zw(Scaled(-65536))),
+            ..Placement::default()
+        }
+    );
+    assert!(t("\\overlay[left=paper.left, right=paper.right, width=3mm]{a.png}").is_err());
+    assert!(t("\\overlay[left=map.left]{a.png}").is_err());
+    assert!(t("\\overlay[left=paper.middle]{a.png}").is_err());
 }

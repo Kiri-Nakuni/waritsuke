@@ -4,7 +4,8 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, InlineObject, Layer, Length, Object, ObjectWrap, Overlay, Plane, Region, Scaled,
+    Align, Anchor, BlockObject, Edge, InlineObject, Layer, Length, Object, ObjectWrap, Overlay, Placement, Plane,
+    Region, Scaled, Side,
 };
 
 use crate::dimen::parse_length;
@@ -23,7 +24,10 @@ impl ObjectCommand {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
             ObjectCommand::Block => &["alt", "name", "lines", "length", "align"],
-            ObjectCommand::Overlay => &["alt", "name", "anchor", "plane", "level", "above", "below", "repeat"],
+            ObjectCommand::Overlay => &[
+                "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
+                "above", "below", "repeat",
+            ],
         }
     }
 
@@ -45,6 +49,7 @@ pub(crate) struct ObjectOptions {
     wrap: ObjectWrap,
     align: Align,
     anchor: Anchor,
+    place: Placement,
     layer: Layer,
     repeat: bool,
 }
@@ -99,6 +104,12 @@ impl ObjectOptions {
                     }
                 }
                 "anchor" => o.anchor = anchor(value)?,
+                "left" => o.place.left = Some(edge(value)?),
+                "right" => o.place.right = Some(edge(value)?),
+                "top" => o.place.top = Some(edge(value)?),
+                "bottom" => o.place.bottom = Some(edge(value)?),
+                "width" => o.place.width = Some(parse_length(value)?),
+                "height" => o.place.height = Some(parse_length(value)?),
                 "plane" => {
                     o.layer.plane = match value {
                         "over" => Plane::Over,
@@ -117,6 +128,11 @@ impl ObjectOptions {
                     }
                 }
                 _ => unreachable!("命令の読むキー"),
+            }
+        }
+        for (keys, what) in [(["left", "right", "width"], "横"), (["top", "bottom", "height"], "縦")] {
+            if keys.iter().all(|k| seen.contains(k)) {
+                return Err(format!("{what}の位置は `{}`・`{}`・`{}` のうち二つまで", keys[0], keys[1], keys[2]));
             }
         }
         Ok(o)
@@ -139,7 +155,7 @@ impl ObjectOptions {
 
     /// 重ねて描くもの。
     pub fn overlay(self) -> Overlay {
-        Overlay { object: self.object, anchor: self.anchor, layer: self.layer, repeat: self.repeat }
+        Overlay { object: self.object, anchor: self.anchor, place: self.place, layer: self.layer, repeat: self.repeat }
     }
 }
 
@@ -166,6 +182,43 @@ fn anchor(value: &str) -> Result<Anchor, String> {
             }
         }
     }))
+}
+
+/// 領域の辺：`<領域>.<left|right|top|bottom|center>`、後ろに `+長さ`・`-長さ` を付けられる（`textblock.right+3mm`）。
+fn edge(value: &str) -> Result<Edge, String> {
+    let bad =
+        || format!("位置は `領域.辺` か `領域.辺±長さ`（辺は `left`・`right`・`top`・`bottom`・`center`）：`{value}`");
+    let (region, rest) = value.split_once('.').ok_or_else(bad)?;
+    let Anchor::Region(region) = anchor(region)? else {
+        return Err(format!("位置の基準は領域（`paper`・`textblock`・`column<n>`・`folio<n>`）：`{value}`"));
+    };
+    let cut = rest.find(['+', '-']).unwrap_or(rest.len());
+    let side = match &rest[..cut] {
+        "left" => Side::Left,
+        "right" => Side::Right,
+        "top" => Side::Top,
+        "bottom" => Side::Bottom,
+        "center" => Side::Center,
+        _ => return Err(bad()),
+    };
+    let offset = match &rest[cut..] {
+        "" => Length::default(),
+        o => {
+            let l = parse_length(&o[1..])?;
+            if o.starts_with('-') { negate(l) } else { l }
+        }
+    };
+    Ok(Edge { region, side, offset })
+}
+
+fn negate(l: Length) -> Length {
+    match l {
+        Length::Abs(s) => Length::Abs(waritsuke_core::Sp(-s.0)),
+        Length::Zw(k) => Length::Zw(Scaled(-k.0)),
+        Length::Zh(k) => Length::Zh(Scaled(-k.0)),
+        Length::Em(k) => Length::Em(Scaled(-k.0)),
+        Length::Ex(k) => Length::Ex(Scaled(-k.0)),
+    }
 }
 
 /// コンマで区切る（`"…"` の中のコンマでは区切らない）。空の項目は除く。

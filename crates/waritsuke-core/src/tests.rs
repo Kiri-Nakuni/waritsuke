@@ -2531,6 +2531,7 @@ fn regions_and_overlays() {
             anchor,
             layer: Layer { plane, below: below.iter().map(|s| s.to_string()).collect(), ..Layer::default() },
             repeat: false,
+            place: Default::default(),
         })
     };
     let blocks = vec![
@@ -2611,6 +2612,7 @@ fn block_objects() {
             anchor: Anchor::Object("fig".into()),
             layer: Layer::default(),
             repeat: false,
+            place: Default::default(),
         }),
         Block::Paragraph(para_of(vec![text("後")])),
         Block::TitlePage(TitlePage {
@@ -2620,6 +2622,7 @@ fn block_objects() {
                     anchor: Anchor::Region(Region::Paper),
                     layer: Layer { plane: crate::Plane::Under, ..Layer::default() },
                     repeat: false,
+                    place: Default::default(),
                 }),
                 TitleItem::Object(BlockObject {
                     object: obj("logo", None),
@@ -2826,6 +2829,7 @@ fn repeating_overlays_and_levels() {
             anchor: Anchor::Region(Region::TextBlock),
             layer: Layer { level, ..Layer::default() },
             repeat,
+            place: Default::default(),
         })
     };
     let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
@@ -2857,4 +2861,69 @@ fn repeating_overlays_and_levels() {
         .collect();
     let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(keys, vec![v(&["low", "h1", "top"]), v(&["h1"]), v(&["h2", "x"]), v(&["x"]), v(&["x"])]);
+}
+
+/// 重ねて描くものの位置：領域の辺から決める。指定しない辺は基準の矩形の辺。
+#[test]
+fn overlay_placement_from_regions() {
+    use crate::{Anchor, DisplayItem, Edge, Object, Overlay, Placement, Region, Side};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let edge = |region, side, pt: i64| Some(Edge { region, side, offset: Length::Abs(Sp(pt * 65536)) });
+    let place = |place| {
+        Block::Overlay(Overlay {
+            object: Object { key: "o".into(), ..Object::default() },
+            anchor: Anchor::Region(Region::Paper),
+            place,
+            ..Overlay::default()
+        })
+    };
+    let blocks = vec![
+        // 版面の右の 3pt 外から幅 20pt、紙の上の 5pt 下から版面の上まで。
+        place(Placement {
+            left: edge(Region::TextBlock, Side::Right, 3),
+            width: Some(Length::Abs(Sp(20 * 65536))),
+            top: edge(Region::Paper, Side::Top, 5),
+            bottom: edge(Region::TextBlock, Side::Top, 0),
+            ..Placement::default()
+        }),
+        // 右の辺と高さだけ：左は紙の左、上は紙の上。
+        place(Placement {
+            right: edge(Region::TextBlock, Side::Center, 0),
+            height: Some(Length::Abs(Sp(7 * 65536))),
+            ..Placement::default()
+        }),
+        // ページにない領域。
+        place(Placement { left: edge(Region::Column(3), Side::Left, 0), ..Placement::default() }),
+        Block::Paragraph(para_of(vec![text("一")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    let page = &l.pages[0];
+    let b = page.region(Region::TextBlock).unwrap();
+    let rects: Vec<crate::Rect> = page
+        .all_items()
+        .filter_map(|i| match i {
+            DisplayItem::Object(o) => Some(o.rect),
+            _ => None,
+        })
+        .collect();
+    let pt = |n: i64| Sp(n * 65536);
+    assert_eq!(rects.len(), 2);
+    assert_eq!(
+        (rects[0].x, rects[0].width, rects[0].y, rects[0].height),
+        (b.x + b.width + pt(3), pt(20), pt(5), b.y - pt(5))
+    );
+    assert_eq!(
+        (rects[1].x, rects[1].width, rects[1].y, rects[1].height),
+        (Sp::ZERO, b.x + b.width.half(), Sp::ZERO, pt(7))
+    );
+    assert!(l.diagnostics.iter().any(|d| d.message.contains("Column(3)")));
 }

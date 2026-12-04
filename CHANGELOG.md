@@ -17,10 +17,12 @@
     重なりの順は `Layer`（本文の上か下か `Plane`、同じ面の中の高さ `level`、名前で指定する上下 `above`・`below`）から
     ページごとに決め、矛盾があれば診断を返す。`Overlay::repeat` で後ろの全ページに描き、同じ名前の次のものか
     `Block::OverlayEnd` で終える。
+  - 位置と大きさ `Overlay::place`（`Placement`）：ページの領域の辺（`Edge`・`Side`）からの距離で決める。
+    `Placement::resolve` は飾りからも使える。
   - 扉の中身 `TitleItem::Object`・`TitleItem::Overlay`。飾りからは `Canvas::object` で描く。
 - ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
 - テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
-- SVG の出力：外部オブジェクトを `<image>` で描く。
+- SVG の出力：外部オブジェクトを `<image>` で描く。ページの領域の確認用の図 `regions_svg` と `waritsuke-render --regions`。
 
 ### 変更（互換を壊す）
 
