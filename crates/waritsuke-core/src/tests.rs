@@ -1122,6 +1122,50 @@ fn heading_of(text_: &str, lines: u32, size: Scaled) -> Block {
     })
 }
 
+/// 副題（JLReq §4.1.6）：主見出しの後ろに、主見出しの字の大きさの二分を空けて置き、主見出しと副題の全体を
+/// 行取りの領域の中央に置く。
+#[test]
+fn heading_subtitle() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let layout = |sub: bool| {
+            let mut h = match heading_of("見", 4, Scaled(65536 * 2)) {
+                Block::Heading(h) => h,
+                _ => unreachable!(),
+            };
+            if sub {
+                h.subtitle =
+                    Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled(65536 * 4 / 3) });
+            }
+            let doc = Document {
+                settings: settings(f.clone(), direction, 20),
+                blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+            };
+            Engine::new().layout(&doc, Mode::Preview { focus: None })
+        };
+        // 行送りの方向の位置（横組は y の下向き、縦組は x の左向きを正にする）。
+        let block = |l: &crate::Layout, t: &str| {
+            let g = glyph_of(l, t);
+            if direction == Direction::Yoko { (g.2, g.3) } else { (Sp(-g.1.0), g.3) }
+        };
+        let alone = layout(false);
+        let with = layout(true);
+        let (m0, main) = block(&alone, "見");
+        let (m, _) = block(&with, "見");
+        let (sub, sub_size) = block(&with, "副");
+        assert_eq!((main, sub_size), (Sp(20 * pt), Sp(10 * pt).scale(Scaled(65536 * 4 / 3))), "{direction:?}");
+        // 本文の位置は変わらない（行取りの中）。
+        assert_eq!(block(&alone, "本").0, block(&with, "本").0, "{direction:?}");
+        // 全体を行取りの中央に置くので、主見出しは（空き＋副題）の半分だけ前へ動く：(10 + 40/3) / 2 pt。
+        let shift = (m0 - m).0 as f64 / pt as f64;
+        assert!((shift - (10.0 + 40.0 / 3.0) / 2.0).abs() < 0.1, "{direction:?}: {shift}");
+        // 副題は主見出しの後ろ（字の位置は基準線なので、中心の間 26.7 pt より少し違う）。
+        let d = (sub - m).0 as f64 / pt as f64;
+        assert!(d > 20.0 && d < 30.0, "{direction:?}: {d}");
+    }
+}
+
 /// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
 #[test]
 fn heading_lines() {

@@ -728,3 +728,38 @@ fn heading_levels_and_faces() {
     assert!(parse(&front.replace("heading3 = size=1", "heading3 = raise=1pt")).is_err());
     assert!(!body_err("\\heading{shape=round}見出し").is_empty());
 }
+
+#[test]
+fn heading_subtitles() {
+    use waritsuke_core::{Align, Heading};
+    let heading = |front_extra: &str, body: &str| -> Heading {
+        let src = format!(
+            "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n{front_extra}---\n{body}"
+        );
+        match doc(&src).blocks.into_iter().next() {
+            Some(Block::Heading(h)) => h,
+            other => panic!("{other:?}"),
+        }
+    };
+    // 縦組の大見出し（4 字下げ、行頭そろえ）：副題は 2/3 の大きさで、さらに 2 字下げる。
+    let h = heading("", "\\heading{level=1}第一章\\subtitle{\\textbf{序}論}");
+    let sub = h.subtitle.expect("副題");
+    assert_eq!(sub.size, Scaled(h.size.0 * 2 / 3));
+    assert_eq!(sub.paragraph.style.start_indent, Length::Zw(Scaled(65536 * 6)));
+    assert_eq!(sub.paragraph.inlines.len(), 2);
+    // 横組の大見出し（中央そろえ）：副題も中央そろえ。大きさと下げは指定できる。
+    let h = heading("direction = yoko\n", "\\heading{subsize=1.1}題\\subtitle{副}");
+    let sub = h.subtitle.expect("副題");
+    assert_eq!((sub.size, sub.paragraph.style.align), (Scaled(72090), Align::Center));
+    // 見出しの書体を受け継ぐ。
+    let h = heading("heading1 = family=gothic\n", "\\heading{}題\\subtitle{副}");
+    assert_eq!(h.subtitle.unwrap().paragraph.inlines[0].style.family, "gothic");
+    for src in [
+        "題\\subtitle{副}",
+        "\\heading{}題\\subtitle{a}\\subtitle{b}",
+        "\\heading{}題\\subtitle{}",
+        "\\heading{start=1mm}題",
+    ] {
+        assert!(!body_err(src).is_empty(), "{src}");
+    }
+}

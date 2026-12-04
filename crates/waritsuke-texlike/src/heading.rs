@@ -6,7 +6,7 @@
 use waritsuke_core::{Direction, HeadingSpan, InlineStyle, Length, ParagraphStyle, Scaled};
 
 use crate::body::paragraph_style;
-use crate::dimen::parse_scaled;
+use crate::dimen::{parse_length, parse_scaled};
 use crate::style::{StyleDelta, StyleKeys};
 
 /// 見出し一つの指定（重ねた結果）。
@@ -18,12 +18,34 @@ pub(crate) struct HeadingSpec {
     pub style: ParagraphStyle,
     /// 見出しの文字列の既定の書体（本文の書体からの差分）。
     pub face: StyleDelta,
+    /// 副題の字の大きさ（本文に対する比）。`None` は見出しの 2/3（JLReq §4.1.6）。
+    pub subsize: Option<Scaled>,
+    /// 行頭そろえの見出しで、副題を見出しより下げる量（本文の字の大きさで解決する）。
+    pub subindent: Length,
 }
 
 impl HeadingSpec {
     /// 見出しの文字列の既定の書体。
     pub fn inline_style(&self) -> InlineStyle {
         self.face.apply(&InlineStyle::default())
+    }
+
+    /// 副題の字の大きさ。
+    pub fn subtitle_size(&self) -> Scaled {
+        self.subsize.unwrap_or(Scaled(self.size.0 * 2 / 3))
+    }
+
+    /// 副題の段落の整形：見出しのそろえと字下げを受け継ぎ、行頭そろえなら `subindent` だけ下げる（JLReq §4.1.6）。
+    /// `\para` の指定はない（副題の中の `\para` は副題の段落の整形 `own` になり、そちらが勝つ）。
+    pub fn subtitle_style(&self, own: ParagraphStyle) -> ParagraphStyle {
+        if own != ParagraphStyle::default() {
+            return own;
+        }
+        let mut style = self.style;
+        if style.align == waritsuke_core::Align::Start {
+            style.start_indent = try_add(style.start_indent, self.subindent).unwrap_or(style.start_indent);
+        }
+        style
     }
 
     /// `arg` を重ねる。`level` のキーは `\heading` だけが持ち、ここでは読まない（[`level_of`]）。
@@ -59,6 +81,14 @@ impl HeadingSpec {
                         _ => return Err(format!("`span` は `all`・`column` のどちらか：`{value}`")),
                     }
                 }
+                "subsize" => {
+                    let s = parse_scaled(value)?;
+                    if s.0 <= 0 {
+                        return Err(format!("副題の字の大きさは正の数：`{value}`"));
+                    }
+                    self.subsize = Some(s);
+                }
+                "subindent" => self.subindent = parse_length(value)?,
                 "align" | "start" | "end" | "first" => self.style = paragraph_style(item, self.style)?,
                 _ => {
                     let mut d = StyleDelta::default();
@@ -68,6 +98,9 @@ impl HeadingSpec {
                     self.face = self.face.then(&d)?;
                 }
             }
+        }
+        if try_add(self.style.start_indent, self.subindent).is_none() {
+            return Err("副題の下げ（`subindent`）と見出しの字下げ（`start`）の単位が違う".into());
         }
         Ok(())
     }
@@ -151,5 +184,22 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         span: HeadingSpan::Column,
         style: ParagraphStyle { align, start_indent, ..ParagraphStyle::default() },
         face: StyleDelta::default(),
+        subsize: None,
+        subindent: Length::Zw(Scaled(65536 * 2)),
+    }
+}
+
+/// 字下げの和。足せない単位の組（[`HeadingSpec::apply`] で誤りにしてある）は `None`。
+fn try_add(a: Length, b: Length) -> Option<Length> {
+    let zero = |l: Length| l == Length::Abs(waritsuke_core::Sp::ZERO);
+    match (a, b) {
+        (Length::Zw(x), Length::Zw(y)) => Some(Length::Zw(Scaled(x.0 + y.0))),
+        (Length::Zh(x), Length::Zh(y)) => Some(Length::Zh(Scaled(x.0 + y.0))),
+        (Length::Em(x), Length::Em(y)) => Some(Length::Em(Scaled(x.0 + y.0))),
+        (Length::Ex(x), Length::Ex(y)) => Some(Length::Ex(Scaled(x.0 + y.0))),
+        (Length::Abs(x), Length::Abs(y)) => Some(Length::Abs(x + y)),
+        (a, b) if zero(a) => Some(b),
+        (a, b) if zero(b) => Some(a),
+        _ => None,
     }
 }

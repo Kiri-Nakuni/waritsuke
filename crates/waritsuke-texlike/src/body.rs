@@ -25,7 +25,8 @@
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, TcyPart,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
+    TcyPart,
 };
 
 use crate::ParseError;
@@ -237,6 +238,31 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if b.heading.replace((level, spec)).is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\heading` が一つの段落に二度ある"));
             }
+            Ok(())
+        }
+        "subtitle" => {
+            let (from, to) = balanced_arg(sc)?;
+            let Some((_, spec)) = &b.heading else {
+                return Err(ParseError::new(at, sc.pos, "`\\subtitle` は `\\heading` の後ろに書く"));
+            };
+            if b.subtitle.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\subtitle` が一つの見出しに二度ある"));
+            }
+            // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体。
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            let mut nb = Builder {
+                levels: b.levels.clone(),
+                in_note: b.in_note,
+                base_face: Some(spec.inline_style()),
+                ..Builder::default()
+            };
+            run(&mut inner, &mut nb, errors);
+            nb.end_paragraph();
+            let mut blocks = nb.blocks.into_iter();
+            let (Some(Block::Paragraph(p)), None) = (blocks.next(), blocks.next()) else {
+                return Err(ParseError::new(at, sc.pos, "副題は空でない段落一つ"));
+            };
+            b.subtitle = Some(p);
             Ok(())
         }
         "sup" | "sub" | "subsup" => {
@@ -826,6 +852,10 @@ struct Builder {
     heading: Option<(u8, HeadingSpec)>,
     /// 見出しの階層ごとの既定。
     levels: HeadingLevels,
+    /// 見出しの副題（`\subtitle`）。
+    subtitle: Option<Paragraph>,
+    /// 見出しでない段落の既定の書体（副題の中身を読むとき、見出しの書体）。`None` は主の書体。
+    base_face: Option<InlineStyle>,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
@@ -935,7 +965,11 @@ impl Builder {
             style.first_indent = Some(Length::default());
         }
         // 要素ごとの書体を、段落の既定の書体に当てる。
-        let face = heading.as_ref().map_or_else(InlineStyle::default, |(_, h)| h.inline_style());
+        let face = match &heading {
+            Some((_, h)) => h.inline_style(),
+            None => self.base_face.clone().unwrap_or_default(),
+        };
+        let subtitle = self.subtitle.take();
         let mut inlines = std::mem::take(&mut self.inlines);
         for (i, d) in inlines.iter_mut().zip(std::mem::take(&mut self.styles)) {
             i.style = d.apply(&face);
@@ -949,7 +983,11 @@ impl Builder {
             self.blocks.push(match heading {
                 None => Block::Paragraph(paragraph),
                 Some((level, h)) => {
-                    Block::Heading(Heading { paragraph, level, size: h.size, lines: h.lines, span: h.span })
+                    let subtitle = subtitle.map(|mut p| {
+                        p.style = h.subtitle_style(p.style);
+                        Subtitle { paragraph: p, size: h.subtitle_size() }
+                    });
+                    Block::Heading(Heading { paragraph, level, size: h.size, lines: h.lines, span: h.span, subtitle })
                 }
             });
         }

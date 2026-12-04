@@ -76,8 +76,8 @@ pub(crate) fn prepare(
     let mut endnotes = Vec::new();
     let mut footnotes = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: &[Paragraph] = match b {
-            Block::Paragraph(p) => std::slice::from_ref(p),
+        let paragraphs: Vec<&Paragraph> = match b {
+            Block::Paragraph(p) => vec![p],
             Block::Heading(h) => {
                 for (k, kind) in KINDS.iter().enumerate() {
                     if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
@@ -86,9 +86,9 @@ pub(crate) fn prepare(
                         st.counters[k] = 0;
                     }
                 }
-                std::slice::from_ref(&h.paragraph)
+                h.paragraphs().collect()
             }
-            Block::Quote(q) => &q.paragraphs,
+            Block::Quote(q) => q.paragraphs.iter().collect(),
             Block::Endnotes => {
                 endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
                 continue;
@@ -172,10 +172,10 @@ pub(crate) fn placement(direction: crate::Direction, kind: NoteKind) -> Option<P
 pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
     let mut kinds = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: &[Paragraph] = match b {
-            Block::Paragraph(p) => std::slice::from_ref(p),
-            Block::Heading(h) => std::slice::from_ref(&h.paragraph),
-            Block::Quote(q) => &q.paragraphs,
+        let paragraphs: Vec<&Paragraph> = match b {
+            Block::Paragraph(p) => vec![p],
+            Block::Heading(h) => h.paragraphs().collect(),
+            Block::Quote(q) => q.paragraphs.iter().collect(),
             _ => continue,
         };
         for i in paragraphs.iter().flat_map(|p| &p.inlines) {

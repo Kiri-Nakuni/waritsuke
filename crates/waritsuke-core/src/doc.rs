@@ -115,13 +115,39 @@ pub struct Heading {
     pub lines: u32,
     /// 段組での幅（段抜きにするか）。
     pub span: HeadingSpan,
+    /// 副題（JLReq §4.1.6）。
+    pub subtitle: Option<Subtitle>,
 }
 
 impl Default for Heading {
-    /// 本文と同じ大きさの一行取りの、階層 1 の、段抜きにしない見出し。
+    /// 本文と同じ大きさの一行取りの、階層 1 の、段抜きにしない、副題のない見出し。
     fn default() -> Heading {
-        Heading { paragraph: Paragraph::default(), level: 1, size: Scaled::ONE, lines: 1, span: HeadingSpan::Column }
+        Heading {
+            paragraph: Paragraph::default(),
+            level: 1,
+            size: Scaled::ONE,
+            lines: 1,
+            span: HeadingSpan::Column,
+            subtitle: None,
+        }
     }
+}
+
+impl Heading {
+    /// 見出しの段落：見出しの文字列と、副題があれば副題（この順）。
+    pub fn paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        std::iter::once(&self.paragraph).chain(self.subtitle.as_ref().map(|s| &s.paragraph))
+    }
+}
+
+/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分の空きを空けて置き、主見出しと
+/// 一体として行取りの領域の中央に置く（ページ・段をまたいで分けない）。そろえと字下げは副題の段落の整形で決める
+/// （JLReq は、行頭そろえなら主見出しより下げ、中央そろえなら中央そろえとする）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Subtitle {
+    pub paragraph: Paragraph,
+    /// 字の大きさ（本文の字の大きさに対する比。JLReq は主見出しの 2/3 くらいとする）。
+    pub size: Scaled,
 }
 
 /// 段落。行分割の単位。

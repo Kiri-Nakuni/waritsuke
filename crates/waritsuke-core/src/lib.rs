@@ -31,7 +31,7 @@ pub use display::{
 pub use doc::{
     Align, Block, Document, Heading, HeadingSpan, Inline, InlineKind, InlineStyle, Note, NoteKind, PageBreak,
     Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts, SourceSpan,
-    TcyPart,
+    Subtitle, TcyPart,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
