@@ -20,18 +20,20 @@ mod parallel;
 mod ruby;
 mod settings;
 mod shape;
+mod stack;
 #[cfg(test)]
 mod tests;
 
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph, Rect,
-    Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PlacedObject,
+    PositionedGlyph, Rect, Region, Rotation, Rule, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineStyle,
-    Note, NoteKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn,
-    Scripts, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Anchor, Block, Document, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind,
+    InlineStyle, Layer, Note, NoteKind, Object, Overlay, PageBreak, Paragraph, ParagraphStyle, Plane, Quote, Ruby,
+    RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage,
+    TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

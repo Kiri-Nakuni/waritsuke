@@ -53,6 +53,22 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();
             continue;
         }
+        if let DisplayItem::Object(o) = item {
+            // 外部オブジェクト：鍵を画像の参照にし、箱の枠を破線で描く（画像がなくても場所が分かるように）。
+            let (x, y, rw, rh) = (pt(o.rect.x), pt(o.rect.y), pt(o.rect.width), pt(o.rect.height));
+            let (key, alt) = (escape(&o.key), escape(&o.alt));
+            writeln!(
+                s,
+                r#"<image x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" href="{key}" preserveAspectRatio="xMidYMid meet"><title>{alt}</title></image>"#
+            )
+            .unwrap();
+            writeln!(
+                s,
+                r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" fill="none" stroke="gray" stroke-width="0.3" stroke-dasharray="2 1"/>"#
+            )
+            .unwrap();
+            continue;
+        }
         let DisplayItem::Glyphs(run) = item else { continue };
         for g in &run.glyphs {
             let (path, upem) = outlines.path(layout, run.font, g.id);
@@ -73,4 +89,9 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
     }
     s.push_str("</svg>\n");
     s
+}
+
+/// XML の属性値・文字データの特殊文字を参照にする。
+fn escape(t: &str) -> String {
+    t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }

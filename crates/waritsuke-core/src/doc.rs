@@ -32,6 +32,9 @@ pub enum Block {
     PageBreak(PageBreak),
     /// 中扉・半扉（JLReq §4.1.2、[`TitlePage`]）。
     TitlePage(TitlePage),
+    /// 重ねて描く外部オブジェクト（[`Overlay`]）。本文の流れの中で場所を取らない。ページの領域に重ねるものは、
+    /// 次のブロックの最初の行が載るページ（後ろにブロックがなければ最後のページ）に描く。
+    Overlay(Overlay),
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
@@ -74,6 +77,67 @@ pub enum TitleItem {
     Paragraph(Paragraph),
     /// 空き行。
     BlankLines(u32),
+}
+
+/// 外部オブジェクト（JLReq §3.7）：画像・数式など、コアが中身を知らないもの。コアは大きさと置き場所だけを
+/// 決め、表示リストに `key` を渡す（[`crate::DisplayItem::Object`]）。描くのは表示の層。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Object {
+    /// 表示の層が中身を引く鍵（画像のパス、数式の原稿など）。
+    pub key: String,
+    /// 代替テキスト（PDF/UA の `Alt`）。
+    pub alt: String,
+    /// 名前。重ねて描くものの置き場所（[`Anchor::Object`]）と重なりの順（[`Layer`]）で、このオブジェクトを
+    /// 指すのに使う。文書の中で一意にする（重なれば最初のもの）。
+    pub name: Option<String>,
+}
+
+/// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を
+/// 取らない。扉の全面の画像、柱の画像（[`crate::Canvas::object`]）など。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Overlay {
+    pub object: Object,
+    pub anchor: Anchor,
+    pub layer: Layer,
+}
+
+/// 重ねて描くものの矩形。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Anchor {
+    /// ページの領域（[`crate::Region`]）。そのページにその領域がなければ描かない（診断を返す）。
+    Region(crate::Region),
+    /// 名前の付いたインライン・ブロックの外部オブジェクトの箱（[`Object::name`]）。その箱のあるページに描く。
+    Object(String),
+}
+
+impl Default for Anchor {
+    fn default() -> Self {
+        Anchor::Region(crate::Region::Paper)
+    }
+}
+
+/// 重なりの順。本文（字・罫と、インライン・ブロックの外部オブジェクト）を一つの層とし、重ねて描くものを、その
+/// 上か下に置く。`above`・`below` で、名前の付いた重ねて描くもの・外部オブジェクト（[`Object::name`]）との
+/// 上下を決める。インライン・ブロックの外部オブジェクトの名前は、本文の層を指す。同じページにない名前は無視する。
+/// 決めた上下に矛盾があれば、`plane` と文書の順で描く（診断を返す）。上下の決まらないものは文書の順に描く。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Layer {
+    pub plane: Plane,
+    /// この名前のものより上に描く。
+    pub above: Vec<String>,
+    /// この名前のものより下に描く。
+    pub below: Vec<String>,
+}
+
+/// 本文の上か下か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Plane {
+    /// 本文の上（オーバーレイ）。
+    #[default]
+    Over,
+    /// 本文の下（アンダーレイ）。
+    Under,
 }
 
 /// 中扉か半扉か。

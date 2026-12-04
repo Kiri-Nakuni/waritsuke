@@ -4,8 +4,8 @@
 //! それ以外は利用者の [`Decorate`] が [`PageInfo`] を見て [`Canvas`] に描く。左右のページで違うものを置く、
 //! 片柱方式にする、見出しのページで柱を省く、などはすべて利用者の側で決める。
 
-use crate::display::{DisplayItem, Folio, PagePlace, PageSide, Rect, Rule};
-use crate::doc::{Align, Inline, InlineKind, Paragraph, ParagraphStyle, RubyKind, SourceSpan, TcyPart};
+use crate::display::{DisplayItem, Folio, PagePlace, PageSide, Rect, Region, Rule};
+use crate::doc::{Align, Inline, InlineKind, Layer, Object, Paragraph, ParagraphStyle, RubyKind, SourceSpan, TcyPart};
 use crate::engine::Emit;
 use crate::length::{Length, Scaled, Sp};
 use crate::line;
@@ -78,7 +78,8 @@ pub struct PageInfo<'a> {
     pub(crate) blank: bool,
     pub(crate) folio_hidden: bool,
     pub(crate) paper: (Sp, Sp),
-    pub(crate) text_block: Rect,
+    /// ページの領域（[`crate::Page::regions`] と同じもの）。
+    pub(crate) regions: &'a [(Region, Rect)],
     pub(crate) direction: Direction,
     pub(crate) ja_size: Sp,
     pub(crate) leading: Sp,
@@ -126,14 +127,19 @@ impl PageInfo<'_> {
 
     /// 基本版面の矩形（ページの座標）。柱・ノンブルの位置は、これとの相対で決める（JLReq §2.6.1）。
     pub fn text_block(&self) -> Rect {
-        self.text_block
+        self.region(Region::TextBlock).expect("ページありのモードには版面がある")
+    }
+
+    /// ページの領域の矩形（[`crate::Page::region`] と同じ）。組み込みのノンブルの枠も入る。
+    pub fn region(&self, r: Region) -> Option<Rect> {
+        self.regions.iter().find(|(k, _)| *k == r).map(|(_, rect)| *rect)
     }
 
     /// 小口側の版面の端（左ページは版面の左端、右ページは右端）の x。
     pub fn fore_edge_x(&self) -> Sp {
         match self.place.side {
-            PageSide::Left => self.text_block.x,
-            PageSide::Right => self.text_block.x + self.text_block.width,
+            PageSide::Left => self.text_block().x,
+            PageSide::Right => self.text_block().x + self.text_block().width,
         }
     }
 
@@ -209,6 +215,8 @@ pub struct Canvas<'a> {
     fonts: &'a Fonts<'a>,
     latin_ex: Sp,
     items: &'a mut Vec<DisplayItem>,
+    /// 置いた外部オブジェクトの、`items` の中の番号と名前と重なりの指定（深さは後で決める）。
+    layers: Vec<(usize, Option<String>, Layer)>,
 }
 
 impl<'a> Canvas<'a> {
@@ -218,7 +226,24 @@ impl<'a> Canvas<'a> {
         latin_ex: Sp,
         items: &'a mut Vec<DisplayItem>,
     ) -> Canvas<'a> {
-        Canvas { s, fonts, latin_ex, items }
+        Canvas { s, fonts, latin_ex, items, layers: Vec::new() }
+    }
+
+    /// 置いた外部オブジェクトの、番号と名前と重なりの指定。
+    pub(crate) fn into_layers(self) -> Vec<(usize, Option<String>, Layer)> {
+        self.layers
+    }
+
+    /// 外部オブジェクト（柱の画像など）を `rect` に置く。重なりの順は、そのページの文書の重ねて描くものの
+    /// 後ろとして決める（[`Layer`]）。
+    pub fn object(&mut self, object: &Object, rect: Rect, layer: Layer) {
+        self.layers.push((self.items.len(), object.name.clone(), layer));
+        self.items.push(DisplayItem::Object(crate::PlacedObject {
+            key: object.key.clone(),
+            alt: object.alt.clone(),
+            rect,
+            depth: 0,
+        }));
     }
 
     /// 表示の要素をそのまま足す。
@@ -285,16 +310,25 @@ impl<'a> Canvas<'a> {
         emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
     }
 
-    /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描く。
-    pub(crate) fn folio_marks(&mut self, info: &PageInfo<'_>, p: &Pagination) {
-        if info.blank || info.folio_hidden {
-            return;
+    /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描き、それぞれの字の枠を返す。`hidden` なら描かない。
+    /// `(ja_size, leading)` は基本版面の字の大きさと行間。
+    pub(crate) fn folio_marks(
+        &mut self,
+        hidden: bool,
+        index: usize,
+        place: PagePlace,
+        b: Rect,
+        (ja_size, leading): (Sp, Sp),
+        p: &Pagination,
+    ) -> Vec<(Region, Rect)> {
+        let mut out = Vec::new();
+        if hidden {
+            return out;
         }
-        let b = info.text_block;
-        let left = info.place.side == PageSide::Left;
-        for m in &p.folio_marks {
+        let left = place.side == PageSide::Left;
+        for (k, m) in p.folio_marks.iter().enumerate() {
             let numbering = m.numbering.unwrap_or(p.folio);
-            let Some(number) = numbering.number(info.index) else { continue };
+            let Some(number) = numbering.number(index) else { continue };
             let label = format!("{}{}{}", m.prefix, Folio { number, style: numbering.style }.label(), m.suffix);
             let side = matches!(m.position, FolioPosition::ForeEdgeSideTop | FolioPosition::ForeEdgeSideBottom);
             let direction = if side { Direction::Tate } else { Direction::Yoko };
@@ -302,7 +336,7 @@ impl<'a> Canvas<'a> {
             let (len, thick) = (text.length(), text.thickness());
             let indent = self.resolve(m.indent);
             let at = if side {
-                let d = m.distance.map_or(info.leading, |l| self.resolve(l));
+                let d = m.distance.map_or(leading, |l| self.resolve(l));
                 let x = if left { b.x - d - thick } else { b.x + b.width + d };
                 let y = match m.position {
                     FolioPosition::ForeEdgeSideTop => b.y + indent,
@@ -310,7 +344,7 @@ impl<'a> Canvas<'a> {
                 };
                 (x, y)
             } else {
-                let d = m.distance.map_or(info.ja_size, |l| self.resolve(l));
+                let d = m.distance.map_or(ja_size, |l| self.resolve(l));
                 let top = matches!(
                     m.position,
                     FolioPosition::ForeEdgeTop | FolioPosition::CenterTop | FolioPosition::GutterTop
@@ -327,6 +361,9 @@ impl<'a> Canvas<'a> {
                 (x, y)
             };
             self.put(&text, at);
+            let (width, height) = if direction == Direction::Yoko { (len, thick) } else { (thick, len) };
+            out.push((Region::Folio(k as u32), Rect { x: at.0, y: at.1, width, height }));
         }
+        out
     }
 }

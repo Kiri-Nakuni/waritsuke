@@ -2472,3 +2472,99 @@ fn inline_styles() {
         assert_eq!(run_of(&l, "Ab").font, alt.id());
     }
 }
+
+/// 重なりの順：本文の層を 0 とし、関係（上・下・`above`・`below`）を満たし、ほかは文書の順。矛盾は `plane` で。
+#[test]
+fn stack_depths() {
+    use crate::stack::{Node, depths};
+    use crate::{Layer, Plane};
+    let layer = |plane, above: &[&str], below: &[&str]| Layer {
+        plane,
+        above: above.iter().map(|s| s.to_string()).collect(),
+        below: below.iter().map(|s| s.to_string()).collect(),
+    };
+    let (a, b, c) = (layer(Plane::Over, &[], &[]), layer(Plane::Over, &[], &["a"]), layer(Plane::Under, &[], &[]));
+    let nodes =
+        [Node { name: Some("a"), layer: &a }, Node { name: Some("b"), layer: &b }, Node { name: Some("c"), layer: &c }];
+    // c は本文の下、b は本文の上で a の下。
+    assert_eq!(depths(&nodes, |_| false), (vec![2, 1, -1], false));
+    // 本文の層の名前（`fig`）より下と指定した Over は、矛盾。plane と文書の順で並べる。
+    let d = layer(Plane::Over, &[], &["fig"]);
+    let nodes = [Node { name: None, layer: &d }, Node { name: Some("c"), layer: &c }];
+    assert_eq!(depths(&nodes, |n| n == "fig"), (vec![1, -1], true));
+    // 下に重ねるもの同士の順は `above` で。知らない名前は無視する。
+    let (e, f) = (layer(Plane::Under, &["f", "nobody"], &[]), layer(Plane::Under, &[], &[]));
+    let nodes = [Node { name: Some("e"), layer: &e }, Node { name: Some("f"), layer: &f }];
+    assert_eq!(depths(&nodes, |_| false), (vec![-1, -2], false));
+}
+
+/// ページの領域と、重ねて描くもの：文書の `Block::Overlay`（次のブロックのページの領域）と、飾りの
+/// `Canvas::object`。描く順は深さの順。
+#[test]
+fn regions_and_overlays() {
+    use crate::{
+        Anchor, Canvas, DisplayItem, FolioMark, FolioPosition, Layer, Object, Overlay, PageInfo, Plane, Rect, Region,
+    };
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination {
+            folio_marks: vec![FolioMark::new(FolioPosition::CenterBottom)],
+            ..crate::Pagination::for_direction(Direction::Yoko)
+        },
+        columns: crate::Columns::default(),
+    };
+    let obj =
+        |key: &str, name: Option<&str>| Object { key: key.into(), alt: String::new(), name: name.map(Into::into) };
+    let overlay = |key, name, anchor, plane, below: &[&str]| {
+        Block::Overlay(Overlay {
+            object: obj(key, name),
+            anchor,
+            layer: Layer { plane, above: vec![], below: below.iter().map(|s| s.to_string()).collect() },
+        })
+    };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("一")])),
+        Block::PageBreak(crate::PageBreak::Page),
+        // 2 ページ目：紙の全面に下に、版面に上に（`top` より下）、もう一つ上に。
+        overlay("bg", None, Anchor::Region(Region::Paper), Plane::Under, &[]),
+        overlay("frame", None, Anchor::Region(Region::TextBlock), Plane::Over, &["top"]),
+        overlay("top", Some("top"), Anchor::Region(Region::Column(0)), Plane::Over, &[]),
+        Block::Paragraph(para_of(vec![text("二")])),
+    ];
+    let doc = Document { settings: s, blocks };
+    // 飾り：ノンブルの枠に下に重ねる。
+    let deco = |page: &PageInfo<'_>, canvas: &mut Canvas<'_>| {
+        if let Some(r) = page.region(Region::Folio(0)) {
+            canvas.object(&obj("folio-bg", None), r, Layer { plane: Plane::Under, ..Layer::default() });
+        }
+    };
+    let l = Engine::new().layout_with(&doc, Mode::Preview { focus: None }, &deco);
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let page = &l.pages[1];
+    let b = page.region(Region::TextBlock).unwrap();
+    assert_eq!(
+        page.region(Region::Paper),
+        Some(Rect { x: Sp(0), y: Sp(0), width: Sp(200 * 65536), height: Sp(300 * 65536) })
+    );
+    assert_eq!(page.region(Region::Column(0)).map(|c| (c.x, c.y, c.width)), Some((b.x, b.y, b.width)));
+    // ノンブルの枠は版面の下。
+    let folio = page.region(Region::Folio(0)).unwrap();
+    assert!(folio.y > b.y + b.height);
+    // 描く順：下に重ねるもの（文書のもの、飾りのもの）、本文と飾り、上に重ねるもの（frame の後に top）。
+    let order: Vec<String> = page
+        .all_items()
+        .map(|i| match i {
+            DisplayItem::Object(o) => format!("{}@{}", o.key, o.depth),
+            DisplayItem::Glyphs(r) => r.text.trim_start().to_string(),
+            _ => "rule".into(),
+        })
+        .collect();
+    assert_eq!(order, ["bg@-2", "folio-bg@-1", "二", "2", "frame@1", "top@2"], "{order:?}");
+    // 1 ページ目には文書の重ねるものはない（飾りのものだけ）。
+    assert_eq!(l.pages[0].all_items().filter(|i| matches!(i, DisplayItem::Object(_))).count(), 1);
+}

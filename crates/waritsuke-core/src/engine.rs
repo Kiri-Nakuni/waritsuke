@@ -10,8 +10,8 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::decor::{Canvas, Decorate, HeadingMark, PageInfo};
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rotation, Rule,
-    RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rect, Rotation,
+    Rule, RunRole,
 };
 use crate::doc::{
     Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
@@ -196,6 +196,7 @@ impl Engine {
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
+                Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
                     order.push(Slot::TitleStart);
@@ -354,6 +355,8 @@ impl Engine {
         // 中扉の中身の最初の要素の番号と、ノンブルを置かないページの最初の要素の番号。
         let mut title_start = 0;
         let mut no_folio: Vec<usize> = Vec::new();
+        // 重ねて描くものと、その後ろの最初の要素の番号（文書の順）。
+        let mut overlays: Vec<(usize, &crate::Overlay)> = Vec::new();
         for slot in &order {
             let i = match *slot {
                 Slot::Para(i) => i,
@@ -393,6 +396,10 @@ impl Engine {
                 }
                 Slot::NoFolio => {
                     no_folio.push(pieces.len());
+                    continue;
+                }
+                Slot::Overlay(o) => {
+                    overlays.push((pieces.len(), o));
                     continue;
                 }
                 Slot::Break(b) => {
@@ -664,14 +671,47 @@ impl Engine {
             let para = &self.paras[&keys[*pi].0].value;
             emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, &mut items_of[l.page]);
         }
+        // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
+        let named: HashMap<&str, (usize, Rect)> = HashMap::new();
+        // 本文の層の名前（インライン・ブロックの外部オブジェクトの名前。重なりの順で本文の層を指す）。
+        let text_names: std::collections::HashSet<&str> = named.keys().copied().collect();
+        // 重ねて描くものの、描くページ（文書の順）。
+        let page_of = |n: usize| placed.get(n).map(|p| p.page).or(page_count.checked_sub(1));
+        let mut overlays_of: Vec<Vec<&crate::Overlay>> = vec![Vec::new(); page_count];
+        for &(n, o) in &overlays {
+            let page = match &o.anchor {
+                crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(p, _)| p),
+                _ => page_of(n),
+            };
+            match page {
+                Some(p) => overlays_of[p].push(o),
+                None => diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Input,
+                    source: SourceSpan::default(),
+                    message: format!("重ねて描くもの `{}` の置き場所がない", o.object.key),
+                }),
+            }
+        }
         let mut pages = Vec::with_capacity(page_count);
-        for (page_no, items) in items_of.into_iter().enumerate() {
+        for (page_no, mut items) in items_of.into_iter().enumerate() {
             let mut decorations = Vec::new();
             let (width, height) = geometry.page_size(used[page_no]);
             let (place, folio) = (geometry.place(page_no), geometry.folio(page_no));
+            let mut regions = geometry.regions(page_no);
+            let mut layers: Vec<(bool, usize, Option<String>, crate::Layer)> = Vec::new();
             if let (Some(place), Some(text_block), Some((pw, ph, pagination))) =
                 (place, geometry.text_block(page_no), geometry.paper())
             {
+                let mut canvas = Canvas::new(s, &faces, latin_ex, &mut decorations);
+                let folios = canvas.folio_marks(
+                    blank[page_no] || folio_hidden[page_no],
+                    page_no,
+                    place,
+                    text_block,
+                    (geometry.ja_size(), geometry.leading()),
+                    pagination,
+                );
+                regions.extend(folios);
                 let info = PageInfo {
                     index: page_no,
                     count: page_count,
@@ -680,18 +720,57 @@ impl Engine {
                     blank: blank[page_no],
                     folio_hidden: folio_hidden[page_no],
                     paper: (pw, ph),
-                    text_block,
+                    regions: &regions,
                     direction: s.direction,
                     ja_size: geometry.ja_size(),
                     leading: geometry.leading(),
                     headings: &headings,
                 };
-                let mut canvas = Canvas::new(s, &faces, latin_ex, &mut decorations);
-                canvas.folio_marks(&info, pagination);
                 decorate.decorate(&info, &mut canvas);
+                layers.extend(canvas.into_layers().into_iter().map(|(i, name, l)| (true, i, name, l)));
+            }
+            // 文書の重ねて描くもの（本文の後ろに足す）。
+            for o in &overlays_of[page_no] {
+                let rect = match &o.anchor {
+                    crate::Anchor::Region(r) => regions.iter().find(|(k, _)| k == r).map(|(_, rect)| *rect),
+                    crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(_, rect)| rect),
+                };
+                let Some(rect) = rect else {
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Input,
+                        source: SourceSpan::default(),
+                        message: format!("重ねて描くもの `{}` の領域がページにない", o.object.key),
+                    });
+                    continue;
+                };
+                layers.push((false, items.len(), o.object.name.clone(), o.layer.clone()));
+                items.push(DisplayItem::Object(crate::PlacedObject {
+                    key: o.object.key.clone(),
+                    alt: o.object.alt.clone(),
+                    rect,
+                    depth: 0,
+                }));
+            }
+            // 重なりの順：文書のもの、飾りのものの順に並べて深さを決める。
+            layers.sort_by_key(|&(decor, ..)| decor);
+            let nodes: Vec<crate::stack::Node<'_>> =
+                layers.iter().map(|(_, _, name, layer)| crate::stack::Node { name: name.as_deref(), layer }).collect();
+            let (depths, conflict) = crate::stack::depths(&nodes, |n| text_names.contains(n));
+            if conflict {
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Input,
+                    source: SourceSpan::default(),
+                    message: format!("{} ページ目の重なりの順に矛盾がある", page_no + 1),
+                });
+            }
+            for ((decor, i, ..), depth) in layers.iter().zip(depths) {
+                let list = if *decor { &mut decorations } else { &mut items };
+                if let DisplayItem::Object(o) = &mut list[*i] {
+                    o.depth = depth;
+                }
             }
             let fingerprint = fingerprint((width, height, place, folio), items.iter().chain(&decorations));
-            pages.push(Page { width, height, items, decorations, place, folio, fingerprint });
+            pages.push(Page { width, height, items, decorations, place, folio, regions, fingerprint });
         }
         Layout { pages, fonts, diagnostics }
     }
@@ -953,6 +1032,8 @@ enum Slot<'a> {
     TitleEnd(&'a crate::TitlePage),
     /// 次の要素のページにノンブルを置かない。
     NoFolio,
+    /// 重ねて描くもの（次の要素のページ）。
+    Overlay(&'a crate::Overlay),
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。
@@ -1062,6 +1143,7 @@ fn fingerprint<'a>(
                 r.source.hash(&mut h);
             }
             DisplayItem::Rule(r) => r.hash(&mut h),
+            DisplayItem::Object(o) => o.hash(&mut h),
         }
     }
     h.finish()

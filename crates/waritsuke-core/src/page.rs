@@ -5,7 +5,7 @@
 //! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。段組では、どの段も同じ行の位置を使い、段は
 //! 行の方向に並ぶ（横組は左から右、縦組は上から下）。
 
-use crate::display::{Folio, PagePlace, PageSide, Rect};
+use crate::display::{Folio, PagePlace, PageSide, Rect, Region};
 use crate::doc::{NoteKind, PageBreak};
 use crate::length::Sp;
 use crate::settings::{
@@ -255,6 +255,38 @@ impl<'a> Geometry<'a> {
         };
         let x = if left { p.width - p.gutter - w } else { p.gutter };
         Some(Rect { x, y: p.head, width: w, height: h })
+    }
+
+    /// ページ `page_no` の領域（[`Region`]）：紙（ページありのモード）、版面、段。
+    pub fn regions(&self, page_no: usize) -> Vec<(Region, Rect)> {
+        let mut out = Vec::new();
+        if let Some(p) = &self.paged {
+            out.push((Region::Paper, Rect { x: Sp::ZERO, y: Sp::ZERO, width: p.width, height: p.height }));
+        }
+        let capacity = self.block_extent(self.lines_per_page);
+        if let Some(b) = self.text_block(page_no) {
+            out.push((Region::TextBlock, b));
+        } else {
+            out.push((
+                Region::TextBlock,
+                self.area(page_no, 0, Sp::ZERO, capacity, -self.body_offset(page_no), self.full_span),
+            ));
+        }
+        for c in 0..self.columns {
+            out.push((Region::Column(c as u32), self.area(page_no, c, Sp::ZERO, capacity, Sp::ZERO, self.measure)));
+        }
+        out
+    }
+
+    /// ページ `page_no` の段 `column` の、版面の始まりから `start` で行送り方向に `extent`、段の行頭から `inline`
+    /// で行の方向に `length` の矩形（ページの座標）。
+    pub fn area(&self, page_no: usize, column: usize, start: Sp, extent: Sp, inline: Sp, length: Sp) -> Rect {
+        let offset = Sp((self.measure.0 + self.column_gap.0) * column as i64) + self.body_offset(page_no) + inline;
+        let (a, b) = self.origin_at(page_no, offset, start);
+        match self.direction {
+            Direction::Yoko => Rect { x: a, y: b, width: length, height: extent },
+            Direction::Tate => Rect { x: b - extent, y: a, width: extent, height: length },
+        }
     }
 
     /// ページ `page_no` の段 `column` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の

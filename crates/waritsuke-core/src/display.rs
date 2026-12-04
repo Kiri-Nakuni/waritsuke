@@ -37,15 +37,43 @@ pub struct Page {
     pub place: Option<PagePlace>,
     /// ノンブル。ページなしのモードと、ノンブルを付けないページでは `None`。
     pub folio: Option<Folio>,
+    /// ページの領域の矩形（ページの座標）。重ねて描くものの置き場所（[`crate::Anchor::Region`]）と、飾りの
+    /// 置き場所に使う。ページなしのモードでは、版面と段だけ（区画の中の位置）。
+    pub regions: Vec<(Region, Rect)>,
     /// ページの内容のハッシュ。前の結果と比べて、描き直すページを決めるのに使う。
     pub fingerprint: u64,
 }
 
 impl Page {
-    /// 描く順の表示の要素：本文、飾り。
+    /// 描く順の表示の要素：本文の下に重ねるもの（[`PlacedObject::depth`] の小さい順）、本文と飾り、本文の上に
+    /// 重ねるもの。同じ深さのものは本文、飾りの順。
     pub fn all_items(&self) -> impl Iterator<Item = &DisplayItem> {
-        self.items.iter().chain(&self.decorations)
+        let mut all: Vec<&DisplayItem> = self.items.iter().chain(&self.decorations).collect();
+        all.sort_by_key(|i| match i {
+            DisplayItem::Object(o) => o.depth,
+            _ => 0,
+        });
+        all.into_iter()
     }
+
+    /// 領域 `r` の矩形。
+    pub fn region(&self, r: Region) -> Option<Rect> {
+        self.regions.iter().find(|(k, _)| *k == r).map(|(_, rect)| *rect)
+    }
+}
+
+/// ページの領域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Region {
+    /// 紙の全体。
+    Paper,
+    /// 基本版面（すべての段と段間、版面の中の並列注の領域を含む）。
+    TextBlock,
+    /// 段（0 始まり）。本文の行の置き場所の全体（並列注の領域は除く）。
+    Column(u32),
+    /// 組み込みのノンブル（[`crate::Pagination::folio_marks`] の何番目か）の字の枠。置かないページにはない。
+    Folio(u32),
 }
 
 /// ページの本の中の位置。
@@ -127,6 +155,18 @@ pub enum DisplayItem {
     /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
     /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
     Rule(Rule),
+    /// 外部オブジェクト（[`crate::Object`]）。
+    Object(PlacedObject),
+}
+
+/// 置いた外部オブジェクト。中身を `rect` に収めて描くのは表示の層。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlacedObject {
+    pub key: String,
+    pub alt: String,
+    pub rect: Rect,
+    /// 重なりの順（[`Page::all_items`]）。本文の層は 0、本文の下に重ねるものは負、上に重ねるものは正。
+    pub depth: i32,
 }
 
 /// 塗りつぶした矩形。位置はページの左上からの左上の角。

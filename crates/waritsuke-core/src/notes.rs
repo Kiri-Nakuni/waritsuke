@@ -122,7 +122,7 @@ pub(crate) fn prepare(
                 endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
                 continue;
             }
-            Block::BlankLines(_) | Block::PageBreak(_) | Block::NoFolio => continue,
+            Block::BlankLines(_) | Block::PageBreak(_) | Block::NoFolio | Block::Overlay(_) => continue,
         };
         for p in paragraphs {
             let mut nums = Vec::new();
