@@ -33,6 +33,19 @@ impl Prepared {
         self.numbers.get(k).map_or(&[], Vec::as_slice)
     }
 
+    /// 段落 `from` の注を段落 `to` の注の前に移す（同行見出しを後ろの段落と一つに組むとき）。
+    pub fn join(&mut self, from: usize, to: usize) {
+        fn join<T>(v: &mut [Vec<T>], from: usize, to: usize) {
+            if to < v.len() {
+                let mut head = std::mem::take(&mut v[from]);
+                head.append(&mut v[to]);
+                v[to] = head;
+            }
+        }
+        join(&mut self.numbers, from, to);
+        join(&mut self.footnote_ids, from, to);
+    }
+
     /// `k` 番目の段落の注の、脚注の領域に置く脚注の番号（注の出てくる順。ほかの注は `None`）。
     pub fn footnote_ids(&self, k: usize) -> &[Option<usize>] {
         self.footnote_ids.get(k).map_or(&[], Vec::as_slice)

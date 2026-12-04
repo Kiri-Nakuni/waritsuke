@@ -763,3 +763,16 @@ fn heading_subtitles() {
         assert!(!body_err(src).is_empty(), "{src}");
     }
 }
+
+#[test]
+fn run_in_headings() {
+    use waritsuke_core::HeadingForm;
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\n\
+               heading4 = form=runin, size=1, family=gothic\n---\n\\heading{level=4}見出し\n\n本文";
+    let d = doc(src);
+    let Some(Block::Heading(h)) = d.blocks.first() else { panic!("{:?}", d.blocks) };
+    assert_eq!((h.form, h.size), (HeadingForm::RunIn, Scaled::ONE));
+    assert!(matches!(d.blocks[1], Block::Paragraph(_)));
+    assert!(!body_err("\\heading{form=runin}見\\subtitle{副}").is_empty());
+    assert!(!body_err("\\heading{form=inline}見").is_empty());
+}

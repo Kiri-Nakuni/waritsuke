@@ -3,7 +3,7 @@
 //! 見出しの指定は、組み込みの既定（[`builtin`]）、フロントマターのその階層の指定、`\heading` の引数の順に
 //! 重ねる。引数はどれも `キー=値` をコンマで区切った列で、同じキーを使う。
 
-use waritsuke_core::{Direction, HeadingSpan, InlineStyle, Length, ParagraphStyle, Scaled};
+use waritsuke_core::{Direction, HeadingForm, HeadingSpan, InlineStyle, Length, ParagraphStyle, Scaled};
 
 use crate::body::paragraph_style;
 use crate::dimen::{parse_length, parse_scaled};
@@ -22,6 +22,8 @@ pub(crate) struct HeadingSpec {
     pub subsize: Option<Scaled>,
     /// 行頭そろえの見出しで、副題を見出しより下げる量（本文の字の大きさで解決する）。
     pub subindent: Length,
+    /// 別行見出しか同行見出しか。
+    pub form: HeadingForm,
 }
 
 impl HeadingSpec {
@@ -89,6 +91,13 @@ impl HeadingSpec {
                     self.subsize = Some(s);
                 }
                 "subindent" => self.subindent = parse_length(value)?,
+                "form" => {
+                    self.form = match value {
+                        "block" => HeadingForm::Block,
+                        "runin" => HeadingForm::RunIn,
+                        _ => return Err(format!("`form` は `block`・`runin` のどちらか：`{value}`")),
+                    }
+                }
                 "align" | "start" | "end" | "first" => self.style = paragraph_style(item, self.style)?,
                 _ => {
                     let mut d = StyleDelta::default();
@@ -186,6 +195,7 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         face: StyleDelta::default(),
         subsize: None,
         subindent: Length::Zw(Scaled(65536 * 2)),
+        form: HeadingForm::Block,
     }
 }
 

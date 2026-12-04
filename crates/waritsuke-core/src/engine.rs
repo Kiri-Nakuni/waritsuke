@@ -14,7 +14,7 @@ use crate::display::{
     RunRole,
 };
 use crate::doc::{
-    Block, Document, Heading, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
+    Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
 };
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
@@ -29,7 +29,9 @@ use crate::shape::{Face, Fonts};
 #[non_exhaustive]
 pub enum Mode {
     /// プレビュー：`focus` の段落（エディタのカーソルがある段落）は `Settings::focus_breaking`（既定は貪欲法）、
-    /// それ以外は段落最適化で行分割する。
+    /// それ以外は段落最適化で行分割する。`focus` は文書の段落の番号で、ブロックの順に、段落、見出しの文字列と
+    /// 副題（[`crate::Heading::paragraphs`]）、引用の中の段落を一つずつ数える（同行見出しと一つにした段落は、
+    /// 後ろの段落の番号）。
     /// ページ分割は先頭から詰める。
     Preview { focus: Option<usize> },
 }
@@ -112,7 +114,25 @@ impl Engine {
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         // 注の番号と後注のブロック。文書の段落は、下の並べ方と同じ順に数える。
-        let notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
+        let mut notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
+        // 同行見出し（JLReq §4.1.9）は、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
+        let run_ins = run_in_paragraphs(doc);
+        {
+            // 一つにする段落の注を、後ろの段落にまとめる（文書の段落の番号は下の並べ方と同じに数える）。
+            let mut k = 0;
+            for (bi, b) in doc.blocks.iter().enumerate() {
+                if let (Some((_, true)), Block::Heading(h)) = (run_ins.get(&bi), b) {
+                    notes.join(k, k + h.paragraphs().count());
+                }
+                k += match b {
+                    Block::Paragraph(_) => 1,
+                    Block::Heading(h) => h.paragraphs().count(),
+                    Block::Quote(q) => q.paragraphs.len(),
+                    _ => 0,
+                };
+            }
+        }
+
         // 段落（見出しの文字列も）ごとに、中間表現と行分割を（キャッシュから、なければ作って）得る。三つ目は文書の
         // 段落の番号（`Mode::Preview::focus` と注の番号の添え字。後注の本文の段落は `None`）。
         let mut paragraphs: Vec<(&Paragraph, Kind, Option<usize>)> = Vec::new();
@@ -120,12 +140,31 @@ impl Engine {
         let mut order = Vec::with_capacity(doc.blocks.len());
         let mut doc_para = 0;
         let mut endnotes = 0;
-        for b in &doc.blocks {
+        // 同行見出しと一つにした段落のブロックの番号と、同行見出しの段落（`paragraphs` の番号）の見出し。
+        let mut joined: Vec<usize> = Vec::new();
+        let mut run_in_marks: HashMap<usize, &Heading> = HashMap::new();
+        for (bi, b) in doc.blocks.iter().enumerate() {
             match b {
+                Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
                 Block::Paragraph(p) => {
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((p, Kind::Body, Some(doc_para)));
                     doc_para += 1;
+                }
+                Block::Heading(h) if h.form == HeadingForm::RunIn => {
+                    // 段落の番号は、見出しと後ろの段落の二つ分を数える（後ろの段落の番号で組む）。
+                    let (p, with_next) = &run_ins[&bi];
+                    // 副題は使わない（段落の番号だけ数える）。
+                    doc_para += h.paragraphs().count();
+                    let k = if *with_next {
+                        joined.push(bi + 1);
+                        doc_para
+                    } else {
+                        doc_para - h.paragraphs().count()
+                    };
+                    run_in_marks.insert(paragraphs.len(), h);
+                    order.push(Slot::Para(paragraphs.len()));
+                    paragraphs.push((p, Kind::Body, Some(k)));
                 }
                 Block::Heading(h) => {
                     order.push(Slot::Para(paragraphs.len()));
@@ -474,6 +513,15 @@ impl Engine {
             match row {
                 Row::Blank => {}
                 Row::Line(pi, set) => {
+                    if set.start == 0
+                        && let Some(h) = run_in_marks.get(pi)
+                    {
+                        headings.push(HeadingMark {
+                            page: page_no,
+                            level: h.level,
+                            text: HeadingMark::text_of(&h.paragraph),
+                        });
+                    }
                     let (origin, center) = geometry.line_origin(page_no, column, start + piece.extent.half());
                     let para = &self.paras[&keys[*pi].0].value;
                     let size = s.ja_font_size().scale(paragraphs[*pi].1.scale());
@@ -603,6 +651,46 @@ impl Kind<'_> {
         };
         if size.0 > 0 { size } else { Scaled::ONE }
     }
+}
+
+/// 同行見出しのブロックの番号ごとの、組む段落と、すぐ後ろの段落と一つにしたか。段落は、見出しの文字列（字の
+/// 大きさを見出しの大きさにする）、本文の字の大きさの全角の空き、後ろの段落の要素の順で、後ろの段落の整形を使う。
+fn run_in_paragraphs(doc: &Document) -> HashMap<usize, (Paragraph, bool)> {
+    let mut out = HashMap::new();
+    for (bi, b) in doc.blocks.iter().enumerate() {
+        let Block::Heading(h) = b else { continue };
+        if h.form != HeadingForm::RunIn {
+            continue;
+        }
+        let scale = Kind::Heading(h).scale();
+        let mut inlines: Vec<crate::Inline> = h
+            .paragraph
+            .inlines
+            .iter()
+            .map(|i| {
+                let mut i = i.clone();
+                i.style.size = Scaled(((i64::from(i.style.size.0) * i64::from(scale.0)) >> 16) as i32);
+                i
+            })
+            .collect();
+        let next = match doc.blocks.get(bi + 1) {
+            Some(Block::Paragraph(p)) => Some(p),
+            _ => None,
+        };
+        let style = match next {
+            Some(p) => {
+                let end = inlines
+                    .last()
+                    .map_or(SourceSpan::default(), |i| SourceSpan { start: i.source.end, end: i.source.end });
+                inlines.push(crate::Inline::new(InlineKind::Kern(Length::Zw(Scaled::ONE)), end));
+                inlines.extend(p.inlines.iter().cloned());
+                p.style
+            }
+            None => h.paragraph.style,
+        };
+        out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
+    }
+    out
 }
 
 /// 見出しの行（`main` 行）と副題の行（`sub` 行）を行送りの方向に積んだときの、各行の中心の位置（積んだ全体の

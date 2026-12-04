@@ -117,6 +117,22 @@ pub struct Heading {
     pub span: HeadingSpan,
     /// 副題（JLReq §4.1.6）。
     pub subtitle: Option<Subtitle>,
+    /// 見出しの形（別行見出しか同行見出しか）。
+    pub form: HeadingForm,
+}
+
+/// 見出しの形（JLReq §4.1.1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum HeadingForm {
+    /// 別行見出し：行取りの領域を占める。
+    #[default]
+    Block,
+    /// 同行見出し（JLReq §4.1.9）：すぐ後ろの段落の先頭に置き、本文との間を本文の字の大きさの全角空ける。
+    /// 字の大きさ（[`Heading::size`]）は見出しの字の大きさを変えるだけで、行送りは変えない。行取り
+    /// （[`Heading::lines`]）・段抜き・副題は使わない。ページ・段の末尾に置いてよい。すぐ後ろが段落でなければ、
+    /// 見出しだけの段落にする。
+    RunIn,
 }
 
 impl Default for Heading {
@@ -129,6 +145,7 @@ impl Default for Heading {
             lines: 1,
             span: HeadingSpan::Column,
             subtitle: None,
+            form: HeadingForm::Block,
         }
     }
 }

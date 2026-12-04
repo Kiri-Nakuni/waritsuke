@@ -1166,6 +1166,62 @@ fn heading_subtitle() {
     }
 }
 
+/// 同行見出し（JLReq §4.1.9）：すぐ後ろの段落の先頭に置き、本文との間を全角空ける。行取りは使わない。
+#[test]
+fn run_in_heading() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let run_in = |t: &str| {
+        Block::Heading(crate::Heading {
+            paragraph: para_of(vec![text(t)]),
+            lines: 5,
+            form: crate::HeadingForm::RunIn,
+            ..Default::default()
+        })
+    };
+    let mut s = settings(f.clone(), Direction::Yoko, 20);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let doc = Document {
+        settings: s.clone(),
+        blocks: vec![run_in("見出"), Block::Paragraph(para_of(vec![text("本文")])), run_in("末")],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let (mi, hon, sue) = (glyph_of(&l, "見"), glyph_of(&l, "本"), glyph_of(&l, "末"));
+    // 同じ行に、見出しの 2 字と全角の空きの後ろに本文。
+    assert_eq!(mi.2, hon.2);
+    assert_eq!(hon.1 - mi.1, Sp(30 * pt));
+    // 後ろに段落がなければ、見出しだけの段落（次の行。行取りの 5 行は取らない）。
+    assert_eq!(sue.2 - hon.2, Sp(175 * pt / 10));
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+
+    // 見出しと本文の注は、一つにした段落の中で出てくる順に番号を振る。
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(crate::Note { kind: crate::NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let mut h = match run_in("見") {
+        Block::Heading(h) => h,
+        _ => unreachable!(),
+    };
+    h.paragraph.inlines.push(note("甲"));
+    let doc = Document {
+        settings: s,
+        blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本"), note("乙")]))],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let all: String = l.pages[0]
+        .all_items()
+        .filter_map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) => Some(r.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let (a, b) = (all.find("甲").expect("甲"), all.find("乙").expect("乙"));
+    assert!(a < b, "{all}");
+    assert!(all.contains('1') && all.contains('2'), "{all}");
+}
+
 /// 見出しは行取りの行数を占め、その中央に置く。収まらなければ行取りを増やす（JLReq §4.1.6）。
 #[test]
 fn heading_lines() {

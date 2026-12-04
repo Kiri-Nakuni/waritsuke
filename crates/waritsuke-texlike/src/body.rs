@@ -248,6 +248,9 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if b.subtitle.is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\subtitle` が一つの見出しに二度ある"));
             }
+            if spec.form == waritsuke_core::HeadingForm::RunIn {
+                return Err(ParseError::new(at, sc.pos, "同行見出しに副題は付けられない"));
+            }
             // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
             let mut nb = Builder {
@@ -987,7 +990,15 @@ impl Builder {
                         p.style = h.subtitle_style(p.style);
                         Subtitle { paragraph: p, size: h.subtitle_size() }
                     });
-                    Block::Heading(Heading { paragraph, level, size: h.size, lines: h.lines, span: h.span, subtitle })
+                    Block::Heading(Heading {
+                        paragraph,
+                        level,
+                        size: h.size,
+                        lines: h.lines,
+                        span: h.span,
+                        subtitle,
+                        form: h.form,
+                    })
                 }
             });
         }
