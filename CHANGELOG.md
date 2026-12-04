@@ -21,7 +21,8 @@
 - テスト用の記法：添え字の `^`・`_`・`^^`・`__`（`x^1_2`、`x^1{}_2`、`^^a__bx` など）とエスケープ `\^`・`\_`。
 - テスト用の記法：`\textstyle{…}{中身}` と略記 `\textbf`・`\textit`・`\textsf`・`\textgt`・`\textmc` など、`\raise{長さ}{中身}`、
   フロントマターの `face`。
-- 扉（JLReq §4.1.2）：`Block::TitlePage`（`TitlePage`・`TitlePageKind`）。改丁して中身を版面の中央に置き、中扉は裏を
+- 扉（JLReq §4.1.2）：`Block::TitlePage`（`TitlePage`・`TitlePageKind`、中身は `TitleItem` の並びで、見出し・段落・空き行。
+  画像は外部オブジェクトと一緒に `TitleItem` に足す）。改丁して中身を版面の中央に置き、中扉は裏を
   白ページにする。扉のページにはノンブルを置かない（`TitlePage::folio` で置く）。
 - ノンブルを置かないページの指定 `Block::NoFolio`（§2.6.3）と、飾りから読む `PageInfo::folio_hidden`。
 - 縦中横の中の添え字 `TcyPart::Scripted`（JLReq §3.7.1 の注）：縦組で、横組と同じに組んで縦中横にする。`Scripts::text`。

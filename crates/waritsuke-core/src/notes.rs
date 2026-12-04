@@ -103,11 +103,17 @@ pub(crate) fn prepare(
             }
             Block::Quote(q) => q.paragraphs.iter().collect(),
             Block::TitlePage(t) => {
-                for (k, kind) in KINDS.iter().enumerate() {
-                    if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
-                        && t.heading.level <= at
-                    {
-                        st.counters[k] = 0;
+                let levels = t.content.iter().filter_map(|i| match i {
+                    crate::TitleItem::Heading(h) => Some(h.level),
+                    _ => None,
+                });
+                if let Some(level) = levels.min() {
+                    for (k, kind) in KINDS.iter().enumerate() {
+                        if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
+                            && level <= at
+                        {
+                            st.counters[k] = 0;
+                        }
                     }
                 }
                 t.all_paragraphs().collect()

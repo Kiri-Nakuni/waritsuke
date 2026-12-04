@@ -26,7 +26,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
     ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
-    TcyPart, TitlePage, TitlePageKind,
+    TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -1131,23 +1131,20 @@ fn title_page_options(arg: &str) -> Result<(TitlePageKind, bool), String> {
 }
 
 impl Builder {
-    /// 扉を終える。中身は見出し一つと、その後ろの段落だけ。
+    /// 扉を終える。中身は見出し・段落・空き行だけ。
     fn end_title_page(&mut self) -> Result<(), ParseError> {
         self.end_paragraph();
         let Some(t) = self.title_page.take() else { return Ok(()) };
-        let mut inner = self.blocks.drain(t.start..);
-        let err = |m: &str| ParseError::new(t.at, t.end, m);
-        let Some(Block::Heading(heading)) = inner.next() else {
-            return Err(err("扉の中身は見出しから始める"));
-        };
-        let mut paragraphs = Vec::new();
-        for block in inner {
-            let Block::Paragraph(p) = block else {
-                return Err(err("扉の中には見出し一つと段落だけを書く"));
-            };
-            paragraphs.push(p);
+        let mut content = Vec::new();
+        for block in self.blocks.drain(t.start..) {
+            content.push(match block {
+                Block::Heading(h) => TitleItem::Heading(h),
+                Block::Paragraph(p) => TitleItem::Paragraph(p),
+                Block::BlankLines(n) => TitleItem::BlankLines(n),
+                _ => return Err(ParseError::new(t.at, t.end, "扉の中には見出し・段落・空き行だけを書く")),
+            });
         }
-        self.blocks.push(Block::TitlePage(TitlePage { heading, paragraphs, kind: t.kind, folio: t.folio }));
+        self.blocks.push(Block::TitlePage(TitlePage { content, kind: t.kind, folio: t.folio }));
         Ok(())
     }
 }

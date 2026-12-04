@@ -199,18 +199,24 @@ impl Engine {
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
                     order.push(Slot::TitleStart);
-                    let h = &t.heading;
-                    order.push(Slot::Para(paragraphs.len()));
-                    paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
-                    doc_para += 1;
-                    if let Some(sub) = &h.subtitle {
-                        paragraphs.push((&sub.paragraph, Kind::Subtitle(h), Some(doc_para)));
-                        doc_para += 1;
-                    }
-                    for p in &t.paragraphs {
-                        order.push(Slot::Para(paragraphs.len()));
-                        paragraphs.push((p, Kind::Body, Some(doc_para)));
-                        doc_para += 1;
+                    for item in &t.content {
+                        match item {
+                            crate::TitleItem::Heading(h) => {
+                                order.push(Slot::Para(paragraphs.len()));
+                                paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
+                                doc_para += 1;
+                                if let Some(sub) = &h.subtitle {
+                                    paragraphs.push((&sub.paragraph, Kind::Subtitle(h), Some(doc_para)));
+                                    doc_para += 1;
+                                }
+                            }
+                            crate::TitleItem::Paragraph(p) => {
+                                order.push(Slot::Para(paragraphs.len()));
+                                paragraphs.push((p, Kind::Body, Some(doc_para)));
+                                doc_para += 1;
+                            }
+                            crate::TitleItem::BlankLines(n) => order.push(Slot::Blank(*n)),
+                        }
                     }
                     order.push(Slot::TitleEnd(t));
                 }

@@ -836,11 +836,11 @@ fn title_page_and_nofolio() {
     let [Block::Paragraph(_), Block::TitlePage(t), Block::NoFolio, Block::Paragraph(_)] = d.blocks.as_slice() else {
         panic!("{:?}", d.blocks);
     };
-    assert_eq!((t.kind, t.folio, t.paragraphs.len()), (TitlePageKind::Half, false, 1));
+    assert_eq!((t.kind, t.folio, t.content.len(), t.all_paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
     let t = |body: &str| parse(&format!("{FRONT}{body}"));
     assert!(t("\\begin{titlepage}[folio=true]\\heading{}扉\\end{titlepage}").is_ok());
-    // 見出しから始める・段落だけ・閉じる・知らない指定。
-    assert!(t("\\begin{titlepage}扉\\end{titlepage}").is_err());
+    // 見出しはなくてもよい。中身は見出し・段落・空き行だけ。閉じる。知らない指定。
+    assert!(t("\\begin{titlepage}扉\\blankline 著\\end{titlepage}").is_ok());
     assert!(t("\\begin{titlepage}\\heading{}扉\n\n\\newpage 著\\end{titlepage}").is_err());
     assert!(t("\\begin{titlepage}\\heading{}扉").is_err());
     assert!(t("\\begin{titlepage}[kind=quarter]\\heading{}扉\\end{titlepage}").is_err());

@@ -40,23 +40,40 @@ pub enum Block {
     Endnotes,
 }
 
-/// 中扉・半扉（JLReq §4.1.2）：改丁して、標題（見出し）と、その後ろの段落（執筆者名など）を一ページに置く。
+/// 中扉・半扉（JLReq §4.1.2）：改丁して、中身（標題の見出し、執筆者名などの段落）を一ページに置く。
 /// 中身の全体は、版面の行送りの方向の中央に置く（前に空き行を入れる。ページなしのモードでは入れない）。中身は
 /// 一ページに収める前提で、収まらなければ次のページへ続く。見出しは同行見出しにできない（別行見出しとして組む）。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TitlePage {
-    pub heading: Heading,
-    pub paragraphs: Vec<Paragraph>,
+    /// 中身（空なら何も置かないページ）。
+    pub content: Vec<TitleItem>,
     pub kind: TitlePageKind,
     /// 組み込みのノンブルを置くか（JLReq は中扉・半扉を、ノンブルを表示しなくてもよいページとする）。
     pub folio: bool,
 }
 
 impl TitlePage {
-    /// 中扉の段落：見出しの段落（[`Heading::paragraphs`]）、後ろの段落の順。
+    /// 中身の段落を並びの順に：見出しは [`Heading::paragraphs`]。
     pub fn all_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
-        self.heading.paragraphs().chain(&self.paragraphs)
+        self.content.iter().flat_map(|i| {
+            let (h, p) = match i {
+                TitleItem::Heading(h) => (Some(h), None),
+                TitleItem::Paragraph(p) => (None, Some(p)),
+                TitleItem::BlankLines(_) => (None, None),
+            };
+            h.into_iter().flat_map(Heading::paragraphs).chain(p)
+        })
     }
+}
+
+/// 扉の中身の一つ。画像（全面の画像を含む）は外部オブジェクトと一緒に足す。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TitleItem {
+    Heading(Heading),
+    Paragraph(Paragraph),
+    /// 空き行。
+    BlankLines(u32),
 }
 
 /// 中扉か半扉か。

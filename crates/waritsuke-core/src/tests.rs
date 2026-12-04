@@ -1373,7 +1373,7 @@ fn heading_at_page_end() {
 /// `Block::NoFolio` は次の要素のページのノンブルを置かない。
 #[test]
 fn title_pages_and_no_folio() {
-    use crate::{TitlePage, TitlePageKind};
+    use crate::{TitleItem, TitlePage, TitlePageKind};
     let Some(f) = fonts() else { return };
     let layout = |kind: TitlePageKind, extra: Vec<Block>| {
         let mut s = settings(f.clone(), Direction::Yoko, 9);
@@ -1394,7 +1394,11 @@ fn title_pages_and_no_folio() {
         };
         let mut blocks = vec![
             Block::Paragraph(para_of(vec![text("前")])),
-            Block::TitlePage(TitlePage { heading, paragraphs: vec![para_of(vec![text("著")])], kind, folio: false }),
+            Block::TitlePage(TitlePage {
+                content: vec![TitleItem::Heading(heading), TitleItem::Paragraph(para_of(vec![text("著")]))],
+                kind,
+                folio: false,
+            }),
             Block::Paragraph(para_of(vec![text("後")])),
         ];
         blocks.extend(extra);
@@ -1419,7 +1423,17 @@ fn title_pages_and_no_folio() {
     );
     let p = glyph_of(&l, "終").0;
     assert_eq!(p, 4);
-    assert!(has_folio(&l, 3) && !has_folio(&l, p));
+    assert!(has_folio(&l, 3) && !has_folio(&l, p)); // 見出しのない扉：空き行も中身として中央に置く（3 行の中身は 2〜4 行目、段落は 4 行目）。
+    let l = layout(
+        TitlePageKind::Full,
+        vec![Block::TitlePage(TitlePage {
+            content: vec![TitleItem::BlankLines(2), TitleItem::Paragraph(para_of(vec![text("献")]))],
+            ..TitlePage::default()
+        })],
+    );
+    assert_eq!(glyph_of(&l, "献").0, 6);
+    let line = |t: &str| (glyph_of(&l, t).2 - glyph_of(&l, "前").2).0 / (10 * 65536 * 7 / 4);
+    assert_eq!(line("献"), 3);
 }
 
 /// 添え字（JLReq §3.7.1）：親文字の後ろにベタで続け、字の大きさと位置はフォントの OS/2（原ノ味・TeX Gyre
