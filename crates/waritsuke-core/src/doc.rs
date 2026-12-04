@@ -283,6 +283,19 @@ pub struct Scripts {
     pub after: Vec<ScriptColumn>,
 }
 
+impl Scripts {
+    /// 字の並び：前の列（外側から）、親文字、後ろの列（内側から）。一つの列は上付き・下付きの順。
+    pub fn text(&self) -> String {
+        fn col(c: &ScriptColumn) -> impl Iterator<Item = &str> {
+            c.sup.iter().chain(&c.sub).map(String::as_str)
+        }
+        let mut t: String = self.before.iter().rev().flat_map(col).collect();
+        t.push_str(&self.base);
+        t.extend(self.after.iter().flat_map(col));
+        t
+    }
+}
+
 /// 添え字の一列。上付きと下付きを両方持てば、上下に重ねる。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ScriptColumn {
@@ -410,6 +423,9 @@ pub enum TcyPart {
     Text(String),
     /// 縦中横の一部（または全体）に付くルビ。縦組では、ルビは縦中横の右に、縦中横の中央に揃えて置く。
     Ruby(Ruby),
+    /// 添え字の付いた親文字（JLReq §3.7.1 の注：縦組で、短い添え字付きの文字列は縦中横にしてもよい）。縦組では
+    /// 横組と同じに組み、ほかの部分と一緒に縦中横にする。
+    Scripted(Scripts),
 }
 
 /// ルビ。

@@ -230,6 +230,18 @@ fn tatechuyoko() {
             TcyPart::Ruby(Ruby::new(RubyKind::Group { base: "2".into(), ruby: "に".into() })),
         ])]]
     );
+    // 添え字：直前の字か `{…}` が親文字。
+    use waritsuke_core::{ScriptColumn, Scripts};
+    let s = |base: &str, after| TcyPart::Scripted(Scripts { base: base.into(), after, ..Default::default() });
+    assert_eq!(
+        body(r"\tatechuyoko{H_2O}"),
+        vec![vec![InlineKind::TateChuYoko(vec![s("H", vec![ScriptColumn::sub("2")]), TcyPart::Text("O".into())])]]
+    );
+    assert_eq!(
+        body(r"\tatechuyoko{{cm}^2}"),
+        vec![vec![InlineKind::TateChuYoko(vec![s("cm", vec![ScriptColumn::sup("2")])])]]
+    );
+    assert!(parse(&format!("{FRONT}\\tatechuyoko{{^2}}")).is_err());
     // 縦中横の前後の空白は、中身の最初・最後の字で決める。
     assert_eq!(
         body(r"a \tatechuyoko{b} c"),

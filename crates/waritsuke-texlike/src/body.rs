@@ -167,6 +167,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                         RubyKind::Group { base, .. } => base.clone(),
                         RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
                     },
+                    TcyPart::Scripted(s) => s.text(),
                 })
                 .collect();
             if text.is_empty() {
@@ -497,28 +498,38 @@ fn double_mark(rest: &str) -> Option<bool> {
 /// - `^^1__2x`：x の前に重ねる。`^^1{}__2x`：前の列を外側から書く（`2` が x に近い）。
 /// - 添え字・前の添え字の親文字は一字か `{…}`。
 fn scripts(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
-    let at = sc.pos;
-    let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
-    let (base, start, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
-        let mut before = script_columns(sc, true)?;
-        before.reverse();
-        let base = script_arg(sc).map_err(|m| err(sc, &format!("前に付く添え字の親文字：{m}")))?;
-        (base, at, before)
-    } else if sc.peek() == Some('{') {
-        let base = read_arg(sc, false)?.pieces.concat();
-        (base, at, Vec::new())
-    } else {
-        let (c, start) = b.pop_char().ok_or_else(|| err(sc, "添え字の親文字がない（直前に字がない）"))?;
-        (c.to_string(), start, Vec::new())
-    };
-    let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
+    let mut start = sc.pos;
+    let scripts = read_scripts(sc, || {
+        b.pop_char().map(|(c, at)| {
+            start = at;
+            c
+        })
+    })?;
     let chars = |c: &ScriptColumn| c.sup.clone().into_iter().chain(c.sub.clone()).collect::<String>();
-    let first = before.last().map(chars).unwrap_or_else(|| base.clone()).chars().next();
-    let last = after.last().map(chars).unwrap_or_else(|| base.clone()).chars().last();
-    let scripts = Scripts { base, before, after };
+    let first = scripts.before.last().map(chars).unwrap_or_else(|| scripts.base.clone()).chars().next();
+    let last = scripts.after.last().map(chars).unwrap_or_else(|| scripts.base.clone()).chars().last();
     // 親文字は書きかけの文字列から取り出したので、空白の扱いはそのまま続ける。
     b.push_inline(InlineKind::Scripted(scripts), span(start, sc.pos), first, last);
     Ok(())
+}
+
+/// 添え字を一つ読む（[`scripts`] の書き方）。`^`・`_` で始まれば、`prev` で直前の字を取り出して親文字にする。
+fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<Scripts, ParseError> {
+    let at = sc.pos;
+    let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
+    let (base, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
+        let mut before = script_columns(sc, true)?;
+        before.reverse();
+        let base = script_arg(sc).map_err(|m| err(sc, &format!("前に付く添え字の親文字：{m}")))?;
+        (base, before)
+    } else if sc.peek() == Some('{') {
+        (read_arg(sc, false)?.pieces.concat(), Vec::new())
+    } else {
+        let c = prev().ok_or_else(|| err(sc, "添え字の親文字がない（直前に字がない）"))?;
+        (c.to_string(), Vec::new())
+    };
+    let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
+    Ok(Scripts { base, before, after })
 }
 
 /// 添え字の列を、書いた順に読む（`double` なら `^^`・`__`）。空の `{}` で次の列に移る。後ろの添え字の後ろの
@@ -696,6 +707,15 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     let mut text = String::new();
     loop {
         let here = sc.pos;
+        // 添え字（JLReq §3.7.1 の注）。`^`・`_` の親文字は直前の字。
+        if matches!(sc.peek(), Some('^' | '_')) || (sc.peek() == Some('{') && group_base(sc).is_some()) {
+            let scripts = read_scripts(sc, || text.pop()).inspect_err(|_| skip_to_close(sc, 0))?;
+            if !text.is_empty() {
+                parts.push(TcyPart::Text(std::mem::take(&mut text)));
+            }
+            parts.push(TcyPart::Scripted(scripts));
+            continue;
+        }
         let Some(c) = sc.bump() else {
             return Err(ParseError::new(at, sc.pos, "引数の終わりの `}` がない"));
         };

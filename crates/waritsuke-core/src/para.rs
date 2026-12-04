@@ -786,16 +786,7 @@ impl Builder<'_> {
         let base_latin = s.base.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
         let base_size = if base_latin { cx.latin_size } else { cx.ja_size };
         let first = self.glyphs.len() as u32;
-        let mut pen = Sp::ZERO;
-        // 前の列は外側から、親文字、後ろの列は内側から。前の列は親文字の側（右）に揃える。
-        for col in s.before.iter().rev() {
-            pen = self.script_column(col, base_latin, pen, true, idx);
-        }
-        let (_, w) = self.script_text(&s.base, None, base_latin, pen, idx);
-        pen += w;
-        for col in &s.after {
-            pen = self.script_column(col, base_latin, pen, false, idx);
-        }
+        let pen = self.script_glyphs(s, Sp::ZERO, cx.direction == Direction::Yoko, idx);
         let glyphs = first..self.glyphs.len() as u32;
         let unit = Unit { width: pen, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
         self.push_atom(unit, Class::SCRIPTED, Class::SCRIPTED, base_size, None, false, (Sp::ZERO, Sp::ZERO));
@@ -813,13 +804,36 @@ impl Builder<'_> {
         }
     }
 
+    /// 添え字の付いた親文字の字を `pen` から置き、次の位置を返す。`yoko` なら横組と同じに置く（縦中横の中身）。
+    fn script_glyphs(&mut self, s: &crate::Scripts, mut pen: Sp, yoko: bool, idx: u32) -> Sp {
+        let base_latin = s.base.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
+        // 前の列は外側から、親文字、後ろの列は内側から。前の列は親文字の側（右）に揃える。
+        for col in s.before.iter().rev() {
+            pen = self.script_column(col, base_latin, pen, true, yoko, idx);
+        }
+        let (_, w) = self.script_text(&s.base, None, base_latin, pen, idx, yoko);
+        pen += w;
+        for col in &s.after {
+            pen = self.script_column(col, base_latin, pen, false, yoko, idx);
+        }
+        pen
+    }
+
     /// 添え字の一列を `pen` から置き、次の位置を返す。上下に重ねるなら、短い方を `right` なら右、そうでなければ
     /// 左に揃える。
-    fn script_column(&mut self, col: &crate::ScriptColumn, base_latin: bool, pen: Sp, right: bool, idx: u32) -> Sp {
+    fn script_column(
+        &mut self,
+        col: &crate::ScriptColumn,
+        base_latin: bool,
+        pen: Sp,
+        right: bool,
+        yoko: bool,
+        idx: u32,
+    ) -> Sp {
         let mut placed = Vec::new();
         for (text, sup) in [(&col.sup, true), (&col.sub, false)] {
             if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
-                placed.push(self.script_text(t, Some(sup), base_latin, pen, idx));
+                placed.push(self.script_text(t, Some(sup), base_latin, pen, idx, yoko));
             }
         }
         let width = placed.iter().map(|p| p.1).max().unwrap_or(Sp::ZERO);
@@ -834,7 +848,8 @@ impl Builder<'_> {
     }
 
     /// 親文字か添え字（`script` が `Some(上付きか)`）の文字列を `pen` から置き、字形の範囲と送り幅を返す。
-    /// 添え字の大きさと位置は、親文字のフォント（`base_latin` なら欧文）の OS/2 の値。
+    /// 添え字の大きさと位置は、親文字のフォント（`base_latin` なら欧文）の OS/2 の値。`yoko` なら横組と同じに
+    /// 置き、そうでなければ縦組で回して置く。
     fn script_text(
         &mut self,
         text: &str,
@@ -842,15 +857,13 @@ impl Builder<'_> {
         base_latin: bool,
         pen: Sp,
         idx: u32,
+        yoko: bool,
     ) -> (std::ops::Range<usize>, Sp) {
         let cx = self.cx;
         let latin_of = |c: char| jlreq::classify(c).is_western();
         let (metrics, base_size) =
             if base_latin { (cx.fonts.latin(), cx.latin_size) } else { (cx.fonts.ja(), cx.ja_size) };
-        let how = match cx.direction {
-            Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
-            Direction::Tate => Placement::Rotated,
-        };
+        let how = if yoko { Placement::Horizontal { baseline_size: cx.ja_size } } else { Placement::Rotated };
         // 添え字の字の大きさの比と、基準線から上げる量（下付きは負）。
         let (scale, raise) = match script {
             None => (Scaled::ONE, Sp::ZERO),
@@ -885,10 +898,7 @@ impl Builder<'_> {
             // 基準線に戻してから動かす。
             let face = cx.fonts.face(sel);
             let half = |z: Sp| face.to_sp(face.ascender() + face.descender(), z).half();
-            let shift = match cx.direction {
-                Direction::Yoko => -raise,
-                Direction::Tate => raise + half(size) - half(size0),
-            };
+            let shift = if yoko { -raise } else { raise + half(size) - half(size0) };
             for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
                 g.block += shift;
             }
@@ -1186,6 +1196,7 @@ impl Builder<'_> {
                 match p {
                     TcyPart::Text(t) => self.text(t, idx),
                     TcyPart::Ruby(r) => self.ruby(r, idx),
+                    TcyPart::Scripted(s) => self.scripted(s, idx),
                 }
             }
             return;
@@ -1193,48 +1204,36 @@ impl Builder<'_> {
         let cx = self.cx;
         let em = cx.ja_size;
         let rs = cx.ruby_size();
-        // 部分の列（文字列と、付くルビ）。モノルビ・熟語ルビは親文字一字ずつの部分にする。
-        let mut segs: Vec<(String, Option<String>)> = Vec::new();
+        // 部分の列（文字列か添え字と、付くルビ）。モノルビ・熟語ルビは親文字一字ずつの部分にする。
+        enum Seg<'p> {
+            Text(&'p str),
+            Scripts(&'p crate::Scripts),
+        }
+        let mut segs: Vec<(Seg<'_>, Option<&str>)> = Vec::new();
         for p in parts {
             match p {
-                TcyPart::Text(t) => segs.push((t.clone(), None)),
+                TcyPart::Text(t) => segs.push((Seg::Text(t), None)),
                 TcyPart::Ruby(Ruby { kind: RubyKind::Group { base, ruby }, .. }) => {
-                    segs.push((base.clone(), Some(ruby.clone())))
+                    segs.push((Seg::Text(base), Some(ruby.as_str())))
                 }
                 TcyPart::Ruby(Ruby { kind: RubyKind::Mono(pairs) | RubyKind::Jukugo(pairs), .. }) => {
-                    segs.extend(pairs.iter().map(|p| (p.base.clone(), Some(p.ruby.clone()))))
+                    segs.extend(pairs.iter().map(|p| (Seg::Text(p.base.as_str()), Some(p.ruby.as_str()))))
                 }
+                TcyPart::Scripted(s) => segs.push((Seg::Scripts(s), None)),
             }
         }
         let whole = segs.len() == 1 && segs[0].1.is_some();
-        // 欧文の字は欧文のフォント、それ以外は和文のフォントで、横書きで整形する。部分ごとに、中身の中の範囲を
-        // 記録する。
-        let mut runs: Vec<(Sp, Vec<ShapedGlyph>, Src)> = Vec::new();
+        // 中身を横組と同じに置き（x が行の方向、基準線は行の中心線から和文の基準線まで）、部分ごとに中身の中の
+        // 範囲を記録する。後で縦中横の箱の中の位置に移す。
+        let first = self.glyphs.len();
         let mut ranges: Vec<(Sp, Sp)> = Vec::new();
         let mut pen = Sp::ZERO;
-        for (text, _) in &segs {
+        for (seg, _) in &segs {
             let from = pen;
-            let mut start = 0;
-            let mut cur = None;
-            let mut flush = |this: &mut Self, s: &str, latin: bool, pen: &mut Sp| {
-                let (sel, size) = if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), em) };
-                let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
-                this.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
-                *pen += cx.fonts.advance(&shaped, size);
-                let src = this.source(s, RunRole::Text);
-                runs.push((size, shaped, src));
+            pen = match seg {
+                Seg::Text(text) => pen + self.script_text(text, None, false, pen, idx, true).1,
+                Seg::Scripts(s) => self.script_glyphs(s, pen, true, idx),
             };
-            for (i, c) in text.char_indices() {
-                let latin = jlreq::classify(c).is_western();
-                if cur.is_some_and(|l| l != latin) {
-                    flush(self, &text[start..i], cur.unwrap(), &mut pen);
-                    start = i;
-                }
-                cur = Some(latin);
-            }
-            if let Some(l) = cur {
-                flush(self, &text[start..], l, &mut pen);
-            }
             ranges.push((from, pen));
         }
         let hw = pen;
@@ -1246,37 +1245,23 @@ impl Builder<'_> {
         };
         let sx = |v: Sp| v.scale(x_scale);
         let shw = sx(hw);
-        let ruby_whole = if whole { segs[0].1.clone() } else { None };
-        let ruby_shaped = ruby_whole.as_deref().map(|r| cx.fonts.shape(r, Flow::Vertical, true, cx.fonts.ja_sel()));
+        let ruby_whole = if whole { segs[0].1 } else { None };
+        let ruby_shaped = ruby_whole.map(|r| cx.fonts.shape(r, Flow::Vertical, true, cx.fonts.ja_sel()));
         let rw = ruby_shaped.as_deref().map_or(Sp::ZERO, |g| cx.fonts.advance(g, rs));
         let partial = !whole && segs.iter().any(|s| s.1.is_some());
         // 一部に付くルビの分だけ、箱を上に延ばす。
         let top = if partial { rs } else { Sp::ZERO };
         let width = em.max(rw) + top;
         let cell = (em.max(rw) - em).half() + top;
-        let baseline = cell + em.half() + cx.ja_baseline(em);
-        let first = self.glyphs.len() as u32;
-        let mut pen = -shw.half();
-        for (size, shaped, src) in &runs {
-            for g in shaped {
-                let face = cx.fonts.face(g.face);
-                let glyph = Glyph {
-                    face: g.face,
-                    size: *size,
-                    gid: g.gid,
-                    rotated: false,
-                    x_scale,
-                    inline: baseline - face.to_sp(g.y_offset, *size),
-                    block: pen + sx(face.to_sp(g.x_offset, *size)),
-                    src: src.id,
-                    cluster: g.cluster + src.offset,
-                    role: src.role,
-                };
-                pen += sx(face.to_sp(g.advance, *size));
-                self.glyphs.push(glyph);
-            }
+        // 横組の位置を、縦中横の箱の中の位置に移す：行の方向の位置は中身の幅の中央を行の中心線に、基準線は
+        // 字の高さの中央を箱の一字分の中央に。
+        for g in &mut self.glyphs[first..] {
+            let x = g.inline;
+            g.inline = cell + em.half() + g.block;
+            g.block = sx(x) - shw.half();
+            g.x_scale = x_scale;
         }
-        if let (Some(shaped), Some(text)) = (&ruby_shaped, &ruby_whole) {
+        if let (Some(shaped), Some(text)) = (&ruby_shaped, ruby_whole) {
             let center = shw.half().max(em.half()) + rs.half();
             let src = self.source(text, RunRole::Ruby);
             self.place_ja(shaped, rs, center, (width - rw).half(), src);
@@ -1284,7 +1269,7 @@ impl Builder<'_> {
         if partial {
             let ruby_baseline = rs.half() + cx.ja_baseline(rs);
             for ((_, ruby), (a, b)) in segs.iter().zip(&ranges) {
-                let Some(ruby) = ruby else { continue };
+                let Some(ruby) = *ruby else { continue };
                 let shaped = cx.fonts.shape(ruby, Flow::Horizontal, true, cx.fonts.ja_sel());
                 self.report_missing(&shaped, ruby, idx, "和文");
                 let src = self.source(ruby, RunRole::Ruby);
@@ -1307,7 +1292,7 @@ impl Builder<'_> {
                 }
             }
         }
-        let glyphs = first..self.glyphs.len() as u32;
+        let glyphs = first as u32..self.glyphs.len() as u32;
         let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
         self.push_atom(unit, Class::TATECHUYOKO, Class::TATECHUYOKO, em, None, false, (Sp::ZERO, Sp::ZERO));
     }

@@ -1478,6 +1478,33 @@ fn scripts() {
     }
 }
 
+/// 縦中横の中の添え字（JLReq §3.7.1 の注）：横組と同じに組んで、一字分の縦中横にする。
+#[test]
+fn scripts_in_tatechuyoko() {
+    use crate::TcyPart;
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let m2 = Scripts { base: "m".into(), after: vec![ScriptColumn::sup("2")], ..Default::default() };
+    let doc = Document {
+        settings: settings(f.clone(), Direction::Tate, 20),
+        blocks: vec![Block::Paragraph(para_of(vec![
+            text("面"),
+            inline(InlineKind::TateChuYoko(vec![TcyPart::Scripted(m2)])),
+            text("積"),
+        ]))],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let (men, m, two, seki) = (glyph_of(&l, "面"), glyph_of(&l, "m"), glyph_of(&l, "2"), glyph_of(&l, "積"));
+    // 回さずに横に並べ、上付きは右で 3.5 pt 上。
+    assert_eq!((m.4, two.4), (crate::Rotation::Upright, crate::Rotation::Upright));
+    assert!(two.1 > m.1);
+    assert_eq!(m.2.0 - two.2.0, 35 * 65536 / 10);
+    // 縦中横は一字分：前後の字の間は二字分。親文字の基準線はその間にある。
+    assert_eq!(seki.2 - men.2, em + em);
+    assert!(men.2 < m.2 && m.2 < seki.2);
+    assert_eq!(m.3, em);
+}
+
 /// 重ねる添え字と前に付く添え字（JLReq §3.7.1）：上下に重ねた列は同じ位置から始まり、前の列は親文字の側に
 /// 揃え、外側の列ほど前に置く。
 #[test]

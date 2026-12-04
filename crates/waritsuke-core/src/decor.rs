@@ -49,18 +49,12 @@ impl HeadingMark {
                         match part {
                             TcyPart::Text(s) => t.push_str(s),
                             TcyPart::Ruby(r) => push_base(&mut t, &r.kind),
+                            TcyPart::Scripted(s) => t.push_str(&s.text()),
                         }
                     }
                 }
                 InlineKind::Emphasis { text, .. } | InlineKind::Jidori { text, .. } => t.push_str(text),
-                InlineKind::Scripted(s) => {
-                    fn col(c: &crate::ScriptColumn) -> impl Iterator<Item = &str> {
-                        c.sup.iter().chain(&c.sub).map(String::as_str)
-                    }
-                    t.extend(s.before.iter().rev().flat_map(col));
-                    t.push_str(&s.base);
-                    t.extend(s.after.iter().flat_map(col));
-                }
+                InlineKind::Scripted(s) => t.push_str(&s.text()),
                 _ => {}
             }
         }
