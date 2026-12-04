@@ -167,6 +167,9 @@ pub(crate) struct Para {
     pub warichu: Vec<WarichuGroup>,
     /// 注ごと（出てくる順）の、合印のある箱の番号（行間の合印は、付いた箱）。
     pub note_units: Vec<u32>,
+    /// 行間の合印ごとの、付いた箱の番号、箱の始まりからの合印の始まり（負なら箱の前へ出る）、合印の字形。
+    /// 行頭で行の前へはみ出すなら、表示リストを作るときに行頭へ寄せる（JLReq §4.2.3）。
+    pub interlinear_marks: Vec<(u32, Sp, Range<u32>)>,
     /// そろえ（段落の整形）。
     pub align: Align,
     /// ハイフンの字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）。ハイフネーションの位置が
@@ -408,6 +411,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         separator: Some('\n'),
         notes: 0,
         note_units: Vec::new(),
+        interlinear_marks: Vec::new(),
     };
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
@@ -436,8 +440,9 @@ struct Builder<'a, 'b> {
     cx: &'a Ctx<'b>,
     /// ここまでに組んだ注の数（`Ctx::numbers` の添え字）。
     notes: usize,
-    /// 注ごとの、合印のある箱の番号（[`Para::note_units`]）。
+    /// 注ごとの、合印のある箱の番号（[`Para::note_units`]）と、行間の合印（[`Para::interlinear_marks`]）。
     note_units: Vec<u32>,
+    interlinear_marks: Vec<(u32, Sp, Range<u32>)>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -794,8 +799,12 @@ impl Builder<'_, '_> {
         let n = cx.numbers.get(self.notes).copied().unwrap_or(1);
         self.notes += 1;
         let label = style.numbering.label(n);
-        if style.mark == crate::MarkPlacement::Interlinear && self.interlinear_mark(&label) {
-            self.note_units.push(self.atoms() - 1);
+        if style.mark == crate::MarkPlacement::Interlinear
+            && let Some((start, glyphs)) = self.interlinear_mark(&label)
+        {
+            let unit = self.atoms() - 1;
+            self.note_units.push(unit);
+            self.interlinear_marks.push((unit, start, glyphs));
             return;
         }
         // 行の中：横組は上付き文字（添え字と同じ大きさと位置）、縦組は本文の 7 割の字を行の右端に揃える。
@@ -827,12 +836,12 @@ impl Builder<'_, '_> {
     }
 
     /// 行間の合印：直前の箱（該当項目）に、ルビの大きさで、縦組は右、横組は上に、末尾を箱の末尾に揃えて足す。
-    /// 直前が箱でなければ（段落の先頭など）`false` を返す（呼ぶ側が行の中に置く）。
-    fn interlinear_mark(&mut self, label: &str) -> bool {
+    /// 直前が箱でなければ（段落の先頭など）`None` を返す（呼ぶ側が行の中に置く）。戻り値は、箱の始まりからの合印の始まりと字形。
+    fn interlinear_mark(&mut self, label: &str) -> Option<(Sp, Range<u32>)> {
         let end = self.glyphs.len() as u32;
-        let Some(Piece::Atom(a)) = self.pieces.last() else { return false };
+        let Some(Piece::Atom(a)) = self.pieces.last() else { return None };
         if a.unit.glyphs.end != end {
-            return false;
+            return None;
         }
         let width = a.unit.width;
         let size = self.cx.ruby_size();
@@ -842,7 +851,7 @@ impl Builder<'_, '_> {
         if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
             a.unit.glyphs.end = glyphs.end;
         }
-        true
+        Some((width - length, glyphs))
     }
 
     /// 合印の行の方向の長さ（[`Builder::mark_glyphs`] と同じ分け方）。
@@ -1721,6 +1730,7 @@ impl Builder<'_, '_> {
             splits,
             warichu,
             note_units: self.note_units,
+            interlinear_marks: self.interlinear_marks,
             align,
             hyphen_glyphs,
             widow,

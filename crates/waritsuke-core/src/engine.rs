@@ -620,6 +620,19 @@ impl Emit<'_> {
         for (gi, d) in para::split_shifts(para, set.start..=set.last, &set.positions) {
             shifts.entry(gi).or_default().0 += d;
         }
+        // 行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（該当項目の末尾は越えてよい。
+        // JLReq §4.2.3）。
+        for (unit, start, glyphs) in &para.interlinear_marks {
+            let Some(n) = (*unit as usize).checked_sub(set.start).filter(|&n| n < set.positions.len()) else {
+                continue;
+            };
+            let over = set.positions[n] + *start;
+            if over < Sp::ZERO {
+                for gi in glyphs.clone() {
+                    shifts.entry(gi).or_default().0 -= over;
+                }
+            }
+        }
         // ハイフンで終わる行は、最後の箱の後ろにハイフンを置く。
         let hyphenated = set.last + 1 < para.units.len() && para.seams[set.last].hyphen;
         let tail = hyphenated.then(|| {

@@ -1948,3 +1948,50 @@ fn parallel_notes() {
     assert!(glyph_of(&l, "甲").2 < top_body, "頭注は本文の上");
     assert!(glyph_of(&l, "乙").2 > bottom_body, "脚注は本文の下");
 }
+
+/// 行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（JLReq §4.2.3）。
+#[test]
+fn interlinear_mark_at_line_start() {
+    use crate::display::{DisplayItem, RunRole};
+    use crate::{MarkPlacement, Note, NoteKind};
+    let Some(f) = fonts() else { return };
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), dir, 10);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        s.notes.endnote.mark = MarkPlacement::Interlinear;
+        // 合印「（1）」はルビの大きさ（5 pt）で、該当項目「壱」（10 pt）より長く、行頭より前へ出る。
+        s.notes.endnote.numbering.prefix = "（".into();
+        s.notes.endnote.numbering.suffix = "）".into();
+        // 該当項目に対する合印の位置（行の方向）。
+        let offset = |before: &str| {
+            let note = Inline {
+                kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text("注")])] }),
+                source: SourceSpan::default(),
+            };
+            let d = Document {
+                settings: s.clone(),
+                blocks: vec![Block::Paragraph(para_of(vec![text(before), text("壱"), note, text("弐")]))],
+            };
+            let l = Engine::new().layout(&d, Mode::Preview { focus: None });
+            let pick = |x: Sp, y: Sp| if dir == Direction::Yoko { x } else { y };
+            let (_, x, y, ..) = glyph_of(&l, "壱");
+            let mark = l.pages[0]
+                .all_items()
+                .filter_map(|i| match i {
+                    DisplayItem::Glyphs(r) if r.role == RunRole::NoteMark => r.glyphs.first().map(|g| pick(g.x, g.y)),
+                    _ => None,
+                })
+                .next()
+                .expect("合印がある");
+            mark - pick(x, y)
+        };
+        // 行頭に寄せたので、行の途中より後ろに置く。横組は合印の先頭が行頭（「壱」の始まり）に一致する。縦組は
+        // 字がどれも全角で、ちょうど 5 pt ずれる。
+        let shift = offset("") - offset("零");
+        assert!(shift > Sp::ZERO, "{dir:?}：{shift:?}");
+        match dir {
+            Direction::Yoko => assert!(offset("").0.abs() < 65536 / 8, "{:?}", offset("")),
+            Direction::Tate => assert!((shift - Sp(5 * 65536)).0.abs() < 65536 / 8, "{shift:?}"),
+        }
+    }
+}
