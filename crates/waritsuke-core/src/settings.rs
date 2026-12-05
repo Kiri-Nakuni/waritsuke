@@ -805,7 +805,8 @@ pub enum CompileStyle {
     /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
     /// 出ないよう、段落末尾処理を [`CompileStyle::widow`]（4 字）にして使う。
     Strict,
-    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 3000。段落末尾処理は 0。
+    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
+    /// 埋めるための組み直しはほとんど起きず、改行は段落最適化とほぼ同じになる。段落末尾処理は 0。
     Loose,
 }
 
@@ -813,7 +814,7 @@ impl CompileStyle {
     pub fn penalties(self) -> CompilePenalties {
         match self {
             CompileStyle::Strict => CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000 },
-            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 3000 },
+            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150 },
         }
     }
 

@@ -31,7 +31,7 @@
   段落、回り込ませる行、タブのある段落の行分割は段落最適化のまま。浮動体はまだない。`waritsuke-render --compile`。
   孤立行の罰と空き行の罰は、エンジンを作るときに決める `CompilePenalties`（`Engine::with_penalties`）。既定の
   組み合わせは `CompileStyle::Strict`（孤立行 3250、空き行 3000、段落末尾処理 4 字で使う）と
-  `CompileStyle::Loose`（孤立行 0、空き行 3000。`Engine::new` の既定）。`waritsuke-render --compile[=strict]`。
+  `CompileStyle::Loose`（孤立行 0、空き行 150。`Engine::new` の既定）。`waritsuke-render --compile[=strict]`。
 
 ### 変更（互換を壊す）
 
