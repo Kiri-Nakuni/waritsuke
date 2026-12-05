@@ -60,6 +60,10 @@
 - 文書全体最適化の段落の変種の制限 `CompilePenalties::looseness`：段落の行数を段落最適化の行数から何行まで増減して
   よいか（`Strict` は 2、`Loose` は 1）。和文の段落ごとの行数の揺れが積み重なって状態の数が行数倍になっていた
   のを抑え、段組の見本で 12 秒から 0.07 秒になった。見本と孤立行の比較の文章では、制限しないときと同じ組み方。
+- 参照の費用：`InlineKind::Reference`（`Reference`）。文書全体最適化で、参照の位置と参照先（アンカー、名前の付いた
+  外部オブジェクト）の見開きの差ごとの費用 `by_spread`（窓の外には置かない）と、参照先のページの偶奇の費用 `side`
+  を課す。同時にぶら下がる参照の数は `CompilePenalties::dangling` まで（既定 2）。満たす組み方がなければ参照の
+  費用を除いて組む。プレビューと、参照のない文書の組み方は変わらない。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

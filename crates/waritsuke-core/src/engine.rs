@@ -3,7 +3,7 @@
 //! 差分組版は、純粋な関数（段落の中間表現の構成、行分割）の結果のメモ化として作る。キャッシュの鍵は
 //! 結果を決める引数をすべて含むので、キャッシュがあってもなくても結果は同じになる（要件 §3.6）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use xxhash_rust::xxh3::Xxh3;
@@ -18,7 +18,7 @@ use crate::doc::{
 use crate::font::FontId;
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method, SetLine};
-use crate::page::{Geometry, Piece, Placed};
+use crate::page::{Geometry, Mark, Piece, Placed, RefSpec};
 use crate::para::{self, Ctx, Para};
 use crate::settings::{Direction, HeadingLineGap, LineBreaking, Rules, Settings};
 use crate::shape::{Face, Fonts};
@@ -405,6 +405,7 @@ impl Engine {
             flush_floats: false,
             keep: Sp::ZERO,
             adjustable: false,
+            target: None,
         };
         // 文書全体最適化で決めた、段落（番号）の改行の位置。
         let overrides: std::cell::RefCell<HashMap<usize, Vec<crate::compile::LineEnd>>> = Default::default();
@@ -1574,8 +1575,35 @@ impl Engine {
     fn compile_plan(&self, inp: &CompileInput<'_, '_>) -> (HashMap<usize, Vec<crate::compile::LineEnd>>, Vec<bool>) {
         let foot = footnotes(&[], inp.foot_lines, inp.tight_lines, (inp.foot_size, inp.foot_leading), inp.direction);
         let figure_lines = inp.figure_lines.map_or(0, |f| f.lines);
-        let cx = crate::page::FlowCtx { g: inp.geometry, foot: &foot, keep_at_verso: inp.keep_at_verso, figure_lines };
         let para_of = |i: usize| &self.paras[&inp.keys[i].0].value;
+        let (refs, para_marks, object_target) = ref_tables(inp, &para_of);
+        let marks_in = |i: usize, sets: &mut dyn Iterator<Item = (usize, usize)>| -> Vec<Mark> {
+            let Some(ms) = para_marks.get(&i) else { return Vec::new() };
+            let ranges: Vec<_> = sets.collect();
+            ms.iter().filter(|(u, _)| ranges.iter().any(|&(a, b)| (a..=b).contains(u))).map(|&(_, m)| m).collect()
+        };
+        let row_marks = |row: &Row<'_>| -> Vec<Mark> {
+            match row {
+                Row::Line(i, set) => marks_in(*i, &mut std::iter::once((set.start, set.last))),
+                Row::Lines(i, sets) => marks_in(*i, &mut sets.iter().map(|s| (s.start, s.last))),
+                Row::Heading { para, lines, sub } => {
+                    let mut m = marks_in(*para, &mut lines.iter().map(|s| (s.start, s.last)));
+                    if let Some((j, sl)) = sub {
+                        m.extend(marks_in(*j, &mut sl.iter().map(|s| (s.start, s.last))));
+                    }
+                    m
+                }
+                Row::Blank | Row::Object(_) => Vec::new(),
+            }
+        };
+        let mut cx = crate::page::FlowCtx {
+            g: inp.geometry,
+            foot: &foot,
+            keep_at_verso: inp.keep_at_verso,
+            figure_lines,
+            refs: &refs,
+            dangling: self.penalties.dangling,
+        };
         let eligible = |i: usize| {
             matches!(inp.paragraphs[i].1, Kind::Body) && adjustable(para_of(i), inp.fixed_paras.contains(&i))
         };
@@ -1586,7 +1614,12 @@ impl Engine {
             let i = match &inp.rows[n] {
                 Row::Line(i, _) if eligible(*i) => *i,
                 _ => {
-                    elems.push(crate::compile::Elem::Fixed { piece: inp.pieces[n], notes: &inp.piece_notes[n] });
+                    let mut piece = inp.pieces[n];
+                    if let Row::Object(o) = &inp.rows[n] {
+                        piece.target = object_target(o);
+                    }
+                    let marks = row_marks(&inp.rows[n]);
+                    elems.push(crate::compile::Elem::Fixed { piece, notes: &inp.piece_notes[n], marks });
                     para_index.push(usize::MAX);
                     n += 1;
                     continue;
@@ -1599,7 +1632,9 @@ impl Engine {
             let (para, p, measure) = (para_of(i), inp.paragraphs[i].0, inp.shapes[i].0);
             let ids = inp.paragraphs[i].2.map_or(&[][..], |k| inp.notes.footnote_ids(k));
             let (geometry, body) = (inp.geometry, inp.body);
+            let own_marks = para_marks.get(&i).cloned().unwrap_or_default();
             let line = move |start: usize, last: usize, measure: Sp| {
+                let marks = own_marks.iter().filter(|(u, _)| (start..=last).contains(u)).map(|&(_, m)| m).collect();
                 let set = line::set_line(para, start, last, measure);
                 let extent = geometry.block_extent(line_lines(para, p, &set, geometry).0 as usize);
                 let notes = ids
@@ -1607,7 +1642,7 @@ impl Engine {
                     .zip(&para.note_units)
                     .filter_map(|(id, &u)| id.filter(|_| (start..=last).contains(&(u as usize))))
                     .collect();
-                (Piece { extent, adjustable: true, ..body }, notes)
+                (Piece { extent, adjustable: true, ..body }, notes, marks)
             };
             elems.push(crate::compile::Elem::Para(crate::compile::ParaElem {
                 para,
@@ -1619,10 +1654,85 @@ impl Engine {
             para_index.push(i);
         }
         let figure_penalty = inp.figure_lines.map_or(0, |f| f.penalty);
-        let plan = crate::compile::solve(&cx, &elems, &self.penalties, figure_penalty, inp.choices);
+        // 参照の費用を満たす組み方がなければ、参照の費用を除いて解き直す。
+        let plan = match crate::compile::solve(&cx, &elems, &self.penalties, figure_penalty, inp.choices) {
+            Some(plan) => plan,
+            None => {
+                cx.refs = &[];
+                crate::compile::solve(&cx, &elems, &self.penalties, figure_penalty, inp.choices)
+                    .expect("参照の費用がなければ組み方は必ずある")
+            }
+        };
         let ends = plan.ends.into_iter().map(|(k, ends)| (para_index[k], ends)).collect();
         (ends, plan.push)
     }
+}
+
+/// 参照の費用の表：参照（[`crate::Reference`]）ごとの [`RefSpec`]、段落の番号ごとの、参照の端の印と単位の位置、
+/// ブロックの外部オブジェクトの参照先の番号。参照先は、参照の参照先の名前を、文書中に現れる順に番号にしたもの。
+/// 文書にない名前への参照は数えない。
+#[allow(clippy::type_complexity)]
+fn ref_tables<'p>(
+    inp: &CompileInput<'_, 'p>,
+    para_of: &dyn Fn(usize) -> &'p crate::para::Para,
+) -> (Vec<RefSpec>, HashMap<usize, Vec<(usize, Mark)>>, impl Fn(&crate::BlockObject) -> Option<u16> + 'p) {
+    let kinds = |i: usize| {
+        let (p, para) = (inp.paragraphs[i].0, para_of(i));
+        para.anchors.iter().map(move |&(idx, u)| (&p.inlines[idx as usize].kind, u))
+    };
+    // 文書にある参照先の名前（アンカー・位置に依存する文言・名前の付いたオブジェクト）。
+    let mut defined: HashSet<&str> = HashSet::new();
+    for i in 0..inp.paragraphs.len() {
+        for (k, _) in kinds(i) {
+            match k {
+                InlineKind::Anchor(name) => _ = defined.insert(name),
+                InlineKind::PlaceRef(r) => _ = defined.insert(&r.name),
+                _ => {}
+            }
+        }
+    }
+    for row in inp.rows {
+        if let Row::Object(o) = row {
+            if let Some(name) = &o.object.name {
+                defined.insert(name);
+            }
+        }
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut refs = Vec::new();
+    let mut marks: HashMap<usize, Vec<(usize, Mark)>> = HashMap::new();
+    for i in 0..inp.paragraphs.len() {
+        for (k, u) in kinds(i) {
+            let InlineKind::Reference(r) = k else { continue };
+            if !defined.contains(r.target.as_str()) || refs.len() >= usize::from(u16::MAX) {
+                continue;
+            }
+            let target = names.iter().position(|n| *n == r.target).unwrap_or_else(|| {
+                names.push(r.target.clone());
+                names.len() - 1
+            }) as u16;
+            let window = r.by_spread.len().saturating_sub(1) / 2;
+            let mut by_spread = r.by_spread.clone();
+            by_spread.resize(2 * window + 1, 0);
+            marks.entry(i).or_default().push((u, Mark::From(refs.len() as u16)));
+            refs.push(RefSpec { target, by_spread, window, side: r.side });
+        }
+    }
+    let id = move |name: &str| names.iter().position(|n| n == name).map(|t| t as u16);
+    for i in 0..inp.paragraphs.len() {
+        for (k, u) in kinds(i) {
+            let name = match k {
+                InlineKind::Anchor(name) => name,
+                InlineKind::PlaceRef(r) => &r.name,
+                _ => continue,
+            };
+            if let Some(t) = id(name) {
+                marks.entry(i).or_default().push((u, Mark::To(t)));
+            }
+        }
+    }
+    let object_target = move |o: &crate::BlockObject| o.object.name.as_deref().and_then(&id);
+    (refs, marks, object_target)
 }
 
 /// 同行見出しのブロックの番号ごとの、組む段落と、すぐ後ろの段落と一つにしたか。段落は、見出しの文字列（字の

@@ -81,6 +81,9 @@ pub(crate) struct Piece {
     pub figure: bool,
     /// この要素の前で、置き待ちの浮動体をすべて置く（[`crate::Block::FloatBarrier`]）。
     pub flush_floats: bool,
+    /// 参照の費用（[`crate::Reference`]）の参照先（名前の付いた外部オブジェクト）なら、参照先の番号
+    /// （[`FlowCtx::refs`] の [`RefSpec::target`]）。
+    pub target: Option<u16>,
     /// 分割禁止のまとまり（[`crate::Block::KeepStart`]）の最初の要素なら、まとまり全体の行送り方向の大きさ（段の
     /// 始まりに置いたとき）。今の段に入らなければ次の段から置く。0 はまとまりの始まりでない。
     pub keep: Sp,
@@ -451,7 +454,7 @@ impl<'a> Geometry<'a> {
     /// 要素を先頭から詰めてページと段に割り付ける（[`PageState`] を先頭から進める）。`keep_at_verso` は、偶数
     /// ページ（紙葉の裏）の最後の段の末尾では見出しを次へ送らない（縦組の別行見出し、§4.1.7）。
     pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool, foot: &Footnotes<'_>) -> Paginated {
-        let cx = FlowCtx { g: self, foot, keep_at_verso, figure_lines: 0 };
+        let cx = FlowCtx { g: self, foot, keep_at_verso, figure_lines: 0, refs: &[], dangling: 0 };
         let mut out = Paginated {
             placed: vec![Placed::default(); pieces.len()],
             foot_lines: Vec::new(),
@@ -499,6 +502,7 @@ impl<'a> Geometry<'a> {
             figure: false,
             flush_floats: false,
             keep: Sp::ZERO,
+            target: None,
             adjustable: false,
         }
     }
@@ -562,6 +566,11 @@ pub(crate) struct PageState {
     /// 前に [`PageState::take_float_distance`] を呼んでから置いた天地の浮動体の、参照の位置の見開きからの見開きの
     /// 数の和（文書全体最適化の費用）。
     float_distance: u32,
+    /// 片方の端だけを置いた参照（[`FlowCtx::refs`]）と、前に [`PageState::take_ref_cost`] を呼んでから両端を置いた
+    /// 参照の費用の和。窓を越えたか、ぶら下がりが宣言の数を超えたら `ref_invalid`。
+    dangling: Vec<Dangling>,
+    ref_cost: u64,
+    ref_invalid: bool,
 }
 
 /// 帯の要素：要素の並びの番号、要素、場所。
@@ -588,6 +597,37 @@ pub(crate) struct FlowCtx<'a> {
     pub keep_at_verso: bool,
     /// 図版の前後に挟まる本文の行を数える行数（[`crate::Rules::figure_lines`]。0 は数えない）。
     pub figure_lines: u32,
+    /// 参照の費用（文書全体最適化だけ。先頭から詰める割り付けでは空）と、同時にぶら下がってよい参照の数。
+    pub refs: &'a [RefSpec],
+    pub dangling: u8,
+}
+
+/// 参照の費用の一つ（[`crate::Reference`] を番号にしたもの）。
+#[derive(Clone, Debug)]
+pub(crate) struct RefSpec {
+    /// 参照先の番号。
+    pub target: u16,
+    /// 見開きの差（参照先 − 参照の位置）が `-window..=window` の費用。
+    pub by_spread: Vec<u32>,
+    pub window: usize,
+    /// 参照先が偶数ページ・奇数ページのときに足す費用。
+    pub side: [u32; 2],
+}
+
+/// 行に含まれる、参照の端：参照の位置（参照の番号）か、参照先のアンカー（参照先の番号）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Mark {
+    From(u16),
+    To(u16),
+}
+
+/// 片方の端だけを置いた参照：参照の番号、置いたのが参照の位置か、置いた見開きと、ページが奇数ページか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Dangling {
+    r: u16,
+    from: bool,
+    spread: usize,
+    recto: bool,
 }
 
 /// 要素の後ろの先読み：すぐ後ろに続けて掲げる `keep_with_body` の要素（改ページの指定のないもの）の並びと、その
@@ -608,6 +648,23 @@ impl<'p> Follow<'p> {
 }
 
 impl PageState {
+    /// 見積もり（結果を受け取らない割り付け）で、要素 `piece` を置き、要素の行に含まれる参照の端 `marks` を数える
+    /// （[`PageState::take_ref_cost`]）。ほかは [`PageState::place`] と同じ。
+    pub fn place_marked(&mut self, cx: &FlowCtx<'_>, piece: &Piece, notes: &[usize], marks: &[Mark], next: Follow<'_>) {
+        self.place(cx, 0, piece, notes, next, None);
+        // 参照の端：流れの中の要素は置いたページで数える（浮動体は置いたときに数える）。
+        if !cx.refs.is_empty() && piece.float.is_none() {
+            let page = self.page;
+            for &m in marks {
+                self.mark(cx, m, page);
+            }
+            if let Some(t) = piece.target {
+                self.mark(cx, Mark::To(t), page);
+            }
+        }
+        self.expire_refs(cx);
+    }
+
     /// 要素の並びの `n` 番目の要素 `piece`（合印のある脚注 `notes`、後ろの先読み `next`）を置く。`n` は結果
     /// （[`Paginated::placed`]）に書く位置で、結果を受け取らないとき（`out` が `None`）は使わない。
     pub fn place(
@@ -752,6 +809,10 @@ impl PageState {
         }
         core.float_distance = 0;
         core.figure_lines = 0;
+        core.ref_cost = 0;
+        for d in &mut core.dangling {
+            d.spread = spread.saturating_sub(d.spread);
+        }
         if cx.figure_lines == 0 {
             (core.run_lines, core.run_after_figure) = (0, false);
         }
@@ -1098,6 +1159,7 @@ impl PageState {
             o.placed[n] = Placed { page: self.page, column: self.column, start: Sp(pitch.0 * range.start as i64) };
         }
         self.float_distance += (self.spread(cx).saturating_sub(from)) as u32;
+        self.mark_float(cx, &piece, self.page);
     }
 
     /// 次の段に置く回り込む浮動体を、今の（新しい）段に置く。
@@ -1168,6 +1230,14 @@ impl PageState {
         self.band_broken = true;
         (self.run_lines, self.run_after_figure) = (0, true);
         self.float_distance += (self.spread(cx).saturating_sub(from)) as u32;
+        self.mark_float(cx, &piece, self.page);
+    }
+
+    /// 浮動体が参照の費用の参照先なら、置いたページ `page` で数える。
+    fn mark_float(&mut self, cx: &FlowCtx<'_>, piece: &Piece, page: usize) {
+        if let Some(t) = piece.target.filter(|_| !cx.refs.is_empty()) {
+            self.mark(cx, Mark::To(t), page);
+        }
     }
 
     /// 次の段の天に置く浮動体を、今の（新しい）段の天に入るだけ置く。入らなくても、段の最初の一つは置く。
@@ -1195,6 +1265,9 @@ impl PageState {
     fn flush_bottoms(&mut self, cx: &FlowCtx<'_>, out: Option<&mut Paginated>) {
         let bottoms = std::mem::take(&mut self.bottoms);
         self.close_run(cx, !bottoms.is_empty());
+        for (_, piece) in &bottoms {
+            self.mark_float(cx, piece, self.page);
+        }
         if let Some(o) = out {
             let mut end = cx.g.capacity() - self.reserve(cx, self.col_lines.len());
             for (n, piece) in bottoms.iter().rev() {
@@ -1233,6 +1306,60 @@ impl PageState {
         std::mem::take(&mut self.figure_lines)
     }
 
+    /// 参照の端 `m` をページ `page` に置く：もう一方の端が置いてあれば費用を足し、なければぶら下がりに足す。
+    fn mark(&mut self, cx: &FlowCtx<'_>, m: Mark, page: usize) {
+        let spread = cx.g.place(page).map_or(page, |p| p.number as usize / 2);
+        let recto = cx.g.place(page).is_some_and(|p| p.is_recto());
+        let ends: Vec<(u16, bool)> = match m {
+            Mark::From(r) => vec![(r, true)],
+            Mark::To(t) => {
+                (0..cx.refs.len() as u16).filter(|&r| cx.refs[r as usize].target == t).map(|r| (r, false)).collect()
+            }
+        };
+        for (r, from) in ends {
+            match self.dangling.iter().position(|d| d.r == r && d.from != from) {
+                Some(i) => {
+                    let other = self.dangling.remove(i);
+                    let spec = &cx.refs[r as usize];
+                    let (from_spread, (to_spread, to_recto)) =
+                        if from { (spread, (other.spread, other.recto)) } else { (other.spread, (spread, recto)) };
+                    let d = to_spread as i64 - from_spread as i64;
+                    if d.unsigned_abs() as usize > spec.window {
+                        self.ref_invalid = true;
+                    } else {
+                        let i = (d + spec.window as i64) as usize;
+                        self.ref_cost += u64::from(spec.by_spread[i]) + u64::from(spec.side[usize::from(to_recto)]);
+                    }
+                }
+                // 同じ参照の同じ端（参照先の名前が二度出るなど）は最初のものだけ。
+                None if self.dangling.iter().any(|d| d.r == r) => {}
+                None => {
+                    self.dangling.push(Dangling { r, from, spread, recto });
+                    self.dangling.sort();
+                }
+            }
+        }
+        if self.dangling.len() > usize::from(cx.dangling) {
+            self.ref_invalid = true;
+        }
+    }
+
+    /// 窓を越えてぶら下がる参照があれば、無効にする（後ろに置くもう一方の端は、今の見開きより前に来ない）。
+    fn expire_refs(&mut self, cx: &FlowCtx<'_>) {
+        let now = self.spread(cx);
+        if self.dangling.iter().any(|d| now.saturating_sub(d.spread) > cx.refs[d.r as usize].window) {
+            self.ref_invalid = true;
+        }
+    }
+
+    /// 前に呼んでから両端を置いた参照の費用の和を返し、0 に戻す。窓・宣言の数を越えた状態なら `None`。
+    pub fn take_ref_cost(&mut self) -> Option<u64> {
+        if self.ref_invalid {
+            return None;
+        }
+        Some(std::mem::take(&mut self.ref_cost))
+    }
+
     /// 前に呼んでから置いた天地の浮動体の、参照の位置の見開きからの見開きの数の和を返し、0 に戻す。
     pub fn take_float_distance(&mut self) -> u32 {
         std::mem::take(&mut self.float_distance)
@@ -1252,6 +1379,7 @@ impl PageState {
                 let start = (cx.g.capacity() - piece.extent).max(Sp::ZERO).half();
                 o.placed[n] = Placed { page: self.page, column: 0, start };
             }
+            self.mark_float(cx, &piece, self.page);
             self.page += if spread(&piece) { 2 } else { 1 };
         }
         self.float_pages = pending;

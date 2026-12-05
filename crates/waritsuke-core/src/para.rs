@@ -514,7 +514,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
-            InlineKind::Anchor(_) => {
+            InlineKind::Anchor(_) | InlineKind::Reference(_) => {
                 let next = b.atoms() as usize;
                 b.anchors.push((idx, next));
             }

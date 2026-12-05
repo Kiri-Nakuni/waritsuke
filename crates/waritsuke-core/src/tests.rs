@@ -4263,3 +4263,54 @@ fn place_refs() {
     assert!(l.diagnostics.iter().any(|d| d.message.contains("`none`")), "{:?}", l.diagnostics);
     glyph_of(&l, "下");
 }
+
+/// 参照の費用（[`crate::Reference`]）：文書全体最適化は、参照先の浮動体を費用の小さいページ（ここでは偶数ページ）へ送る。
+/// プレビューは参照を見ない。
+#[test]
+fn reference_costs() {
+    use crate::{Align, BlockObject, Reference};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let blocks = |side: [u32; 2]| {
+        let r = Reference { target: "fig".into(), by_spread: vec![0, 0, 0], side };
+        let at = Inline { kind: InlineKind::Reference(r), source: SourceSpan::default(), style: Default::default() };
+        vec![
+            Block::Paragraph(para_of(vec![text("本文"), at, text("参照")])),
+            Block::Object(BlockObject {
+                object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+                lines: crate::BlockLines::Lines(2),
+                length: None,
+                align: Align::Center,
+                float: Some(crate::Float::default()),
+            }),
+            Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 12))])),
+        ]
+    };
+    let page = |side, mode| {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks(side) }, mode);
+        l.anchors.iter().find(|a| a.name == "fig").unwrap().page
+    };
+    assert_eq!(page([0, 0], Mode::Compile), 0);
+    assert_eq!(page([0, 100_000], Mode::Compile), 1, "奇数ページに費用");
+    assert_eq!(page([0, 100_000], Mode::Preview { focus: None }), 0);
+    // 参照先が窓（見開きの差 1）の外にしか置けなければ、参照の費用を除いて組む。
+    let far = |refer: bool| {
+        let mut b = blocks([0, 0]);
+        b.insert(1, Block::Paragraph(para_of(vec![text(&"う".repeat(10 * 8 * 5))])));
+        if !refer {
+            b[0] = Block::Paragraph(para_of(vec![text("本文参照")]));
+        }
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: b }, Mode::Compile);
+        l.anchors.iter().find(|a| a.name == "fig").unwrap().page
+    };
+    assert!(far(true) >= 4);
+    assert_eq!(far(true), far(false));
+}

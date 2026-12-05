@@ -40,9 +40,9 @@ pub use doc::{
     Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Document, Edge, Float, FloatArea, FloatOffset,
     Furiwake, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle,
     LabelAlign, LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap,
-    Overlay, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Ruby, RubyKind,
-    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart,
-    TitleItem, TitlePage, TitlePageKind, WrapSide,
+    Overlay, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby,
+    RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop,
+    TcyPart, TitleItem, TitlePage, TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

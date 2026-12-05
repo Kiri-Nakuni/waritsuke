@@ -807,6 +807,8 @@ pub struct CompilePenalties {
     /// 段落の変種の制限：段落の行数を、段落最適化の行数から何行まで増やし・減らしてよいか（TeX の looseness に
     /// 当たる。回り込む浮動体に行長を削られた行の数だけ広げる）。大きいほど調べる組み方が増え、時間がかかる。
     pub looseness: u8,
+    /// 参照の費用（[`crate::Reference`]）で、同時にぶら下がってよい参照の数（研究の宣言 D2 の `k`）。
+    pub dangling: u8,
 }
 
 impl Default for CompilePenalties {
@@ -829,12 +831,22 @@ pub enum CompileStyle {
 impl CompileStyle {
     pub fn penalties(self) -> CompilePenalties {
         match self {
-            CompileStyle::Strict => {
-                CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000, float_away: 5000, looseness: 2 }
-            }
-            CompileStyle::Loose => {
-                CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150, float_away: 5000, looseness: 1 }
-            }
+            CompileStyle::Strict => CompilePenalties {
+                lone_first: 3250,
+                lone_last: 3250,
+                empty_line: 3000,
+                float_away: 5000,
+                looseness: 2,
+                dangling: 2,
+            },
+            CompileStyle::Loose => CompilePenalties {
+                lone_first: 0,
+                lone_last: 0,
+                empty_line: 150,
+                float_away: 5000,
+                looseness: 1,
+                dangling: 2,
+            },
         }
     }
 

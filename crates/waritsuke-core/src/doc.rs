@@ -581,6 +581,23 @@ pub struct PlaceRef {
     pub text: Option<String>,
 }
 
+/// 参照の費用（研究の宣言 D2 の (b) 型）：書いた位置（参照の位置）と参照先（アンカー、名前の付いた外部オブジェクト）
+/// の置かれた見開きの差とページで決まる費用を、文書全体最適化（[`crate::Mode::Compile`]）で課す。組版では何も置かない。
+///
+/// - 見開きの差 `d`（参照先の見開き − 参照の位置の見開き）の費用は `by_spread[d + w]`（`by_spread` の長さは
+///   `2w + 1`、`w` が窓）。`|d| > w` の置き方は作らない。偶奇・打ち切った距離・距離の二乗などはこの表で書ける。
+/// - 参照先が偶数ページなら `side[0]`、奇数ページなら `side[1]` を足す。
+///
+/// 同時にぶら下がる（片方の端だけを置いた）参照の数は、どの位置でも [`crate::CompilePenalties::dangling`] 個まで
+/// （宣言）。それを超える置き方は作らないので、超えなければ組めない文書では、ほかの費用で選べる置き方が減る（解が
+/// なくなれば、参照の費用を課さずに組む）。プレビューでは使わない。時間・空間の計算量は保証しない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Reference {
+    pub target: String,
+    pub by_spread: Vec<u32>,
+    pub side: [u32; 2],
+}
+
 /// 箇条書きのラベル（「・」「1.」「(a)」、画像など）。段落の全行を、字下げ（[`ParagraphStyle::start_indent`]）に
 /// 加えて `width + gap` だけ下げ、1 行目の前の、幅 `width` の欄にラベルを置く。ラベルが欄より長ければ、ラベルの
 /// 後ろに `gap` を空けて 1 行目の本文を後ろへ送る（2 行目以降は変えない）。ラベルの中では改行せず、ラベルだけを
@@ -833,6 +850,8 @@ pub enum InlineKind {
     PageRef(PageRef),
     /// 位置に依存する文言（[`PlaceRef`]）。
     PlaceRef(PlaceRef),
+    /// 参照の費用（[`Reference`]）。
+    Reference(Reference),
     /// 箇条書きのラベル（[`ListLabel`]）。段落の先頭に置く（ほかの位置では無視して診断を返す）。
     ListLabel(ListLabel),
     /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある

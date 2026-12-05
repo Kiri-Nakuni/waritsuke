@@ -19,13 +19,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::length::Sp;
 use crate::line::{self, OVERFULL};
-use crate::page::{FlowCtx, Follow, PageKey, PageState, Piece};
+use crate::page::{FlowCtx, Follow, Mark, PageKey, PageState, Piece};
 use crate::para::Para;
 
 /// 動的計画法の入力の要素。
 pub(crate) enum Elem<'a> {
-    /// 場所だけを決める要素（見出し、空き行、ブロック、行分割を決めてある段落の行など）と、合印のある脚注。
-    Fixed { piece: Piece, notes: &'a [usize] },
+    /// 場所だけを決める要素（見出し、空き行、ブロック、行分割を決めてある段落の行など）と、合印のある脚注、参照の
+    /// 端。
+    Fixed { piece: Piece, notes: &'a [usize], marks: Vec<Mark> },
     /// 行分割も決める段落。
     Para(ParaElem<'a>),
 }
@@ -42,8 +43,8 @@ pub(crate) struct ParaElem<'a> {
     pub optimal: Vec<usize>,
 }
 
-/// 組んだ行の要素と、合印のある脚注。
-pub(crate) type LinePiece = (Piece, Vec<usize>);
+/// 組んだ行の要素と、合印のある脚注、参照の端。
+pub(crate) type LinePiece = (Piece, Vec<usize>, Vec<Mark>);
 
 /// 調べる選択肢。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,7 +107,7 @@ pub(crate) fn solve(
     penalties: &crate::CompilePenalties,
     figure_penalty: u32,
     choices: Choices,
-) -> Plan {
+) -> Option<Plan> {
     let penalties = &Penalties { fixed: *penalties, figure: figure_penalty };
     // 要素 `k` の後ろの先読み（続けて掲げる見出しの並びと、その後ろの有無）。
     let follows: Vec<(Vec<Piece>, bool)> = (0..elems.len())
@@ -148,7 +149,9 @@ pub(crate) fn solve(
                 // 文書の終わり：置き待ちの浮動体を置き、参照からの距離の罰を足す。
                 let mut st = state;
                 st.finish(cx, None);
+                let Some(refs) = st.take_ref_cost() else { continue };
                 let cost = cost
+                    + refs
                     + u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)
                     + u64::from(st.take_figure_lines()) * u64::from(penalties.figure);
                 nodes[id].cost = cost;
@@ -179,14 +182,18 @@ pub(crate) fn solve(
                 }
             };
             match elem {
-                Elem::Fixed { piece, notes } => {
+                Elem::Fixed { piece, notes, marks } => {
                     // 天地の浮動体は、今の段の地に置くか、次の段の天へ送るかを選ぶ。
                     let pushes: &[bool] =
                         if piece.float.is_some() && choices == Choices::All { &[false, true] } else { &[false] };
                     for &push in pushes {
                         let mut st = state.clone();
                         let piece = Piece { push, ..*piece };
-                        let extra = step(cx, &mut st, &piece, notes, follow(true), (false, false), penalties);
+                        let Some(extra) =
+                            step(cx, &mut st, &piece, notes, marks, follow(true), (false, false), penalties)
+                        else {
+                            continue;
+                        };
                         let node = Node {
                             cost: cost + extra,
                             parent: id,
@@ -243,7 +250,7 @@ pub(crate) fn solve(
                         } else {
                             c.demerits + line::transition(prev, c.state, final_line)
                         };
-                        let (mut piece, notes) = lines
+                        let (mut piece, notes, marks) = lines
                             .entry((k, b, c.last, measure))
                             .or_insert_with(|| (pe.line)(b, c.last, measure))
                             .clone();
@@ -263,7 +270,11 @@ pub(crate) fn solve(
                             let mut st = state.clone();
                             let piece = Piece { push, ..piece };
                             let tail = (line_no >= 1 && final_line, line_no == 1);
-                            let extra = step(cx, &mut st, &piece, &notes, follow(final_line), tail, penalties);
+                            let Some(extra) =
+                                step(cx, &mut st, &piece, &notes, &marks, follow(final_line), tail, penalties)
+                            else {
+                                continue;
+                            };
                             let node = Node {
                                 cost: cost.saturating_add(demerits).saturating_add(extra),
                                 parent: id,
@@ -283,7 +294,7 @@ pub(crate) fn solve(
     }
     // 最もよい終わりの状態から、行の終わりと送りの指定をたどる。
     let mut actions = Vec::new();
-    let mut id = best.expect("要素を置き終えた状態がある");
+    let mut id = best?;
     while nodes[id].parent != usize::MAX {
         actions.push(nodes[id].action);
         id = nodes[id].parent;
@@ -309,7 +320,7 @@ pub(crate) fn solve(
             }
         }
     }
-    plan
+    Some(plan)
 }
 
 /// 罰：エンジンの罰と、文書の設定の図版の前後の行の罰。
@@ -318,25 +329,29 @@ struct Penalties {
     figure: u32,
 }
 
-/// 要素を置き、置いたことで生じる罰を返す。`tail` は（段落の最終行で、前に行があるか、段落の 2 行目か）。
+/// 要素を置き、置いたことで生じる罰を返す。`tail` は（段落の最終行で、前に行があるか、段落の 2 行目か）。参照の
+/// 費用の窓・宣言の数を越える置き方なら `None`。
+#[allow(clippy::too_many_arguments)]
 fn step(
     cx: &FlowCtx<'_>,
     st: &mut PageState,
     piece: &Piece,
     notes: &[usize],
+    marks: &[Mark],
     follow: Follow<'_>,
     (last_line, second_line): (bool, bool),
     penalties: &Penalties,
-) -> u64 {
+) -> Option<u64> {
     let before = st.spot();
     let room = st.room(cx);
-    st.place(cx, 0, piece, notes, follow, None);
+    st.place_marked(cx, piece, notes, marks, follow);
     st.forget(cx);
-    let away = u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)
+    let away = st.take_ref_cost()?
+        + u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)
         + u64::from(st.take_figure_lines()) * u64::from(penalties.figure);
-    let Some(room) = room else { return away };
+    let Some(room) = room else { return Some(away) };
     if st.spot() == before || piece.break_before.is_some() {
-        return away;
+        return Some(away);
     }
     // 段を移った：残した空き行と孤立行。
     let pitch = cx.g.block_extent(2) - cx.g.block_extent(1);
@@ -348,5 +363,5 @@ fn step(
     if second_line {
         cost += u64::from(penalties.fixed.lone_first);
     }
-    cost
+    Some(cost)
 }
