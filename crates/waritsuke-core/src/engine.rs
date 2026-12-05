@@ -651,6 +651,7 @@ impl Engine {
                 title_paras: &title_paras,
                 notes: &notes,
                 body,
+                lone_line: s.rules.lone_line,
             });
             *overrides.borrow_mut() = ends;
             pushes = Some(push);
@@ -1123,6 +1124,7 @@ struct CompileInput<'a, 'd> {
     title_paras: &'a [usize],
     notes: &'a crate::notes::Prepared,
     body: Piece,
+    lone_line: crate::LoneLine,
 }
 
 impl Engine {
@@ -1177,7 +1179,7 @@ impl Engine {
             }));
             para_index.push(i);
         }
-        let plan = crate::compile::solve(&cx, &elems);
+        let plan = crate::compile::solve(&cx, &elems, inp.lone_line);
         let ends = plan.ends.into_iter().map(|(k, ends)| (para_index[k], ends)).collect();
         (ends, plan.push)
     }

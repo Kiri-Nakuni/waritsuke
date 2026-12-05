@@ -7,7 +7,7 @@
 //! そのまま置かれる。ページの通し番号は状態に持たず、偶奇だけを持つ（[`PageState::key`]。研究の D5：
 //! 条件と費用はページの偶奇だけで決まる）。
 //!
-//! 費用は、行の費用（段落最適化と同じ demerits）、孤立行の罰、段を移ったときに残した空き行の罰の和。改ページの
+//! 費用は、行の費用（段落最適化と同じ demerits）、孤立行の罰（[`crate::Rules::lone_line`]）、段を移ったときに残した空き行の罰の和。改ページの
 //! 指定による空きと、文書の最後のページの空きには罰を課さない（JLReq §4.1.5）。費用の等しい解の中では、先に
 //! 見つけたもの（行の終わりの小さい順、送らない方を先に調べる）を選ぶ。
 
@@ -18,10 +18,6 @@ use crate::line::{self, OVERFULL};
 use crate::page::{FlowCtx, Follow, PageKey, PageState, Piece};
 use crate::para::Para;
 
-/// 段落の最初の行だけが段の末尾に残るとき（次の行が次の段へ移るとき）の罰。
-const ORPHAN: u64 = 10_000;
-/// 段落の最終行だけが次の段へ移るときの罰。
-const WIDOW: u64 = 10_000;
 /// 段を移るときに残した空き行一行の罰。
 const EMPTY_LINE: u64 = 3_000;
 
@@ -77,7 +73,7 @@ struct Bucket {
 }
 
 /// 文書全体最適化を解く。`elems` は文書の順の要素。
-pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>]) -> Plan {
+pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], lone: crate::LoneLine) -> Plan {
     // 要素 `k` の後ろの先読み（続けて掲げる見出しの並びと、その後ろの有無）。
     let follows: Vec<(Vec<Piece>, bool)> = (0..elems.len())
         .map(|k| {
@@ -142,7 +138,7 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>]) -> Plan {
             match elem {
                 Elem::Fixed { piece, notes } => {
                     let mut st = state;
-                    let extra = step(cx, &mut st, piece, notes, follow(true), (false, false));
+                    let extra = step(cx, &mut st, piece, notes, follow(true), (false, false), lone);
                     let node =
                         Node { cost: cost + extra, parent: id, action: Action::Fixed, state: Some(st), prev, line_no };
                     push_node(&mut nodes, (k + 1, 0), Node { prev: line::FIRST_STATE, line_no: 0, ..node });
@@ -174,7 +170,7 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>]) -> Plan {
                             let mut st = state.clone();
                             let piece = Piece { push, ..piece };
                             let tail = (line_no >= 1 && final_line, line_no == 1);
-                            let extra = step(cx, &mut st, &piece, &notes, follow(final_line), tail);
+                            let extra = step(cx, &mut st, &piece, &notes, follow(final_line), tail, lone);
                             let node = Node {
                                 cost: cost.saturating_add(demerits).saturating_add(extra),
                                 parent: id,
@@ -229,6 +225,7 @@ fn step(
     notes: &[usize],
     follow: Follow<'_>,
     (last_line, second_line): (bool, bool),
+    lone: crate::LoneLine,
 ) -> u64 {
     let before = st.spot();
     let room = st.room(cx);
@@ -243,10 +240,10 @@ fn step(
     let empty = if pitch > Sp::ZERO { (room.0 / pitch.0).max(0) as u64 } else { 0 };
     let mut cost = EMPTY_LINE * empty;
     if last_line {
-        cost += WIDOW;
+        cost += u64::from(lone.last);
     }
     if second_line {
-        cost += ORPHAN;
+        cost += u64::from(lone.first);
     }
     cost
 }

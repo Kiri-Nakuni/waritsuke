@@ -126,6 +126,8 @@ struct Raw {
     jukugo: Option<JukugoMethod>,
     tcy: Option<TcyFit>,
     widow: Option<u32>,
+    lone_first: Option<u32>,
+    lone_last: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
@@ -389,6 +391,11 @@ impl Raw {
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
+            "lonefirst" | "lonelast" => put(
+                if key == "lonefirst" { &mut self.lone_first } else { &mut self.lone_last },
+                value.parse::<u32>().map_err(|_| err(format!("`{key}` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
             "widow" => put(
                 &mut self.widow,
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
@@ -638,6 +645,10 @@ impl Raw {
                 },
                 tatechuyoko: self.tcy.unwrap_or_default(),
                 widow: self.widow.unwrap_or(0),
+                lone_line: waritsuke_core::LoneLine {
+                    first: self.lone_first.unwrap_or(waritsuke_core::LoneLine::default().first),
+                    last: self.lone_last.unwrap_or(waritsuke_core::LoneLine::default().last),
+                },
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
                 connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),

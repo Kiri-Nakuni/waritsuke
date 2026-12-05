@@ -225,6 +225,10 @@ pub struct Rules {
     /// これより短くなる改行を避ける。0 なら処理しない（既定。JLReq は、最終行が一字だけになるのを許容する
     /// 例が多いとする）。
     pub widow: u32,
+    /// 文書全体最適化（[`crate::Mode::Compile`]）の孤立行の罰：段落の最初の行だけが段の末尾に残るとき
+    /// （`first`）と、段落の最終行だけが次の段へ出るとき（`last`）。行の費用（段落最適化の demerits、
+    /// 調整のない行で 100、悪い行で 1 万程度）と同じ尺度。既定は 10000。
+    pub lone_line: LoneLine,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
     /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
@@ -403,6 +407,7 @@ impl Default for Rules {
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
             widow: 0,
+            lone_line: LoneLine::default(),
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
@@ -778,4 +783,17 @@ pub enum LineSpacing {
     Pitch(Length),
     /// 行間（隣り合う行の、字面の外側の間の距離。行送り＝和文の字の大きさ＋行間）。
     Leading(Length),
+}
+
+/// 孤立行の罰（[`Rules::lone_line`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LoneLine {
+    pub first: u32,
+    pub last: u32,
+}
+
+impl Default for LoneLine {
+    fn default() -> LoneLine {
+        LoneLine { first: 10_000, last: 10_000 }
+    }
 }
