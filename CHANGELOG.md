@@ -10,10 +10,17 @@
 - 別行見出しの行取りの中の位置 `Heading::offset`（行取りの始めからの距離。はみ出すなら後ろに重ねる）と、副題の
   主見出しとの間 `Subtitle::gap`。テスト用の記法の見出しのキー `offset`・`subgap` と、副題の書体
   `subfamily`・`subweight`・`subwidth`・`subshape`。
+- 従属フォント：`FontSet::links`（`FamilyLink`）。ファミリーにない部分（和文・欧文）を、指定したファミリーの書体で組む。
+  テスト用の記法の `facelink`（既定は `sans` の和文を `gothic`、`gothic` の欧文を `sans`）。
 
 ### 変更（互換を壊す）
 
-- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を足した。
+- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を足した。
+
+### 変更（組版の結果が変わる）
+
+- テスト用の記法で、`face` に和文の `sans` がなく `gothic` があれば、`\textsf` の和文を `gothic` で組む（今までは主の
+  フォント）。`gothic` の欧文も同じに `sans` で組む。
 
 ## 0.10.0（2026-12-05）
 

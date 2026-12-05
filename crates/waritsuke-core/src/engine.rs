@@ -1450,6 +1450,7 @@ fn context_key(s: &Settings) -> u128 {
     for f in &s.fonts.faces {
         (&f.family, f.weight, f.width, f.shape, f.script, f.font.id()).hash(&mut h);
     }
+    s.fonts.links.hash(&mut h);
     s.font_size.hash(&mut h);
     s.ja_font_scale.hash(&mut h);
     s.rules.hash(&mut h);

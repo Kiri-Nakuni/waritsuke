@@ -465,6 +465,18 @@ pub struct FontSet {
     /// 書体を変えた部分（[`crate::InlineStyle`]）のフォント。`ja`・`latin` は、ファミリー `""`、ウェイト 400、
     /// 幅 100、立体の書体として、ここに並べなくても候補に入る。
     pub faces: Vec<StyledFont>,
+    /// 従属フォント：ファミリーにない部分（和文・欧文）を組むファミリー。
+    pub links: Vec<FamilyLink>,
+}
+
+/// 従属フォント：ファミリー `family` に `script` の部分の書体がないとき、その部分をファミリー `to` の書体で組む
+/// （欧文のファミリー `sans` の和文をファミリー `gothic` で組む、など）。たどるのは一段だけ。`to` が `""` なら
+/// 主のファミリー（従属の指定がないときと同じ）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FamilyLink {
+    pub family: String,
+    pub script: Script,
+    pub to: String,
 }
 
 /// 書体の一つ：ファミリー・ウェイト・幅・シェイプ（NFSS のファミリー・シリーズ・シェイプに当たる。シリーズは
@@ -528,7 +540,7 @@ pub enum Script {
 impl FontSet {
     /// 和文と欧文のフォントだけで、上書き・代替のフォントはない。
     pub fn new(ja: FontData, latin: FontData) -> FontSet {
-        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new() }
+        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new(), links: Vec::new() }
     }
 }
 

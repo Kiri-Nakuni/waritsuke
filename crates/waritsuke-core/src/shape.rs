@@ -190,14 +190,19 @@ impl<'a> Fonts<'a> {
     /// 書体 `style` の和文・欧文の主のフォントと、合うフォントがなく替えたときの説明。
     ///
     /// 候補は、`style` のファミリーで、その部分（和文・欧文）の書体（ファミリー `""` には文書の主のフォントを
-    /// 含む）。ファミリーにその部分の書体がなければ、ファミリー `""` から選ぶ（ファミリーがどちらの部分にも
+    /// 含む）。ファミリーにその部分の書体がなければ、従属フォント（[`crate::FamilyLink`]）のファミリーから、それも
+    /// なければファミリー `""` から選ぶ（ファミリーがどちらの部分にも
     /// なければ、その旨を返す）。候補のうち、シェイプが合うもの（和文では
     /// 問わない）、ウェイトが近いもの、幅が近いものの順に選ぶ（NFSS の代わりの書体の選び方に倣う）。
     pub fn select(&self, style: &InlineStyle) -> (FaceSel, FaceSel, Vec<String>) {
         let base = 2 + self.set.overrides.len() + self.set.fallback.len();
         let mut notes = Vec::new();
         // ファミリーが和文・欧文の片方にだけあるなら、もう片方は黙って主のファミリーで組む。
-        let known = style.family.is_empty() || self.set.faces.iter().any(|f| f.family == style.family);
+        // 従属するファミリーに書体があれば、従属の指定だけがあるファミリーも、あるものとする。
+        let has_faces = |family: &str| self.set.faces.iter().any(|f| f.family == family);
+        let known = style.family.is_empty()
+            || has_faces(&style.family)
+            || self.set.links.iter().any(|l| l.family == style.family && has_faces(&l.to));
         if !known {
             notes.push(format!("書体のファミリー「{}」がない（文書の主のファミリーで組む）", style.family));
         }
@@ -210,7 +215,12 @@ impl<'a> Fonts<'a> {
                     (sel, f.family.as_str(), f.weight, f.width, f.shape)
                 }))
                 .collect();
-            let in_family: Vec<_> = all.iter().filter(|f| f.1 == style.family).collect();
+            let has = |family: &str| all.iter().any(|f| f.1 == family);
+            let family = match self.set.links.iter().find(|l| l.family == style.family && l.script == script) {
+                Some(l) if !has(&style.family) => l.to.as_str(),
+                _ => style.family.as_str(),
+            };
+            let in_family: Vec<_> = all.iter().filter(|f| f.1 == family).collect();
             let (family_ok, cands) = if in_family.is_empty() {
                 (false, all.iter().filter(|f| f.1.is_empty()).collect())
             } else {

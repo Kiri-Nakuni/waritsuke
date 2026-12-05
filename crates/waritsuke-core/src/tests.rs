@@ -2563,6 +2563,20 @@ fn inline_styles() {
         assert_ne!(run_of(&l, "Ab").font, alt.id());
         assert!(l.diagnostics.iter().all(|d| d.message.contains("ファミリー")), "{:?}", l.diagnostics);
 
+        // 従属フォント：「sans」に欧文の書体がなければ、「alt」の欧文で組む（診断はない）。
+        let mut linked = s.clone();
+        linked.fonts.links.push(crate::FamilyLink { family: "sans".into(), script: Script::Latin, to: "alt".into() });
+        let sans = InlineStyle { family: "sans".into(), weight: FontWeight::BOLD, ..Default::default() };
+        let l = Engine::new().layout(
+            &Document { settings: linked, blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", sans.clone())]))] },
+            Mode::Preview { focus: None },
+        );
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // 従属の指定がなければ主のファミリー。
+        let l = layout(vec![styled("Ab", sans)]);
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
+
         // 大きさと位置。
         let big = InlineStyle { size: Scaled(65536 * 3 / 2), ..Default::default() };
         let l = layout(vec![text("あ"), styled("い", big)]);

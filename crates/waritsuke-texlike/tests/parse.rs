@@ -711,6 +711,18 @@ fn front_matter_faces() {
     assert_eq!(f.faces[1].family, "sans");
     // `rm` は主のファミリー（名前が空）。
     assert_eq!(f.faces[2].family, "");
+    // 従属フォント：既定は `sans` の和文が `gothic`、`gothic` の欧文が `sans`。書いた組は書いたとおり。
+    use waritsuke_core::{FamilyLink, Script};
+    let link = |family: &str, script, to: &str| FamilyLink { family: family.into(), script, to: to.into() };
+    assert_eq!(f.links, [link("sans", Script::Ja, "gothic"), link("gothic", Script::Latin, "sans")]);
+    let f =
+        doc(&src.replace("---\n本文", "facelink = sans ja rm\nfacelink = mono ja gothic\n---\n本文")).settings.fonts;
+    assert_eq!(
+        f.links,
+        [link("sans", Script::Ja, ""), link("mono", Script::Ja, "gothic"), link("gothic", Script::Latin, "sans")]
+    );
+    assert!(parse(&src.replace("---\n本文", "facelink = sans ja\n---\n本文")).is_err());
+    assert!(parse(&src.replace("---\n本文", "facelink = sans ja a\nfacelink = sans ja b\n---\n本文")).is_err());
 }
 
 #[test]

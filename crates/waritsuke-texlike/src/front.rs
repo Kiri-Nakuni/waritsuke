@@ -5,10 +5,10 @@
 
 use crate::Lang;
 use waritsuke_core::{
-    Align, Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    Align, Binding, BracketOverhang, Columns, Direction, FamilyLink, FolioMark, FolioOrder, FolioPosition, FolioStyle,
     GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing,
     MarkPlacement, NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize,
-    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, Script,
     SidenoteSide, SourceSpan, Sp, TcyFit,
 };
 
@@ -37,6 +37,7 @@ pub(crate) struct FrontMatter {
     pub overrides: Vec<RuleSpec>,
     pub fallback: Vec<RuleSpec>,
     pub faces: Vec<FaceSpec>,
+    pub links: Vec<FamilyLink>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -113,6 +114,7 @@ struct Raw {
     overrides: Vec<RuleSpec>,
     fallback: Option<Vec<RuleSpec>>,
     faces: Vec<FaceSpec>,
+    links: Vec<FamilyLink>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -482,6 +484,14 @@ impl Raw {
                 self.faces.push(parse_face(raw).map_err(&err)?);
                 Ok(())
             }
+            "facelink" => {
+                let link = parse_link(raw).map_err(&err)?;
+                if self.links.iter().any(|l| l.family == link.family && l.script == link.script) {
+                    return Err(err(format!("`facelink` の `{} {:?}` が二度指定された", link.family, link.script)));
+                }
+                self.links.push(link);
+                Ok(())
+            }
             _ => {
                 // 見出しの階層ごとの既定：`heading1`〜`heading9`。
                 if let Some(level) =
@@ -650,6 +660,16 @@ impl Raw {
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
             faces: self.faces,
+            links: {
+                // 既定の従属：`sans` の和文は `gothic`、`gothic` の欧文は `sans`（書かれた組は書かれたとおり）。
+                let mut links = self.links;
+                for (family, script, to) in [("sans", Script::Ja, "gothic"), ("gothic", Script::Latin, "sans")] {
+                    if !links.iter().any(|l| l.family == family && l.script == script) {
+                        links.push(FamilyLink { family: family.into(), script, to: to.into() });
+                    }
+                }
+                links
+            },
             body: BodyDefaults {
                 align: self.align.unwrap_or_default(),
                 headings: {
@@ -689,4 +709,19 @@ fn required<T: Default>(v: Option<T>, name: &str, report: &mut impl FnMut(String
 
 fn unquote(v: &str) -> &str {
     v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v)
+}
+
+/// `facelink` の値：`ファミリー 文字の種類 従うファミリー`（`sans ja gothic`）。`rm` は主のファミリー。
+fn parse_link(value: &str) -> Result<FamilyLink, String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let [family, script, to] = words[..] else {
+        return Err(format!("`facelink` は `ファミリー 文字の種類 従うファミリー`：`{value}`"));
+    };
+    let script = match script {
+        "ja" => Script::Ja,
+        "latin" => Script::Latin,
+        _ => return Err(format!("`facelink` の文字の種類は `ja` か `latin`：`{script}`")),
+    };
+    let name = |n: &str| if n == "rm" { String::new() } else { n.to_owned() };
+    Ok(FamilyLink { family: name(family), script, to: name(to) })
 }

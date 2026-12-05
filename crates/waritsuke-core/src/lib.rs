@@ -45,9 +45,9 @@ pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
-    FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking,
-    LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering,
-    PageMode, PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach,
-    RubyRules, Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
+    Binding, BracketOverhang, Columns, Direction, FamilyLink, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod,
+    LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle,
+    Numbering, PageMode, PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang,
+    RubyReach, RubyRules, Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
 };
