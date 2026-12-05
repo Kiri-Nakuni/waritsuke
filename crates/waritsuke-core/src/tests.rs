@@ -3492,3 +3492,63 @@ fn tab_settings() {
     assert_eq!(o.clip.map(|c| (c.x, c.width)), Some((o.rect.x, zw(1))));
     let _ = y0;
 }
+
+/// 箇条書きのラベル：欄の中のそろえ、全行の下げ、欄より長いラベル、画像のラベル。
+#[test]
+fn list_labels() {
+    use crate::display::DisplayItem;
+    use crate::{LabelAlign, LabelContent, ListLabel, TcyPart};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    let half = Sp(5 * 65536);
+    let label = |content, width: i32, align| Inline {
+        kind: InlineKind::ListLabel(ListLabel {
+            content,
+            width: Length::Zw(Scaled(width * 65536)),
+            gap: Length::Zw(Scaled(32768)),
+            align,
+        }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let txt = |s: &str| LabelContent::Text(vec![TcyPart::Text(s.into())]);
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 10),
+        blocks: vec![
+            Block::Paragraph(para_of(vec![label(txt("・"), 1, LabelAlign::Start), text("甲二三四五六七八九十乙")])),
+            Block::Paragraph(para_of(vec![label(txt("10"), 2, LabelAlign::End), text("丙")])),
+            Block::Paragraph(para_of(vec![label(txt("一二三"), 2, LabelAlign::Start), text("丁")])),
+            Block::Paragraph(para_of(vec![
+                label(
+                    LabelContent::Object {
+                        object: crate::Object { key: "b.png".into(), ..Default::default() },
+                        length: Length::Zw(Scaled::ONE),
+                    },
+                    1,
+                    LabelAlign::Start,
+                ),
+                text("戊"),
+            ])),
+        ],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let x = |t| glyph_of(&l, t).1;
+    // 欄の始まり：行頭そろえのラベル「一二三」の最初の字（中点は字形が箱より前に出るので基準にしない）。
+    let left = x("一");
+    // 本文は欄（1 字）と間（二分）の後ろ。2 行目（九から）も同じ位置から（行長は 10 - 1.5 = 8.5 字で、8 字ずつ）。
+    assert_eq!(x("甲") - left, zw(1) + half);
+    assert_eq!(x("九") - left, zw(1) + half);
+    // 行末そろえ：「10」は欄の終わりに寄る。
+    assert!(x("1") > left + half);
+    assert_eq!(x("丙") - left, zw(2) + half);
+    // 欄より長いラベルは 1 行目の本文を送る。
+    assert_eq!(x("丁") - left, zw(3) + half);
+    // 画像のラベル。
+    let o = l.pages[0]
+        .all_items()
+        .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.clone()) } else { None })
+        .expect("画像のラベル");
+    assert_eq!((o.rect.x, o.rect.width), (left, zw(1)));
+    assert_eq!(x("戊") - left, zw(1) + half);
+}

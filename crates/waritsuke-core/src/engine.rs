@@ -280,6 +280,9 @@ impl Engine {
             .iter()
             .map(|(p, kind, _)| {
                 let (mut start, mut end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
+                if let Some(l) = p.label() {
+                    start += resolve(l.width) + resolve(l.gap);
+                }
                 if let Kind::Quote(q) = kind {
                     start += resolve(q.start_indent);
                     end += resolve(q.end_indent);
@@ -1483,10 +1486,15 @@ impl Emit<'_> {
         // 回り込ませるものは後ろの行の側へ取る。
         let mut placed = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
-            let InlineKind::Object(o) = &p.inlines[u.inline as usize].kind else { continue };
-            let extent = Sp(self.pitch.0 * (i64::from(o.lines.max(1)) - 1)) + ja_size;
+            let (object, lines, later) = match &p.inlines[u.inline as usize].kind {
+                InlineKind::Object(o) => (&o.object, o.lines, o.wrap == crate::ObjectWrap::RunAround),
+                InlineKind::ListLabel(crate::ListLabel {
+                    content: crate::LabelContent::Object { object, .. }, ..
+                }) => (object, 1, false),
+                _ => continue,
+            };
+            let extent = Sp(self.pitch.0 * (i64::from(lines.max(1)) - 1)) + ja_size;
             let at = origin + set.positions[n];
-            let later = o.wrap == crate::ObjectWrap::RunAround;
             let rect = match (self.direction, later) {
                 (Direction::Yoko, false) => {
                     Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent }
@@ -1498,8 +1506,8 @@ impl Emit<'_> {
                 }
             };
             items.push(DisplayItem::Object(crate::PlacedObject {
-                key: o.object.key.clone(),
-                alt: o.object.alt.clone(),
+                key: object.key.clone(),
+                alt: object.alt.clone(),
                 rect,
                 depth: 0,
                 clip: None,

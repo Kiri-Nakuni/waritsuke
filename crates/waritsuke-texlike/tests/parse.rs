@@ -1033,3 +1033,31 @@ fn tab_stops() {
         assert!(parse(&format!("{FRONT}{bad}あ")).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn lists() {
+    use waritsuke_core::{LabelAlign, LabelContent, ListLabel, TcyPart};
+    let d = doc(&format!(
+        "{FRONT}\\begin{{enumerate}}[format=(a), gap=1zw]\\item 一\\item[※] 二\\item 三\n\n続き\\begin{{itemize}}[path=./b.png]\\item 四\\end{{itemize}}\\end{{enumerate}}\\begin{{itemize}}[mark=◆]\\item 五\\end{{itemize}}後"
+    ));
+    let ps: Vec<&waritsuke_core::Paragraph> = d.blocks.iter().filter_map(paragraph).collect();
+    let text = |l: &ListLabel| match &l.content {
+        LabelContent::Text(p) => p.iter().map(TcyPart::text).collect::<String>(),
+        LabelContent::Object { object, .. } => object.key.clone(),
+    };
+    let labels: Vec<Option<String>> = ps.iter().map(|p| p.label().map(text)).collect();
+    let s = |t: &str| Some(t.to_string());
+    assert_eq!(labels, [s("(a)"), s("※"), s("(b)"), None, s("./b.png"), s("◆"), None]);
+    let zw = |k: f64| Length::Zw(Scaled((k * 65536.0) as i32));
+    let l0 = ps[0].label().expect("ラベル");
+    assert_eq!((l0.width, l0.gap, l0.align), (zw(2.0), zw(1.0), LabelAlign::End));
+    // 下げ：項目の最初の段落は外側の分（コアが自分の分を足す）、続く段落と入れ子は自分の分も。
+    let starts: Vec<Length> = ps.iter().map(|p| p.style.start_indent).collect();
+    assert_eq!(starts[..3], [Length::default(); 3]);
+    assert_eq!((starts[3], starts[4]), (zw(3.0), zw(3.0)));
+    assert_eq!((starts[5], starts[6]), (Length::default(), Length::default()));
+    for bad in ["\\item 一", "\\begin{itemize}[mark=・, path=a.png]", "\\begin{enumerate}[format=x]", "\\end{itemize}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}

@@ -19,12 +19,16 @@
 - タブ処理（JLReq §3.6）：`InlineKind::Tab` と `Paragraph::tabs`（`TabStop`、タブ種 `TabAlign`、リーダー `Leader`：字の
   繰り返しと、途中で断てる画像の繰り返し）。画像を断つ範囲は `PlacedObject::clip`、リーダーの字は `RunRole::Leader`。
   テスト用の記法の `\tab`・`\tabstop`。SVG と Qt で断った画像を描く。
+- 箇条書き：`InlineKind::ListLabel`（`ListLabel`、中身 `LabelContent`：文字列か画像、欄の中のそろえ `LabelAlign`）。
+  段落の全行を欄と間の分だけ下げ、1 行目の前の欄にラベルを置く。ラベルは行の途中と同じ空きで組み（中点の前後の
+  四分など）、欄より長ければ 1 行目の本文を送る。テスト用の記法の `itemize`・`enumerate`（番号の書式、入れ子）と
+  `\item[…]`（ラベルの上書き）。
 
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
-  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を足した。
 
 ### 変更（組版の結果が変わる）
 

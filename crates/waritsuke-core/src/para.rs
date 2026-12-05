@@ -470,6 +470,8 @@ enum Piece {
     Break,
     /// タブ記号。
     Tab,
+    /// 決まった空き：字間の空きを数えず、伸び縮みせず、改行しない（箇条書きのラベルの後ろ）。
+    Hard(Sp),
 }
 
 /// 段落の中間表現を作る。
@@ -494,6 +496,8 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         furiwake: Vec::new(),
     };
     let mut tab_inline = None;
+    // 箇条書きのラベル：（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）。
+    let mut label: Option<(Sp, usize)> = None;
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
         let first_glyph = b.glyphs.len();
@@ -505,6 +509,10 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
+            InlineKind::ListLabel(_) if idx > 0 => {
+                b.problems.push((idx, "箇条書きのラベルは段落の先頭に置く（無視した）".into()));
+            }
+            InlineKind::ListLabel(l) => label = Some(b.label(l, idx)),
             InlineKind::Tab if p.tabs.is_empty() => {
                 b.pieces.push(Piece::Kern(cx.ja_size));
                 b.problems.push((idx, "タブ位置がない段落のタブ記号は全角アキにする".into()));
@@ -540,8 +548,18 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     }
     let stops = tab_inline.map(|idx| b.tab_stops(&p.tabs, p.style.start_indent, idx));
     let cx = &b.base;
-    let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
+    let first_indent = match label {
+        Some((start, _)) => start,
+        None => cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent)),
+    };
     let mut para = b.finish(first_indent, p.style.align, stops);
+    // ラベルの中と、ラベルの直後では改行しない。
+    if let Some((_, n)) = label {
+        for seam in para.seams.iter_mut().take(n) {
+            seam.breakable = false;
+            seam.hyphen = false;
+        }
+    }
     // 改行しない要素（`InlineStyle::no_break`）の中の字間。
     for (k, seam) in para.seams.iter_mut().enumerate() {
         let inside = |u: &Unit| p.inlines[u.inline as usize].style.no_break;
@@ -1805,7 +1823,7 @@ impl Builder<'_> {
         let j = k.checked_add_signed(step)?;
         match self.pieces.get(j)? {
             Piece::Atom(a) => Some((j, a)),
-            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab => None,
+            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab | Piece::Hard(_) => None,
         }
     }
 
@@ -1937,6 +1955,70 @@ impl Builder<'_> {
         out
     }
 
+    /// 箇条書きのラベルを組み、（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）を返す。
+    fn label(&mut self, l: &crate::ListLabel, idx: u32) -> (Sp, usize) {
+        let cx = self.cx;
+        let (width, gap) = (self.base.resolve(l.width), self.base.resolve(l.gap));
+        let atoms = self.atoms();
+        // ラベルの前後の、行の途中と同じ空き（前は 1 行目の始まりに足す）。
+        let (mut lead, mut trail) = (Sp::ZERO, Sp::ZERO);
+        let w = match &l.content {
+            crate::LabelContent::Text(parts) => {
+                // 長さは、ラベルを漢字に挟んだ段落を組んで測る。ラベルは行の途中と同じに組む：和文の約物の前後の
+                // 空き（中点の四分など）は取り、和欧間の空きは取らない。
+                let wrap = |t: &str| crate::Inline {
+                    kind: InlineKind::Text(t.into()),
+                    source: Default::default(),
+                    style: Default::default(),
+                };
+                let inlines = std::iter::once(wrap("一"))
+                    .chain(parts.iter().map(|part| crate::Inline {
+                        kind: match part {
+                            TcyPart::Text(t) => InlineKind::Text(t.clone()),
+                            TcyPart::Ruby(r) => InlineKind::Ruby(r.clone()),
+                            TcyPart::Scripted(s) => InlineKind::Scripted(s.clone()),
+                        },
+                        source: Default::default(),
+                        style: Default::default(),
+                    }))
+                    .chain(std::iter::once(wrap("一")))
+                    .collect();
+                let style = crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() };
+                let alone = build(&Paragraph { inlines, style, tabs: Vec::new() }, &cx);
+                let n = alone.units.len();
+                let mid = |k: usize| alone.glue(alone.seams[k].mid).natural + alone.seams[k].mid.kern;
+                let text: String = parts.iter().map(TcyPart::text).collect();
+                let ja = |c: Option<char>| c.is_some_and(|c| !c.is_ascii());
+                lead = if ja(text.chars().next()) { mid(0) } else { Sp::ZERO };
+                trail = if ja(text.chars().last()) { mid(n - 2) } else { Sp::ZERO };
+                let inner: Sp = (1..n - 2).map(mid).sum();
+                for part in parts {
+                    match part {
+                        TcyPart::Text(t) => self.text(t, idx),
+                        TcyPart::Ruby(r) => self.ruby(r, idx),
+                        TcyPart::Scripted(s) => self.scripted(s, idx),
+                    }
+                }
+                lead + inner + alone.units[1..n - 1].iter().map(|u| u.width).sum::<Sp>() + trail
+            }
+            crate::LabelContent::Object { length, .. } => {
+                let width = cx.resolve(*length).max(Sp::ZERO);
+                let unit = Unit { width, glyphs: 0..0, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+                let class = Class::IDEOGRAPHIC;
+                self.push_atom(unit, class, class, cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
+                width
+            }
+        };
+        let pre = match l.align {
+            crate::LabelAlign::End => (width - w).max(Sp::ZERO),
+            crate::LabelAlign::Start => Sp::ZERO,
+        };
+        // ラベルの箱の後ろから本文まで（ラベルの後ろの空き `trail` は `w` に含めて測ってある）。
+        let post = (width - pre - w).max(Sp::ZERO) + trail + gap;
+        self.pieces.push(Piece::Hard(post));
+        (pre + lead - width - gap, (self.atoms() - atoms) as usize)
+    }
+
     /// タブ位置を長さにし、リーダーの字を組む（字の書体と大きさは、最初のタブ記号の要素 `idx` のもの）。
     fn tab_stops(&mut self, tabs: &[crate::TabStop], start_indent: Length, idx: u32) -> Vec<Stop> {
         let cx = self.cx;
@@ -1996,12 +2078,14 @@ impl Builder<'_> {
             let mut spaces = 0;
             let mut forced = false;
             let mut tabs = 0;
+            let mut hard = None;
             for p in &self.pieces[k + 1..k2] {
                 match p {
                     Piece::Kern(s) => kern += *s,
                     Piece::Space => spaces += 1,
                     Piece::Break => forced = true,
                     Piece::Tab => tabs += 1,
+                    Piece::Hard(s) => hard = Some(hard.unwrap_or(Sp::ZERO) + *s),
                     Piece::Atom(_) => unreachable!(),
                 }
             }
@@ -2023,6 +2107,10 @@ impl Builder<'_> {
                 seam.breakable = true;
                 seam.forced = true;
                 seam.hyphen = false;
+            }
+            if let Some(h) = hard {
+                let fixed = Gap { glue: 0, kern: h };
+                (seam.mid, seam.before_end, seam.end, seam.head) = (fixed, fixed, fixed, fixed);
             }
             if tabs > 0 {
                 // タブの前後は、行の調整をしない決まった位置（`line::tab_lines`）。字間の空きは数えない。

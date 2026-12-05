@@ -440,6 +440,48 @@ pub struct Paragraph {
     pub tabs: Vec<TabStop>,
 }
 
+impl Paragraph {
+    /// 先頭の箇条書きのラベル（[`InlineKind::ListLabel`]）。
+    pub fn label(&self) -> Option<&ListLabel> {
+        match &self.inlines.first()?.kind {
+            InlineKind::ListLabel(l) => Some(l),
+            _ => None,
+        }
+    }
+}
+
+/// 箇条書きのラベル（「・」「1.」「(a)」、画像など）。段落の全行を、字下げ（[`ParagraphStyle::start_indent`]）に
+/// 加えて `width + gap` だけ下げ、1 行目の前の、幅 `width` の欄にラベルを置く。ラベルが欄より長ければ、ラベルの
+/// 後ろに `gap` を空けて 1 行目の本文を後ろへ送る（2 行目以降は変えない）。ラベルの中では改行せず、ラベルだけを
+/// 行に残さない。先頭行の字下げ（[`ParagraphStyle::first_indent`]・[`crate::Rules::indent`]）は効かない。長さの
+/// `zw` は段落の和文の字の大きさ。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ListLabel {
+    pub content: LabelContent,
+    pub width: Length,
+    pub gap: Length,
+    pub align: LabelAlign,
+}
+
+/// ラベルの中身。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelContent {
+    /// 文字列（縦中横の中身と同じ要素：文字列、ルビ、添え字）。字の書体と大きさは、このインライン要素のもの。
+    Text(Vec<TcyPart>),
+    /// 外部オブジェクト：字詰め方向の長さ `length`、行送り方向は和文の字の大きさ。
+    Object { object: Object, length: Length },
+}
+
+/// ラベルの欄の中のそろえ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum LabelAlign {
+    /// 欄の始め（行頭の側）にそろえる。
+    #[default]
+    Start,
+    /// 欄の終わりにそろえる（「9.」と「10.」の点がそろう）。
+    End,
+}
+
 /// タブ位置とタブ種（JLReq §3.6.2）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TabStop {
@@ -632,6 +674,8 @@ pub enum InlineKind {
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
     Ruby(Ruby),
+    /// 箇条書きのラベル（[`ListLabel`]）。段落の先頭に置く（ほかの位置では無視して診断を返す）。
+    ListLabel(ListLabel),
     /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある
     /// 段落は、先頭から順に詰めて行に分け、行を伸ばさない（ベタで組む）。タブ位置がなければ全角アキ一つ。
     Tab,

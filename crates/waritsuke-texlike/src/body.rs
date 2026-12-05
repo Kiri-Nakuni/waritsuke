@@ -34,6 +34,7 @@ use waritsuke_core::{
 use crate::ParseError;
 use crate::dimen::{parse_length, parse_scaled};
 use crate::heading::{HeadingLevels, HeadingSpec, level_of};
+use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
@@ -219,6 +220,28 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if env == "titlepage" {
                 return title_page(sc, b, name == "end", at);
             }
+            if env == "itemize" || env == "enumerate" {
+                if name == "end" {
+                    if b.lists.last().is_none_or(|l| l.env != env) {
+                        return Err(ParseError::new(
+                            at,
+                            sc.pos,
+                            format!("`\\end{{{env}}}` に対応する `\\begin{{{env}}}` がない"),
+                        ));
+                    }
+                    b.end_paragraph();
+                    b.lists.pop();
+                    b.pending_label = None;
+                    return Ok(());
+                }
+                let opts = read_option(sc)?.unwrap_or_default();
+                let outer = b.lists.last().map_or(Length::default(), |l| l.total);
+                let level = ListLevel::parse(&env, &opts, outer, span(at, sc.pos))
+                    .map_err(|m| ParseError::new(at, sc.pos, m))?;
+                b.end_paragraph();
+                b.lists.push(level);
+                return Ok(());
+            }
             if env != "quote" {
                 return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote`・`titlepage`）")));
             }
@@ -362,6 +385,16 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "newline" => {
             b.push_inline(InlineKind::LineBreak, span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "item" => {
+            let opts = read_option(sc)?;
+            let Some(level) = b.lists.last_mut() else {
+                return Err(ParseError::new(at, sc.pos, "`\\item` は `itemize`・`enumerate` の中に書く"));
+            };
+            let label = level.label(opts.as_deref(), span(at, sc.pos));
+            b.end_paragraph();
+            b.pending_label = Some(label);
             Ok(())
         }
         "tab" => {
@@ -1061,6 +1094,10 @@ struct Builder {
     noindent: bool,
     /// `\tabstop` で足したタブ位置（書いた順）。
     tabs: Vec<TabStop>,
+    /// 開いている箇条書き（外側から順）。
+    lists: Vec<ListLevel>,
+    /// `\item` のラベル。次に閉じる段落の先頭に置く。
+    pending_label: Option<Inline>,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
     /// 書きかけの扉（`\begin{titlepage}`）。
@@ -1182,6 +1219,14 @@ impl Builder {
             i.style = d.apply(&face);
         }
         if !inlines.is_empty() {
+            // 箇条書きの中の段落：外側の項目の下げを足す。項目の最初の段落はラベルを置き（コアが自分の階層の
+            // 下げを足す）、続く段落は自分の階層の下げも足す。
+            if let Some(level) = self.lists.last() {
+                let label = self.pending_label.take();
+                let indent = if label.is_some() { level.outer } else { level.total };
+                style.start_indent = add_lengths(style.start_indent, indent).unwrap_or(style.start_indent);
+                inlines.splice(0..0, label);
+            }
             let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs) };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
