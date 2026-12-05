@@ -238,7 +238,7 @@ fn line_demerits(badness: u64, hyphen: bool) -> u64 {
     b * b + if hyphen { HYPHEN_PENALTY * HYPHEN_PENALTY } else { 0 }
 }
 
-/// 行 `start..=last` の費用の部品：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
+/// 行 `start..=last` の費用の内訳：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
 fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> Option<(u64, u8, bool)> {
     let s = pre.line(p, start, last, measure);
     let (badness, fitness) = line_badness(&s, measure, stretches(p, last))?;
@@ -442,7 +442,7 @@ fn optimal_row(p: &Para, pre: &Prefix, start: usize, measure: Sp, rest: impl Fn(
     row
 }
 
-/// 行 `start..=last` の費用の部品（行ごとの費用、適合の組、ハイフンで終わるか）。改行できない位置や収まらない
+/// 行 `start..=last` の費用の内訳（行ごとの費用、適合の組、ハイフンで終わるか）。改行できない位置や収まらない
 /// 行は `None`。試験で、段落最適化の結果を全数探索と比べるのに使う。
 #[cfg(test)]
 pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, u8, bool)> {

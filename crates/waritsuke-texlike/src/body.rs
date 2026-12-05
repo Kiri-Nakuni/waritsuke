@@ -765,7 +765,7 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     Ok(parts_arg(sc, "縦中横", false)?.pop().map(|(p, _)| p).unwrap_or_default())
 }
 
-/// 縦中横の中身と同じ部品の引数を読む。`split` なら、エスケープしない `|`・`/` で区切り、区切りの前の部品の
+/// 縦中横の中身と同じ要素の引数を読む。`split` なら、エスケープしない `|`・`/` で区切り、区切りの前の要素の
 /// 並びと、区切りの字（最後は `}`）の列を返す。
 fn parts_arg(sc: &mut Scanner<'_>, what: &str, split: bool) -> Result<Vec<(Vec<TcyPart>, char)>, ParseError> {
     let mut out = Vec::new();
