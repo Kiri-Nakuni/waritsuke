@@ -750,8 +750,15 @@ impl Engine {
                     });
                     // 行取りの領域の中央に、見出しの行（と副題の行）の全体の中央を合わせる。収まらなければ、行取りの
                     // 始めにそろえ、後ろに重ねる（行取りは指定どおり）。
-                    let (centers, extent) = heading_stack(s, h, lines.len(), sub.as_ref().map(|(_, l)| l.len()));
-                    let (origin, mid) = geometry.line_origin(page_no, column, start + piece.extent.max(extent).half());
+                    let sub_gap = h.subtitle.as_ref().and_then(|t| t.gap).map(resolve);
+                    let (centers, extent) =
+                        heading_stack(s, h, lines.len(), sub.as_ref().map(|(_, l)| (l.len(), sub_gap)));
+                    // 指定があれば行取りの始めからその距離に、なければ中央に置く。
+                    let at = match h.offset.filter(|_| h.form == crate::HeadingForm::Block) {
+                        Some(o) => start + resolve(o) + extent.half(),
+                        None => start + piece.extent.max(extent).half(),
+                    };
+                    let (origin, mid) = geometry.line_origin(page_no, column, at);
                     let sign = if s.direction == Direction::Tate { -1 } else { 1 };
                     let all =
                         lines.iter().map(|l| (*pi, l)).chain(sub.iter().flat_map(|(si, l)| l.iter().map(|l| (*si, l))));
@@ -1143,7 +1150,8 @@ fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
 /// 見出しの行（`main` 行）と副題の行（`sub` 行）を行送りの方向に積んだときの、各行の中心の位置（積んだ全体の
 /// 始まりから）と和文の字の大きさ、全体の大きさ。折り返した行の間は字の大きさの二分（または三分）、主見出しと副題の
 /// 間は主見出しの字の大きさの二分（JLReq §4.1.6）。
-fn heading_stack(s: &Settings, h: &Heading, main: usize, sub: Option<usize>) -> (Vec<(Sp, Sp)>, Sp) {
+/// `sub` は副題の行数と、主見出しとの間（`None` は主見出しの字の大きさの二分）。
+fn heading_stack(s: &Settings, h: &Heading, main: usize, sub: Option<(usize, Option<Sp>)>) -> (Vec<(Sp, Sp)>, Sp) {
     let gap_of = |size: Sp| match s.rules.heading.line_gap {
         HeadingLineGap::Half => Sp(size.0 / 2),
         HeadingLineGap::Third => Sp(size.0 / 3),
@@ -1166,8 +1174,8 @@ fn heading_stack(s: &Settings, h: &Heading, main: usize, sub: Option<usize>) -> 
     };
     let size = s.ja_font_size().scale(Kind::Heading(h).scale());
     stack(size, main, Sp::ZERO);
-    if let Some(n) = sub {
-        stack(s.ja_font_size().scale(Kind::Subtitle(h).scale()), n, size.half());
+    if let Some((n, gap)) = sub {
+        stack(s.ja_font_size().scale(Kind::Subtitle(h).scale()), n, gap.unwrap_or(size.half()));
     }
     (centers, end)
 }

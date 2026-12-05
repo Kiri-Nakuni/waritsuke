@@ -756,6 +756,17 @@ fn heading_subtitles() {
             other => panic!("{other:?}"),
         }
     };
+    // 副題の書体（見出しの書体に重ねる）、副題との間、行取りの中の位置。
+    let h = heading(
+        "heading1 = family=gothic, weight=bold, subfamily=rm, subgap=3pt, offset=1zw\n",
+        "\\heading{}見出し\\subtitle{副題}",
+    );
+    let sub = h.subtitle.as_ref().unwrap();
+    assert_eq!(sub.paragraph.inlines[0].style.family, "");
+    assert_eq!(sub.paragraph.inlines[0].style.weight, waritsuke_core::FontWeight::BOLD);
+    assert_eq!(h.paragraph.inlines[0].style.family, "gothic");
+    assert_eq!(sub.gap, Some(waritsuke_core::Length::Abs(waritsuke_core::Sp(3 * 65536))));
+    assert_eq!(h.offset, Some(waritsuke_core::Length::Zw(Scaled::ONE)));
     // 縦組の大見出し（4 字下げ、行頭そろえ）：副題は 2/3 の大きさで、さらに 2 字下げる。
     let h = heading("", "\\heading{level=1}第一章\\subtitle{\\textbf{序}論}");
     let sub = h.subtitle.expect("副題");

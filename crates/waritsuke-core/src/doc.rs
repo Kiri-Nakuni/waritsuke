@@ -348,6 +348,10 @@ pub struct Heading {
     pub lines_after_heading: Option<u32>,
     /// 窓見出しの見出しの行数（[`HeadingForm::CutIn`]）。`None` は字数から決める。ほかの形では使わない。
     pub cut_in_lines: Option<u32>,
+    /// 別行見出しの、行取りの領域の始め（横組は上、縦組は右）から、見出し（副題を含む全体）の始めまでの距離。
+    /// `None` は行取りの中央に置く（収まらなければ始めにそろえる）。見出しが行取りからはみ出すなら、はみ出させて
+    /// 後ろに重ねる（行取りは増やさない）。長さの `zw` は本文の字の大きさ。ほかの形では使わない。
+    pub offset: Option<Length>,
 }
 
 /// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
@@ -401,6 +405,7 @@ impl Default for Heading {
             punctuation: HeadingPunctuation::Normal,
             lines_after_heading: None,
             cut_in_lines: None,
+            offset: None,
         }
     }
 }
@@ -412,7 +417,7 @@ impl Heading {
     }
 }
 
-/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分の空きを空けて置き、主見出しと
+/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分（[`Subtitle::gap`]）を空けて置き、主見出しと
 /// 一体として行取りの領域の中央に置く（ページ・段をまたいで分けない）。そろえと字下げは副題の段落の整形で決める
 /// （JLReq は、行頭そろえなら主見出しより下げ、中央そろえなら中央そろえとする）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -420,6 +425,9 @@ pub struct Subtitle {
     pub paragraph: Paragraph,
     /// 字の大きさ（本文の字の大きさに対する比。JLReq は主見出しの 2/3 くらいとする）。
     pub size: Scaled,
+    /// 主見出しの終わり（横組は下端、縦組は左端）から副題の始めまでの距離。`None` は主見出しの字の大きさの
+    /// 二分。長さの `zw` は本文の字の大きさ。
+    pub gap: Option<Length>,
 }
 
 /// 段落。行分割の単位。

@@ -262,13 +262,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if matches!(spec.form, waritsuke_core::HeadingForm::RunIn | waritsuke_core::HeadingForm::CutIn) {
                 return Err(ParseError::new(at, sc.pos, "同行見出し・窓見出しに副題は付けられない"));
             }
-            // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体。
+            // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体に副題の書体を重ねたもの。
+            let face = spec.subtitle_inline_style().map_err(|e| ParseError::new(at, sc.pos, e))?;
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
             let mut nb = Builder {
                 levels: b.levels.clone(),
                 align: b.align,
                 in_note: b.in_note,
-                base_face: Some(spec.inline_style()),
+                base_face: Some(face),
                 ..Builder::default()
             };
             run(&mut inner, &mut nb, errors);
@@ -1119,7 +1120,7 @@ impl Builder {
                 Some((level, h)) => {
                     let subtitle = subtitle.map(|mut p| {
                         p.style = h.subtitle_style(p.style);
-                        Subtitle { paragraph: p, size: h.subtitle_size() }
+                        Subtitle { paragraph: p, size: h.subtitle_size(), gap: h.subgap }
                     });
                     Block::Heading(Heading {
                         paragraph,
@@ -1132,6 +1133,7 @@ impl Builder {
                         punctuation: h.punct,
                         lines_after_heading: h.afterlines,
                         cut_in_lines: h.textlines,
+                        offset: h.offset,
                     })
                 }
             });

@@ -3,6 +3,18 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+### 追加
+
+- 別行見出しの行取りの中の位置 `Heading::offset`（行取りの始めからの距離。はみ出すなら後ろに重ねる）と、副題の
+  主見出しとの間 `Subtitle::gap`。テスト用の記法の見出しのキー `offset`・`subgap` と、副題の書体
+  `subfamily`・`subweight`・`subwidth`・`subshape`。
+
+### 変更（互換を壊す）
+
+- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を足した。
+
 ## 0.10.0（2026-12-05）
 
 ### 追加

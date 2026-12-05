@@ -1189,8 +1189,11 @@ fn heading_subtitle() {
                 _ => unreachable!(),
             };
             if sub {
-                h.subtitle =
-                    Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled(65536 * 4 / 3) });
+                h.subtitle = Some(crate::Subtitle {
+                    paragraph: para_of(vec![text("副")]),
+                    size: Scaled(65536 * 4 / 3),
+                    gap: None,
+                });
             }
             let doc = Document {
                 settings: settings(f.clone(), direction, 20),
@@ -1217,6 +1220,44 @@ fn heading_subtitle() {
         // 副題は主見出しの後ろ（字の位置は基準線なので、中心の間 26.7 pt より少し違う）。
         let d = (sub - m).0 as f64 / pt as f64;
         assert!(d > 20.0 && d < 30.0, "{direction:?}: {d}");
+    }
+}
+
+/// 見出しの位置の指定：`offset` は行取りの始めから見出しの始めまで（はみ出せば後ろに重ねる）、副題の `gap` は
+/// 主見出しの終わりから副題の始めまで。
+#[test]
+fn heading_offset_and_subtitle_gap() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let layout = |offset: Option<Length>, gap: Option<Length>| {
+            let Block::Heading(mut h) = heading_of("見", 4, Scaled(65536 * 2)) else { unreachable!() };
+            h.offset = offset;
+            h.subtitle = Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled::ONE, gap });
+            let doc = Document {
+                settings: settings(f.clone(), direction, 20),
+                blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+            };
+            Engine::new().layout(&doc, Mode::Preview { focus: None })
+        };
+        // 行送りの方向の位置（横組は y の下向き、縦組は x の左向きを正にする）。
+        let block = |l: &crate::Layout, t: &str| {
+            let g = glyph_of(l, t);
+            if direction == Direction::Yoko { g.2 } else { Sp(-g.1.0) }
+        };
+        let abs = |p: i64| Some(Length::Abs(Sp(p * pt)));
+        // 始めから 0 と 5 pt：見出しは 5 pt 動く。中央に置いたものより前。
+        let (zero, five, center) = (layout(abs(0), None), layout(abs(5), None), layout(None, None));
+        assert_eq!(block(&five, "見") - block(&zero, "見"), Sp(5 * pt), "{direction:?}");
+        assert!(block(&zero, "見") < block(&center, "見"), "{direction:?}");
+        // 本文の位置は変わらない（行取りは増やさない）。行取りより遠くへ置いても同じ。
+        let far = layout(abs(200), None);
+        assert_eq!(block(&far, "本"), block(&center, "本"), "{direction:?}");
+        assert!(block(&far, "見") > block(&center, "本"), "はみ出して後ろに重ねる：{direction:?}");
+        // 副題の間：既定（主見出し 20 pt の二分 = 10 pt）から 3 pt にすると、主見出しと副題の間が 7 pt 縮む。
+        let (wide, near) = (layout(abs(0), None), layout(abs(0), abs(3)));
+        let d = |l: &crate::Layout| block(l, "副") - block(l, "見");
+        assert_eq!(d(&wide) - d(&near), Sp(7 * pt), "{direction:?}");
     }
 }
 
