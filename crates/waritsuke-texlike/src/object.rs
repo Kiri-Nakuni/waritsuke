@@ -213,7 +213,7 @@ fn edge(value: &str) -> Result<Edge, String> {
 
 /// `\furiwake` の `[…]`（なければ `None`）を読む。項目は空。
 ///
-/// キー：`size`（本文の字の大きさに対する比）、`lines`（行取りの行数）、`measure`（行の長さ）、`gap`（項目の
+/// キー：`fontsize`（字の大きさ。`zw` は本文の字の大きさに対する比）、`lines`（行取りの行数）、`measure`（行の長さ）、`gap`（項目の
 /// 間）、`linegap`（項目の中の行の間）、`open`・`close`（括弧の字）、`openimage`・`closeimage`（括弧の画像の
 /// パス。字より優先）、`bracketwidth`（括弧の幅。本文の字の大きさに対する比。既定 1）。括弧は `open`・`close`・
 /// `openimage`・`closeimage` のどれかを書けば両側に付く（書かない側は `｛`・`｝`）。
@@ -252,7 +252,12 @@ pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
             Ok(BracketKind::Object(Object { key: value.into(), ..Object::default() }))
         };
         match k {
-            "size" => f.size = positive("振分けの字の大きさ")?,
+            "fontsize" => {
+                if value.starts_with('-') {
+                    return Err(format!("振分けの字の大きさは正の長さ：`{value}`"));
+                }
+                f.size = parse_length(value)?;
+            }
             "lines" => {
                 let n: u32 = value.parse().map_err(|_| format!("行数は 1 以上の整数：`{value}`"))?;
                 if n == 0 {

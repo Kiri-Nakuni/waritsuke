@@ -1357,7 +1357,8 @@ impl Builder<'_> {
     fn furiwake(&mut self, f: &crate::Furiwake, idx: u32) {
         let cx = self.cx;
         let em = cx.ja_size;
-        let (size, latin_size) = (em.scale(f.size), cx.latin_size.scale(f.size));
+        let size = cx.resolve(f.size).max(Sp(1));
+        let latin_size = Sp((i128::from(cx.latin_size.0) * i128::from(size.0) / i128::from(em.0.max(1))) as i64);
         let yoko = cx.direction == Direction::Yoko;
         // 行送りの方向の、行の中心から前（横組は上、縦組は右）を負にした位置を、字形の `block` にする向き。
         let sign = if yoko { 1 } else { -1 };

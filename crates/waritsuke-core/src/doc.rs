@@ -609,8 +609,9 @@ pub enum InlineKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Furiwake {
     pub items: Vec<String>,
-    /// 字の大きさ（本文の字の大きさに対する比）。
-    pub size: Scaled,
+    /// 和文の字の大きさ（`zw` は本文の字の大きさに対する比）。欧文の字は、本文の欧文の字の大きさを同じ比で
+    /// 変えたもの。
+    pub size: Length,
     /// 項目の間と、項目の中の行の間の空き。
     pub item_gap: Length,
     pub line_gap: Length,
@@ -627,7 +628,7 @@ impl Default for Furiwake {
     fn default() -> Furiwake {
         Furiwake {
             items: Vec::new(),
-            size: Scaled(Scaled::ONE.0 / 2),
+            size: Length::Zw(Scaled(Scaled::ONE.0 / 2)),
             item_gap: Length::Abs(crate::Sp::ZERO),
             line_gap: Length::Abs(crate::Sp::ZERO),
             measure: None,

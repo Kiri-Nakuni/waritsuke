@@ -921,14 +921,14 @@ fn objects() {
 #[test]
 fn furiwake() {
     use waritsuke_core::{Bracket, BracketKind, Furiwake, Object};
-    let k = body(r"\furiwake[lines=2, size=0.6, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/奥}");
+    let k = body(r"\furiwake[lines=2, fontsize=0.6zw, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/奥}");
     let half = Scaled(65536 / 2);
     assert_eq!(
         k,
         vec![vec![InlineKind::Furiwake(Furiwake {
             items: vec!["上手".into(), "下手\n奥".into()],
             lines: Some(2),
-            size: Scaled((0.6f64 * 65536.0).round() as i32),
+            size: Length::Zw(Scaled((0.6f64 * 65536.0).round() as i32)),
             brackets: Some([
                 Bracket { kind: BracketKind::Char('〔'), width: half },
                 Bracket { kind: BracketKind::Object(Object { key: "b.png".into(), ..Object::default() }), width: half },

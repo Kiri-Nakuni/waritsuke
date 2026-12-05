@@ -23,7 +23,7 @@
 - 差分：`Layout::diff`（`LayoutDiff`：ページ数、描き直すページ、新しいフォント、診断が変わったか）と、ページの内容の
   ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
 - 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
-- 振分け（JLReq §3.7.2）：`InlineKind::Furiwake`（`Furiwake`）。項目の数と行の数は別（項目の中で改行できる）。
+- 振分け（JLReq §3.7.2）：`InlineKind::Furiwake`（`Furiwake`）。項目の数と行の数は別（項目の中で改行できる）。字の大きさは長さで指定する。
   置いた行の行送りを全体が収まる行数（`Furiwake::lines` があればその行数）に広げ、本文の行はその中央に置く。
   括弧（`Bracket`：字か外部オブジェクト、`BracketKind`）は全体の長さまで伸ばし、幅は比で指定する。
 - 字形の縦の倍率 `GlyphRun::y_scale`（振分けの括弧を伸ばすのに使う）。SVG と Qt の描画も対応。
