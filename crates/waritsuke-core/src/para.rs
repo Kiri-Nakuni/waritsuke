@@ -2144,6 +2144,30 @@ impl Builder<'_> {
         let same_group = a.group.is_some() && a.group == b.group;
         let (ra, lb) = (a.right, b.left);
         let mut spaces_mid = spacing(Side::Char(ra), Side::Char(lb), &cx).unwrap_or_default();
+        // 欧文用の括弧の内側（`(` の後ろ、`)` の前）には、和欧間の空きを入れない（pTeX の \xspcode にならう）。
+        // 内側の和文の括弧・句読点との間もベタ（全角の括弧どうしと同じ。JLReq 表3）。
+        let wa = |c: Class| {
+            matches!(
+                c,
+                Class::ITERATION
+                    | Class::PROLONGED
+                    | Class::SMALL_KANA
+                    | Class::HIRAGANA
+                    | Class::KATAKANA
+                    | Class::IDEOGRAPHIC
+                    | Class::SCRIPTED
+                    | Class::RUBY_BASE
+                    | Class::JUKUGO_RUBY_BASE
+            )
+        };
+        let close_inner = |c: Class| wa(c) || matches!(c, Class::CLOSING | Class::FULL_STOP | Class::COMMA);
+        let open_inner = |c: Class| wa(c) || c == Class::OPENING;
+        // 空ける処理（行の調整で延ばす）もしない。
+        let bracket_inner = matches!(b.first, ')' | ']' | '}') && lb == Class::WESTERN && close_inner(ra)
+            || matches!(a.last, '(' | '[' | '{') && ra == Class::WESTERN && open_inner(lb);
+        if bracket_inner {
+            spaces_mid.clear();
+        }
         // 「これは−5」：漢字・仮名の後ろの演算記号に連数字・欧文が続くときは、演算記号の前を四分にする
         // （JLReq §3.7.4 の注）。和欧間と同じく、段階 6 で八分まで詰める。
         if lb == Class::MATH_OPERATOR
@@ -2159,7 +2183,10 @@ impl Builder<'_> {
         // 行の途中の字間：空き、空ける処理、欧文間隔。
         let finish_mid = |parts: &[jlreq::Space]| {
             let mut g = spaces_to_glue(parts, a.right_size, b.left_size);
-            if !same_group && let Some(st) = jlreq::stretch(ra, lb, false) {
+            if !same_group
+                && !bracket_inner
+                && let Some(st) = jlreq::stretch(ra, lb, false)
+            {
                 let em = a.right_size;
                 if let Some(max) = st.max {
                     let room = (em.eighths(max) - g.natural).max(Sp::ZERO);

@@ -2536,6 +2536,23 @@ fn interlinear_mark_at_line_start() {
     }
 }
 
+/// 欧文用の括弧（`(`・`)`）：内側の和字との間に和欧間の空きを入れず、行の調整でも延ばさない。外側には入れる。
+/// `)` の前・`(` の後ろでは改行しない。
+#[test]
+fn western_brackets_with_japanese() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 40);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("あ(い)う")]))] };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let x = |t: &str| glyph_of(&l, t).1;
+    let size = glyph_of(&l, "い").3;
+    // 「い」の直後に「)」：字の幅だけ離れる（空きなし）。
+    assert_eq!(x(")") - x("い"), size);
+    // 「(」と「い」の間も空きなし：「(」の送り幅だけ。外側の「あ」と「(」の間には和欧間（四分）がある。
+    assert!(x("(") - x("あ") > size, "{:?}", x("(") - x("あ"));
+}
+
 /// 傍線・打ち消し線：傍線は横組で字の下、縦組で字の右、打ち消し線は字の中央を通す。続く要素の同じ線は一本に
 /// つなぎ、波線は `Wave` にする。
 #[test]

@@ -340,6 +340,11 @@ pub(crate) fn can_break(a: Char, b: Char, level: KinsokuLevel) -> bool {
     if matches!(a.class.0, 1 | 28) || matches!(b.class.0, 2 | 6 | 7 | 29) {
         return false;
     }
+    // 欧文用の括弧と約物（cl-27 として組むもの）も同じ：JLReq は `(`・`)` を cl-01・cl-02 にも挙げる。和字と欧文の
+    // 間は表2 で分割できるので、ここで止める（`す)` の間や `(す` の間で改行しない）。
+    if matches!(a.c, '(' | '[' | '{') || matches!(b.c, ')' | ']' | '}' | ',' | '.' | ';' | ':' | '!' | '?') {
+        return false;
+    }
     // 同じ種類の分離禁止文字の並び（——、……、‥‥、〳〵、〴〵）。
     if a.class == Class::INSEPARABLE && b.class == Class::INSEPARABLE {
         let same = a.c == b.c && a.c != '〳' && a.c != '〴' || matches!((a.c, b.c), ('〳' | '〴', '〵'));
@@ -600,6 +605,11 @@ mod tests {
         assert!(!can_break(ch('あ'), ch('、'), l3)); // 読点の前
         assert!(!can_break(ch('「'), ch('あ'), l3)); // 始め括弧の後ろ
         assert!(!can_break(ch('a'), ch('b'), l3)); // 欧文の語の中
+        // 欧文用の括弧・約物：終わりの前、始めの後ろで分割しない（和字との間も）。
+        assert!(!can_break(ch('す'), ch(')'), l3));
+        assert!(!can_break(ch('('), ch('よ'), l3));
+        assert!(!can_break(ch('す'), ch('!'), l3));
+        assert!(can_break(ch(')'), ch('あ'), l3));
         // 同じ種類の分離禁止文字の間は分割しない。段階 2 では三点リーダの間だけ許す。段階 1 は全部許す。
         assert!(!can_break(ch('…'), ch('…'), l3));
         assert!(can_break(ch('—'), ch('…'), l3));
