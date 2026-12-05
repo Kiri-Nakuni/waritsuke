@@ -3,6 +3,7 @@
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
 //! `waritsuke-render --compile[=strict] <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化）で組む。罰は
 //! `CompileStyle::Loose`（既定）か `Strict`。`strict` では、原稿の段落末尾処理（`widow`）が 0 なら 4 にする。
+//! 続けて `--empty-line=N` を書くと、空き行の罰を `N` にする（罰の値を比べるため）。
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
 //! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
@@ -29,6 +30,9 @@ fn main() {
         _ => None,
     };
     let args = if style.is_some() { &args[1..] } else { &args[..] };
+    let empty_line: Option<u32> =
+        args.get(1).and_then(|a| a.strip_prefix("--empty-line=")).map(|v| v.parse().expect("空き行の罰"));
+    let args = if empty_line.is_some() { &args[1..] } else { args };
     let [_, src, out, rest @ ..] = args else {
         eprintln!("使い方：waritsuke-render [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]");
         std::process::exit(2);
@@ -42,7 +46,11 @@ fn main() {
     if doc.settings.rules.widow == 0 {
         doc.settings.rules.widow = style.widow();
     }
-    let mut engine = Engine::with_penalties(style.penalties());
+    let mut penalties = style.penalties();
+    if let Some(v) = empty_line {
+        penalties.empty_line = v;
+    }
+    let mut engine = Engine::with_penalties(penalties);
     let t = std::time::Instant::now();
     let layout = engine.layout(&doc, mode);
     eprintln!("組版：{:?}、{} ページ", t.elapsed(), layout.pages.len());
