@@ -3661,3 +3661,67 @@ fn full_page_floats() {
         assert_eq!(l.pages.len(), 3);
     }
 }
+
+/// 天地の浮動体（JLReq §4.3.4）：今の段の本文の後ろに入れば地に、入らなければ次のページの天に置き、本文は
+/// 浮動体を避けて続ける。
+#[test]
+fn top_bottom_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str, lines| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines,
+            length: None,
+            align: Align::Center,
+            float: Some(Float::default()),
+        })
+    };
+    let para = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    // 1 ページ 8 行：本文 2 行の後ろに 3 行の図（地に入る）、本文 1 行、5 行の図（入らない：次のページの天）、本文。
+    let blocks = vec![
+        para(&"あ".repeat(18)),
+        figure("a.png", 3),
+        para("い"),
+        figure("b.png", 5),
+        para("う"),
+        para(&format!("{}え", "お".repeat(40))),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let rect_of = |key: &str| {
+            l.pages.iter().enumerate().find_map(|(n, p)| {
+                p.all_items().find_map(|i| match i {
+                    DisplayItem::Object(o) if o.key == key => Some((n, o.rect)),
+                    _ => None,
+                })
+            })
+        };
+        let (pa, ra) = rect_of("a.png").expect("a");
+        let (pb, rb) = rect_of("b.png").expect("b");
+        let (_, _, yi, ..) = glyph_of(&l, "い");
+        let (pu, _, yu, ..) = glyph_of(&l, "う");
+        // a は 1 ページ目の地（「い」「う」より下）。b は入らないので 2 ページ目の天で、そのページの本文はその下。
+        assert_eq!((pa, pu), (0, 0), "{mode:?}");
+        assert!(ra.y > yi && ra.y > yu, "{mode:?}: {ra:?} {yi:?} {yu:?}");
+        assert_eq!(pb, 1, "{mode:?}");
+        let ys: Vec<Sp> = l.pages[1]
+            .all_items()
+            .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+            .filter(|r| r.role == crate::display::RunRole::Text)
+            .flat_map(|r| r.glyphs.iter().map(|g| g.y))
+            .collect();
+        assert!(!ys.is_empty() && ys.iter().all(|&y| y > rb.y + rb.height), "{mode:?}: {rb:?} {ys:?}");
+    }
+}

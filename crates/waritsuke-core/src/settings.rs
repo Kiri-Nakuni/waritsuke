@@ -791,6 +791,8 @@ pub struct CompilePenalties {
     pub lone_last: u32,
     /// 段を移るときに残した空き行一行（改ページの指定による空きと、最後のページには課さない）。
     pub empty_line: u32,
+    /// 天地の浮動体を、参照の位置の見開きより一つ後ろの見開きに置くごと。
+    pub float_away: u32,
 }
 
 impl Default for CompilePenalties {
@@ -802,10 +804,10 @@ impl Default for CompilePenalties {
 /// 文書全体最適化の罰の既定の組み合わせ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompileStyle {
-    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
+    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000、浮動体を次の見開きへ送る罰 5000（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
     /// 出ないよう、段落末尾処理を [`CompileStyle::widow`]（4 字）にして使う。
     Strict,
-    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
+    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150、浮動体を次の見開きへ送る罰 5000。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
     /// 埋めるための組み直しはほとんど起きず、改行は段落最適化とほぼ同じになる。段落末尾処理は 0。
     Loose,
 }
@@ -813,8 +815,10 @@ pub enum CompileStyle {
 impl CompileStyle {
     pub fn penalties(self) -> CompilePenalties {
         match self {
-            CompileStyle::Strict => CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000 },
-            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150 },
+            CompileStyle::Strict => {
+                CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000, float_away: 5000 }
+            }
+            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150, float_away: 5000 },
         }
     }
 

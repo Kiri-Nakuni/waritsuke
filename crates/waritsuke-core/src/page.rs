@@ -469,6 +469,13 @@ pub(crate) struct PageState {
     carry: std::collections::VecDeque<(usize, usize)>,
     /// 置き待ちの全面の浮動体（要素の番号と要素）。今のページの次のページから一枚ずつ置く。
     float_pages: Vec<(usize, Piece)>,
+    /// 次の段の天に置く浮動体（要素の番号、要素、参照の位置の見開き）。
+    float_queue: Vec<(usize, Piece, usize)>,
+    /// 今の段の地に置く浮動体（要素の番号と要素）。段を閉じるとき、脚注の領域の上に置く。
+    bottoms: Vec<(usize, Piece)>,
+    /// 前に [`PageState::take_float_distance`] を呼んでから置いた天地の浮動体の、参照の位置の見開きからの見開きの
+    /// 数の和（文書全体最適化の費用）。
+    float_distance: u32,
 }
 
 /// 帯の要素：要素の並びの番号、要素、場所。
@@ -550,9 +557,14 @@ impl PageState {
                 }
             }
         }
-        if piece.float == Some(crate::FloatArea::Page) && g.paged.is_some() {
-            self.float_pages.push((n, piece));
-            return;
+        match piece.float.filter(|_| g.paged.is_some()) {
+            Some(crate::FloatArea::Page) => {
+                self.float_pages.push((n, piece));
+                return;
+            }
+            // 縦組の天地は行長を変える浮動体で、まだない（その場に置く）。
+            Some(area) if g.direction == Direction::Yoko => return self.place_float(cx, n, piece, area, out),
+            _ => {}
         }
         if piece.span && g.columns > 1 {
             return self.place_span(cx, n, piece, next, out);
@@ -570,7 +582,7 @@ impl PageState {
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
             // 脚注の行を `k` 行足しても行が入るか。
-            let fits = |k: usize| end <= capacity - self.reserve(cx, self.col_lines.len() + k);
+            let fits = |k: usize| end <= capacity - self.reserve(cx, self.col_lines.len() + k) - self.bottom_used(cx);
             let full = fits(new.len());
             let partial = !full && !new.is_empty() && fits(1);
             let overflow = !fresh && !full && !partial;
@@ -619,7 +631,7 @@ impl PageState {
     /// 今の段の残り（脚注の領域を除く）。段が空なら `None`。
     pub fn room(&self, cx: &FlowCtx<'_>) -> Option<Sp> {
         let end = self.end?;
-        Some(cx.g.capacity() - self.reserve(cx, self.col_lines.len()) - end)
+        Some(cx.g.capacity() - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx) - end)
     }
 
     /// 動的計画法で状態を一つにまとめるための鍵：この後の判断に効く値だけを持つ。
@@ -629,6 +641,12 @@ impl PageState {
     ///   1 段組では帯を使わないので持たず、そろえない帯では並びを持たない。
     pub fn key(&self, cx: &FlowCtx<'_>) -> PageKey {
         let mut core = self.clone();
+        // 天に置く浮動体の参照の位置は、今の見開きからの差にする。
+        let spread = self.spread(cx);
+        for (_, _, from) in &mut core.float_queue {
+            *from = spread.saturating_sub(*from);
+        }
+        core.float_distance = 0;
         core.page %= 2;
         core.band.clear();
         core.column_first = 0;
@@ -651,6 +669,7 @@ impl PageState {
         self.close_band_for_break(cx);
         self.flush_band(out.as_deref_mut());
         self.settle_spread(cx, false, out.as_deref_mut());
+        self.flush_bottoms(cx, out.as_deref_mut());
         self.flush_foot(cx, out.as_deref_mut());
         if cx.foot.spread && !self.carry.is_empty() {
             // 見開きの注の領域にも入りきらなかった注：次のページの先頭から置く。
@@ -666,6 +685,11 @@ impl PageState {
             }
             self.pull_carry(cx);
             self.flush_foot(cx, out.as_deref_mut());
+        }
+        // 置き待ちの天の浮動体は、後ろのページの天に置く。
+        while !self.float_queue.is_empty() {
+            (self.page, self.column, self.end, self.floor) = (self.page + 1, 0, None, None);
+            self.pull_floats(cx, out.as_deref_mut());
         }
         // 置き待ちの全面の浮動体は、最後のページの後ろに置く。
         if !self.float_pages.is_empty() {
@@ -746,7 +770,10 @@ impl PageState {
     /// 新しい段の始まりに、回した注の行を入るだけ取る（注の領域のある段だけ）。
     fn pull_carry(&mut self, cx: &FlowCtx<'_>) {
         let capacity = cx.g.capacity();
-        while self.at_area(cx) && !self.carry.is_empty() && self.reserve(cx, self.col_lines.len() + 1) <= capacity {
+        while self.at_area(cx)
+            && !self.carry.is_empty()
+            && self.reserve(cx, self.col_lines.len() + 1) + self.bottom_used(cx) <= capacity
+        {
             let l = self.carry.pop_front().expect("空でない");
             self.col_lines.push(l);
         }
@@ -820,22 +847,111 @@ impl PageState {
             self.align_end(cx);
         }
         if self.column + 1 < cx.g.columns {
-            self.flush_foot(cx, out);
+            let mut out = out;
+            self.flush_bottoms(cx, out.as_deref_mut());
+            self.flush_foot(cx, out.as_deref_mut());
             (self.column, self.end, self.column_first) = (self.column + 1, None, self.band.len());
             self.pull_carry(cx);
+            self.pull_floats(cx, out);
         } else {
             self.new_page(cx, out);
         }
     }
 
     fn new_page(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        self.flush_bottoms(cx, out.as_deref_mut());
         self.flush_foot(cx, out.as_deref_mut());
         self.flush_band(out.as_deref_mut());
         self.page += 1;
-        self.place_float_pages(cx, out);
+        self.place_float_pages(cx, out.as_deref_mut());
         (self.column, self.floor, self.end) = (0, None, None);
         self.band_broken = false;
         self.pull_carry(cx);
+        self.pull_floats(cx, out);
+    }
+
+    /// 天地の浮動体を参照の位置で受け取る（JLReq §4.3.4）：地に置ける（地か天地、送りの指定がなく、今の段の
+    /// 本文の後ろに入る）なら今の段の地に、天に置ける（天か天地）で今の段が空なら今の段の天に、そうでなければ
+    /// 次の段の天に置く。
+    fn place_float(
+        &mut self,
+        cx: &FlowCtx<'_>,
+        n: usize,
+        piece: Piece,
+        area: crate::FloatArea,
+        out: Option<&mut Paginated>,
+    ) {
+        use crate::FloatArea::{Bottom, Top, TopOrBottom};
+        let g = cx.g;
+        let need = piece.extent + g.leading();
+        let used = self.end.or(self.floor).map_or(Sp::ZERO, |e| e + g.leading());
+        let room = g.capacity() - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx) - used;
+        let at_top = self.end.is_none() && self.floor.is_none();
+        if matches!(area, Bottom | TopOrBottom) && !piece.push && !at_top && room >= need {
+            self.bottoms.push((n, piece));
+            return;
+        }
+        let spread = self.spread(cx);
+        if matches!(area, Top | TopOrBottom) && at_top && !piece.push {
+            self.put_top(cx, n, piece, spread, out);
+            return;
+        }
+        self.float_queue.push((n, piece, spread));
+    }
+
+    /// 今のページの見開きの番号。
+    fn spread(&self, cx: &FlowCtx<'_>) -> usize {
+        cx.g.place(self.page).map_or(self.page, |p| p.number as usize / 2)
+    }
+
+    /// 今の段の天（前の天の浮動体の後ろ）に浮動体を置く。参照の位置の見開き `from` からの距離を数える。
+    fn put_top(&mut self, cx: &FlowCtx<'_>, n: usize, piece: Piece, from: usize, out: Option<&mut Paginated>) {
+        let start = self.end.or(self.floor).map_or(Sp::ZERO, |e| e + cx.g.leading());
+        if let Some(o) = out {
+            o.placed[n] = Placed { page: self.page, column: self.column, start };
+        }
+        self.end = Some(start + piece.extent);
+        self.band_broken = true;
+        self.float_distance += (self.spread(cx).saturating_sub(from)) as u32;
+    }
+
+    /// 次の段の天に置く浮動体を、今の（新しい）段の天に入るだけ置く。入らなくても、段の最初の一つは置く。
+    fn pull_floats(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        let queue = std::mem::take(&mut self.float_queue);
+        let mut rest = Vec::new();
+        for (n, piece, from) in queue {
+            let start = self.end.or(self.floor).map_or(Sp::ZERO, |e| e + cx.g.leading());
+            let fits = start + piece.extent <= cx.g.capacity() - self.reserve(cx, self.col_lines.len());
+            if rest.is_empty() && (fits || self.end.is_none()) {
+                self.put_top(cx, n, piece, from, out.as_deref_mut());
+            } else {
+                rest.push((n, piece, from));
+            }
+        }
+        self.float_queue = rest;
+    }
+
+    /// 今の段の地に置く浮動体の分の長さ（浮動体と、本文との間の行間）。
+    fn bottom_used(&self, cx: &FlowCtx<'_>) -> Sp {
+        self.bottoms.iter().map(|(_, p)| p.extent + cx.g.leading()).sum()
+    }
+
+    /// 今の段の地の浮動体を、脚注の領域の上に、段の末尾から積んで置く。
+    fn flush_bottoms(&mut self, cx: &FlowCtx<'_>, out: Option<&mut Paginated>) {
+        let bottoms = std::mem::take(&mut self.bottoms);
+        if let Some(o) = out {
+            let mut end = cx.g.capacity() - self.reserve(cx, self.col_lines.len());
+            for (n, piece) in bottoms.iter().rev() {
+                let start = end - piece.extent;
+                o.placed[*n] = Placed { page: self.page, column: self.column, start };
+                end = start - cx.g.leading();
+            }
+        }
+    }
+
+    /// 前に呼んでから置いた天地の浮動体の、参照の位置の見開きからの見開きの数の和を返し、0 に戻す。
+    pub fn take_float_distance(&mut self) -> u32 {
+        std::mem::take(&mut self.float_distance)
     }
 
     /// 置き待ちの全面の浮動体を、今のページから一枚ずつ置き、その次のページへ進む。
@@ -899,7 +1015,7 @@ impl PageState {
     /// 今の段の末尾にある揃えない要素の並びを、段の末尾に接するまで送る（前に揃える要素がなければ送らない）。
     fn align_end(&mut self, cx: &FlowCtx<'_>) {
         let a = self.column_first;
-        let capacity = cx.g.capacity() - self.reserve(cx, self.col_lines.len());
+        let capacity = cx.g.capacity() - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx);
         let column = &mut self.band[a..];
         let Some(last) = column.iter().rposition(|b| b.piece.on_grid) else { return };
         let Some(tail) = column.last() else { return };

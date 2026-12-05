@@ -47,7 +47,7 @@ pub(crate) struct Plan {
 #[derive(Clone, Copy)]
 enum Action {
     Start,
-    Fixed,
+    Fixed { push: bool },
     Line { last: usize, push: bool },
 }
 
@@ -134,11 +134,22 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
             };
             match elem {
                 Elem::Fixed { piece, notes } => {
-                    let mut st = state;
-                    let extra = step(cx, &mut st, piece, notes, follow(true), (false, false), penalties);
-                    let node =
-                        Node { cost: cost + extra, parent: id, action: Action::Fixed, state: Some(st), prev, line_no };
-                    push_node(&mut nodes, (k + 1, 0), Node { prev: line::FIRST_STATE, line_no: 0, ..node });
+                    // 天地の浮動体は、今の段の地に置くか、次の段の天へ送るかを選ぶ。
+                    let choices: &[bool] = if piece.float.is_some() { &[false, true] } else { &[false] };
+                    for &push in choices {
+                        let mut st = state.clone();
+                        let piece = Piece { push, ..*piece };
+                        let extra = step(cx, &mut st, &piece, notes, follow(true), (false, false), penalties);
+                        let node = Node {
+                            cost: cost + extra,
+                            parent: id,
+                            action: Action::Fixed { push },
+                            state: Some(st),
+                            prev: line::FIRST_STATE,
+                            line_no: 0,
+                        };
+                        push_node(&mut nodes, (k + 1, 0), node);
+                    }
                 }
                 Elem::Para(pe) => {
                     let n = pe.para.units.len();
@@ -196,8 +207,8 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
     for a in actions {
         match a {
             Action::Start => {}
-            Action::Fixed => {
-                plan.push.push(false);
+            Action::Fixed { push } => {
+                plan.push.push(push);
                 k += 1;
             }
             Action::Line { last, push } => {
@@ -228,14 +239,15 @@ fn step(
     let room = st.room(cx);
     st.place(cx, 0, piece, notes, follow, None);
     st.forget(cx);
-    let Some(room) = room else { return 0 };
+    let away = u64::from(st.take_float_distance()) * u64::from(penalties.float_away);
+    let Some(room) = room else { return away };
     if st.spot() == before || piece.break_before.is_some() {
-        return 0;
+        return away;
     }
     // 段を移った：残した空き行と孤立行。
     let pitch = cx.g.block_extent(2) - cx.g.block_extent(1);
     let empty = if pitch > Sp::ZERO { (room.0 / pitch.0).max(0) as u64 } else { 0 };
-    let mut cost = u64::from(penalties.empty_line) * empty;
+    let mut cost = away + u64::from(penalties.empty_line) * empty;
     if last_line {
         cost += u64::from(penalties.lone_last);
     }

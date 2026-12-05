@@ -34,7 +34,9 @@
   `CompileStyle::Loose`（孤立行 0、空き行 150。`Engine::new` の既定）。`waritsuke-render --compile[=strict]`。
 
 - 浮動体（JLReq §4.3）：`BlockObject::float`（`Float`、置き場所 `FloatArea`）。全面の浮動体は、参照の位置のページの
-  次のページを一枚使う。テスト用の記法の `\blockobject[float=page, window=…]`。
+  次のページを一枚使う。横組の天地の浮動体は、今の段の地に入れば地に、入らなければ次の段・ページの天に置く
+  （文書全体最適化では地か次の天かを選び、参照の見開きより後ろに置く罰 `CompilePenalties::float_away`）。テスト用の
+  記法の `\blockobject[float=page|top|bottom|topbottom, window=…]`。
 
 ### 変更（互換を壊す）
 
