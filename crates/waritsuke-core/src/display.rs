@@ -11,7 +11,8 @@ use crate::settings::FolioStyle;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub pages: Vec<Page>,
-    /// 表示リストが参照するフォント。
+    /// 文書の設定のフォント（[`crate::FontSet`] の全部。表示リストで使ったかによらず、重複は除く）。表示リストが
+    /// 参照するフォントは、すべてこの中にある。
     pub fonts: Vec<FontData>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -285,6 +286,10 @@ impl GlyphRun {
     /// 本文（[`RunRole::Text`]）では、前に区切りが付くことがある：欧文の語の間の空白は次の語の最初の字形に
     /// `' '` として、段落の始まりと強制改行は次の字の最初の字形に `'\n'` として付く（空白・改行には字形が
     /// ないため）。選んだ範囲の文字列を作るときは、最初の字形の区切りを除く。
+    ///
+    /// # Panics
+    ///
+    /// `k` が `glyphs` の範囲の外なら（スライスの添字と同じ）。
     pub fn glyph_text(&self, k: usize) -> &str {
         let start = self.glyphs[k].cluster as usize;
         if k > 0 && self.glyphs[k - 1].cluster as usize == start {
@@ -348,7 +353,8 @@ pub struct Diagnostic {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum DiagnosticKind {
-    /// 設定の誤り（フォントを読めない、版面がページに収まらない など）。
+    /// 設定の誤り（フォントを読めない、版面がページに収まらない など）。フォントを読めないときだけは組版を
+    /// 打ち切り、[`Layout::pages`] は空になる。ほかの診断では、診断を足して組版を続ける。
     Settings,
     /// 入力が組版の前提を満たさない（ルビの親文字が一字でない など）。
     Input,

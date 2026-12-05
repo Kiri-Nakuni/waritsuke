@@ -23,6 +23,9 @@
 - 差分：`Layout::diff`（`LayoutDiff`：ページ数、描き直すページ、新しいフォント、診断が変わったか）と、ページの内容の
   ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
 - 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
+- テスト用の記法：システムのフォントの一覧をファイルに書いて読む `SystemFonts::write_index`・`read_index`（フォントの
+  フォルダ・ファイルの更新時刻が変われば読まない）と、メモリの一覧を捨てる `SystemFonts::clear`。
+- `Engine::clear_caches`。エンジンは組版のたびに、使わなかったフォントも捨てる（今までは段落と行分割だけ）。
 - ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
 - テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
 - Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前、外部オブジェクトの箱の枠を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。

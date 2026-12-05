@@ -2975,3 +2975,23 @@ fn serialize_pages() {
         serde_json::to_value(l.diff(&crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![] })).unwrap();
     assert!(diff["new_fonts"][0].as_str().is_some_and(|s| s.len() == 32));
 }
+
+/// エンジンは組版スレッドに移せる。キャッシュを捨てても、別のフォントの文書を挟んでも、結果は同じ。
+#[test]
+fn engine_caches_do_not_change_results() {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<Engine>();
+    let Some(f) = fonts() else { return };
+    let doc = |f: FontSet| Document {
+        settings: settings(f, Direction::Yoko, 9),
+        blocks: vec![Block::Paragraph(para_of(vec![text("一二三")]))],
+    };
+    let mut e = Engine::new();
+    let a = e.layout(&doc(f.clone()), Mode::Preview { focus: None });
+    // 和文のフォントを欧文のものに替えた文書を挟む（前のフォントは捨てられる）。
+    let other = FontSet::new(f.latin.clone(), f.latin.clone());
+    let _ = e.layout(&doc(other), Mode::Preview { focus: None });
+    assert_eq!(e.layout(&doc(f.clone()), Mode::Preview { focus: None }).pages, a.pages);
+    e.clear_caches();
+    assert_eq!(e.layout(&doc(f), Mode::Preview { focus: None }).pages, a.pages);
+}

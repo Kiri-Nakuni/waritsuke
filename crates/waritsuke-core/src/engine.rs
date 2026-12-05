@@ -36,6 +36,12 @@ pub enum Mode {
 }
 
 /// 組版のエンジン。読み込んだフォントと、段落ごとの結果のキャッシュを持つ。
+///
+/// キャッシュは組版の結果を変えない（モジュールの説明）。持つのは直前の組版で使ったものだけで、組版のたびに、
+/// その組版で使わなかったフォント・段落・行分割を捨てる。メモリの量は直前の文書の大きさで決まり、同じ
+/// エンジンで別の文書を次々に組んでも増え続けない。すぐに捨てるには [`Engine::clear_caches`]。
+///
+/// `Send` と `Sync`（組版スレッドに移して使える）。
 #[derive(Default)]
 pub struct Engine {
     faces: HashMap<FontId, Face>,
@@ -52,6 +58,14 @@ struct Cached<T> {
 impl Engine {
     pub fn new() -> Engine {
         Engine::default()
+    }
+
+    /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
+    /// 変わらない。
+    pub fn clear_caches(&mut self) {
+        self.faces.clear();
+        self.paras.clear();
+        self.breaks.clear();
     }
 
     /// 文書を組む。ページの飾りは組み込みのノンブル（[`crate::Pagination::folio_marks`]）だけ。
@@ -90,6 +104,8 @@ impl Engine {
                 }
             }
         }
+        // この文書で使わないフォントを捨てる。
+        self.faces.retain(|id, _| fonts.iter().any(|f| f.id() == *id));
         if !diagnostics.is_empty() {
             return Layout { pages: vec![], fonts, diagnostics };
         }

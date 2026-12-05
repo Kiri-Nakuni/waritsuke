@@ -22,6 +22,7 @@
 
 mod body;
 mod dimen;
+mod font_index;
 mod fonts;
 mod front;
 mod heading;
