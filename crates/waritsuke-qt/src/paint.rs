@@ -16,8 +16,9 @@ pub mod ffi {
         font: u64,
         size: f64,
         rotated: bool,
-        /// 字形の横（字形自身の x 方向）の倍率。
+        /// 字形の横・縦（字形自身の x・y 方向）の倍率。
         x_scale: f64,
+        y_scale: f64,
         start: usize,
         len: usize,
     }
@@ -145,11 +146,26 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
         let DisplayItem::Glyphs(run) = item else { continue };
         let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
         let x_scale = f64::from(run.x_scale.0) / 65536.0;
+        let y_scale = f64::from(run.y_scale.0) / 65536.0;
         match runs.last_mut() {
-            Some(r) if r.font == font && r.size == size && r.rotated == rotated && r.x_scale == x_scale => {
+            Some(r)
+                if r.font == font
+                    && r.size == size
+                    && r.rotated == rotated
+                    && r.x_scale == x_scale
+                    && r.y_scale == y_scale =>
+            {
                 r.len += run.glyphs.len()
             }
-            _ => runs.push(PaintRun { font, size, rotated, x_scale, start: glyphs.len(), len: run.glyphs.len() }),
+            _ => runs.push(PaintRun {
+                font,
+                size,
+                rotated,
+                x_scale,
+                y_scale,
+                start: glyphs.len(),
+                len: run.glyphs.len(),
+            }),
         }
         glyphs.extend(run.glyphs.iter().map(|g| PaintGlyph { id: g.id, x: px(g.x), y: px(g.y) }));
     }

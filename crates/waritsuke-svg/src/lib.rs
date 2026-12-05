@@ -77,11 +77,12 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             }
             let k = pt(run.size) / f64::from(upem);
             // フォントの座標は上向きが正。時計回りの 90° 回転では、字形の右が下、上が右になる。
-            // 横の倍率は字形自身の x 方向にかける。
+            // 倍率は字形自身の x・y 方向にかける。
             let sx = f64::from(run.x_scale.0) / 65536.0;
+            let sy = f64::from(run.y_scale.0) / 65536.0;
             let (a, b, c, d) = match run.rotation {
-                Rotation::Upright => (k * sx, 0.0, 0.0, -k),
-                Rotation::Clockwise90 => (0.0, k * sx, k, 0.0),
+                Rotation::Upright => (k * sx, 0.0, 0.0, -k * sy),
+                Rotation::Clockwise90 => (0.0, k * sx, k * sy, 0.0),
             };
             let (e, f) = (pt(g.x), pt(g.y));
             writeln!(s, r#"<path transform="matrix({a:.6} {b:.6} {c:.6} {d:.6} {e:.3} {f:.3})" d="{path}"/>"#).unwrap();

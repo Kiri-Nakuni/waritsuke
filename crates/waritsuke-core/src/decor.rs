@@ -54,6 +54,7 @@ impl HeadingMark {
                     }
                 }
                 InlineKind::Emphasis { text, .. } | InlineKind::Jidori { text, .. } => t.push_str(text),
+                InlineKind::Furiwake(f) => t.extend(f.items.iter().flat_map(|i| i.split('\n'))),
                 InlineKind::Scripted(s) => t.push_str(&s.text()),
                 _ => {}
             }

@@ -1,14 +1,14 @@
-//! 外部オブジェクトの命令（`\object`・`\blockobject`・`\overlay`）の `[…]` の読み取り。
+//! 外部オブジェクトの命令（`\object`・`\blockobject`・`\overlay`）と振分け（`\furiwake`）の `[…]` の読み取り。
 //!
 //! `[…]` は `キー=値` をコンマで区切った列。値にコンマを含めるときは `"…"` で囲む。`above`・`below` の値は
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, Edge, InlineObject, Layer, Length, Object, ObjectWrap, Overlay, Placement, Plane,
-    Region, Scaled, Side,
+    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Furiwake, InlineObject, Layer, Length, Object, ObjectWrap,
+    Overlay, Placement, Plane, Region, Scaled, Side,
 };
 
-use crate::dimen::parse_length;
+use crate::dimen::{parse_length, parse_scaled};
 
 /// 外部オブジェクトの命令の種類。読めるキーが違う。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -209,6 +209,74 @@ fn edge(value: &str) -> Result<Edge, String> {
         }
     };
     Ok(Edge { region, side, offset })
+}
+
+/// `\furiwake` の `[…]`（なければ `None`）を読む。項目は空。
+///
+/// キー：`size`（本文の字の大きさに対する比）、`lines`（行取りの行数）、`measure`（行の長さ）、`gap`（項目の
+/// 間）、`linegap`（項目の中の行の間）、`open`・`close`（括弧の字）、`openimage`・`closeimage`（括弧の画像の
+/// パス。字より優先）、`bracketwidth`（括弧の幅。本文の字の大きさに対する比。既定 1）。括弧は `open`・`close`・
+/// `openimage`・`closeimage` のどれかを書けば両側に付く（書かない側は `｛`・`｝`）。
+pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
+    let mut f = Furiwake::default();
+    let (mut open, mut close): (Option<BracketKind>, Option<BracketKind>) = (None, None);
+    let mut width = Scaled::ONE;
+    let mut seen = Vec::new();
+    for item in split_items(options.unwrap_or("")) {
+        let Some((k, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (k, value) = (k.trim(), unquote(value.trim()));
+        if seen.contains(&k) {
+            return Err(format!("`{k}` が二度指定された"));
+        }
+        seen.push(k);
+        let positive = |what: &str| -> Result<Scaled, String> {
+            let s = parse_scaled(value)?;
+            if s.0 <= 0 {
+                return Err(format!("{what}は正の数：`{value}`"));
+            }
+            Ok(s)
+        };
+        let one_char = || -> Result<BracketKind, String> {
+            let mut cs = value.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => Ok(BracketKind::Char(c)),
+                _ => Err(format!("括弧は一字：`{value}`")),
+            }
+        };
+        let image = || -> Result<BracketKind, String> {
+            if value.is_empty() {
+                return Err("括弧の画像のパスが空".into());
+            }
+            Ok(BracketKind::Object(Object { key: value.into(), ..Object::default() }))
+        };
+        match k {
+            "size" => f.size = positive("振分けの字の大きさ")?,
+            "lines" => {
+                let n: u32 = value.parse().map_err(|_| format!("行数は 1 以上の整数：`{value}`"))?;
+                if n == 0 {
+                    return Err(format!("行数は 1 以上の整数：`{value}`"));
+                }
+                f.lines = Some(n);
+            }
+            "measure" => f.measure = Some(parse_length(value)?),
+            "gap" => f.item_gap = parse_length(value)?,
+            "linegap" => f.line_gap = parse_length(value)?,
+            "bracketwidth" => width = positive("括弧の幅")?,
+            "open" if open.is_none() => open = Some(one_char()?),
+            "close" if close.is_none() => close = Some(one_char()?),
+            "openimage" => open = Some(image()?),
+            "closeimage" => close = Some(image()?),
+            "open" | "close" => {}
+            _ => return Err(format!("`\\furiwake` に `{k}` は指定できない")),
+        }
+    }
+    if open.is_some() || close.is_some() {
+        let bracket = |k: Option<BracketKind>, c: char| Bracket { kind: k.unwrap_or(BracketKind::Char(c)), width };
+        f.brackets = Some([bracket(open, '｛'), bracket(close, '｝')]);
+    }
+    Ok(f)
 }
 
 /// コンマで区切る（`"…"` の中のコンマでは区切らない）。空の項目は除く。

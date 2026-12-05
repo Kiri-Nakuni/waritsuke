@@ -35,10 +35,10 @@ pub use display::{
     PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole,
 };
 pub use doc::{
-    Align, Anchor, Block, BlockObject, Document, Edge, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline,
-    InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object, ObjectWrap, Overlay, PageBreak, Paragraph,
-    ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side,
-    SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Furiwake, Heading, HeadingForm,
+    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object,
+    ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair,
+    RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

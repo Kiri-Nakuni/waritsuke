@@ -67,21 +67,21 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
         for (std::size_t k = r.start; k < r.start + r.len; ++k) {
             const PaintGlyph& g = glyphs[k];
             ids.append(g.id);
-            // 時計回りに 90° 回した座標系では、ページの (x, y) は (y, -x) になる。横に縮めた座標系では x を倍率で割る。
+            // 時計回りに 90° 回した座標系では、ページの (x, y) は (y, -x) になる。伸縮した座標系では倍率で割る。
             QPointF p = r.rotated ? QPointF(g.y, -g.x) : QPointF(g.x, g.y);
-            positions.append(QPointF(p.x() / r.x_scale, p.y()));
+            positions.append(QPointF(p.x() / r.x_scale, p.y() / r.y_scale));
         }
         QGlyphRun run;
         run.setRawFont(raw);
         run.setGlyphIndexes(ids);
         run.setPositions(positions);
-        const bool transformed = r.rotated || r.x_scale != 1.0;
+        const bool transformed = r.rotated || r.x_scale != 1.0 || r.y_scale != 1.0;
         if (transformed) {
             painter->save();
             if (r.rotated) {
                 painter->rotate(90);
             }
-            painter->scale(r.x_scale, 1.0);
+            painter->scale(r.x_scale, r.y_scale);
         }
         painter->drawGlyphRun(QPointF(0, 0), run);
         if (transformed) {

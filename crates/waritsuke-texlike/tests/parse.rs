@@ -916,3 +916,29 @@ fn objects() {
     assert!(t("\\overlay[left=map.left]{a.png}").is_err());
     assert!(t("\\overlay[left=paper.middle]{a.png}").is_err());
 }
+
+/// 振分け：`|` で項目、`/` で項目の中の行。括弧は `open`・`close`・画像のどれかで両側に付く。
+#[test]
+fn furiwake() {
+    use waritsuke_core::{Bracket, BracketKind, Furiwake, Object};
+    let k = body(r"\furiwake[lines=2, size=0.6, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/奥}");
+    let half = Scaled(65536 / 2);
+    assert_eq!(
+        k,
+        vec![vec![InlineKind::Furiwake(Furiwake {
+            items: vec!["上手".into(), "下手\n奥".into()],
+            lines: Some(2),
+            size: Scaled((0.6f64 * 65536.0).round() as i32),
+            brackets: Some([
+                Bracket { kind: BracketKind::Char('〔'), width: half },
+                Bracket { kind: BracketKind::Object(Object { key: "b.png".into(), ..Object::default() }), width: half },
+            ]),
+            ..Furiwake::default()
+        })]]
+    );
+    // 括弧を書かなければ括弧なし。
+    let k = body(r"\furiwake{甲|乙}");
+    assert!(matches!(&k[0][0], InlineKind::Furiwake(f) if f.brackets.is_none() && f.items.len() == 2));
+    assert!(!body_err(r"\furiwake{甲||乙}").is_empty());
+    assert!(!body_err(r"\furiwake[open=ab]{甲|乙}").is_empty());
+}

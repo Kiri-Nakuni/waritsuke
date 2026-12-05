@@ -3059,3 +3059,71 @@ fn engine_caches_do_not_change_results() {
     e.clear_caches();
     assert_eq!(e.layout(&doc(f), Mode::Preview { focus: None }).pages, a.pages);
 }
+
+/// 振分け（JLReq §3.7.2）：項目の数と行の数は別。全体が収まる行数に行送りを広げ、本文の行はその中央。括弧は
+/// 全体の長さに伸ばす。`lines` を指定すれば、その行数（収まらなくても増やさない）。
+#[test]
+fn furiwake() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let layout = |lines: Option<u32>| {
+            let fw = crate::Furiwake {
+                // 3 行（10 pt の半分の 5 pt）：15 pt。
+                items: vec!["甲乙".into(), "丙\n丁".into()],
+                lines,
+                brackets: Some([
+                    crate::Bracket { kind: crate::BracketKind::Char('｛'), width: Scaled(65536 / 2) },
+                    crate::Bracket { kind: crate::BracketKind::Char('｝'), width: Scaled(65536 / 2) },
+                ]),
+                ..Default::default()
+            };
+            let doc = Document {
+                settings: settings(f.clone(), direction, 20),
+                blocks: vec![
+                    Block::Paragraph(para_of(vec![text("前")])),
+                    Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw)), text("後")])),
+                    Block::Paragraph(para_of(vec![text("次")])),
+                ],
+            };
+            Engine::new().layout(&doc, Mode::Preview { focus: None })
+        };
+        // (字詰め方向, 行送り方向)。縦組は行送りを左向きを正にする。
+        let pos = |l: &crate::Layout, t: &str| {
+            let g = glyph_of(l, t);
+            if direction == Direction::Yoko { (g.1, g.2) } else { (g.2, Sp(-g.1.0)) }
+        };
+        let near = |a: Sp, b: f64| (a.0 as f64 / pt as f64 - b).abs() < 1.0;
+        let l = layout(None);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let (mae, hon, tsugi) = (pos(&l, "前"), pos(&l, "本"), pos(&l, "次"));
+        let (ko, hei, tei) = (pos(&l, "甲"), pos(&l, "丙"), pos(&l, "丁"));
+        // 15 pt は 1 行（10 pt）に収まらず 2 行取り（10 + 17.5 = 27.5 pt）。本文の行はその中央。
+        assert!(near(hon.1 - mae.1, 17.5 / 2.0 + 17.5 - 5.0 + 5.0), "{direction:?}: {mae:?} {hon:?}");
+        assert!(near(tsugi.1 - mae.1, 3.0 * 17.5), "{direction:?}: {tsugi:?}");
+        // 行は 5 pt ずつ、中央の行（丙）が本文の行と同じ位置。
+        assert_eq!((hei.1 - ko.1, tei.1 - hei.1), (Sp(5 * pt), Sp(5 * pt)), "{direction:?}");
+        // （字の位置は基準線か字の枠の端なので、字の大きさの違う分だけずれる）。
+        assert!((hei.1 - hon.1).0.abs() < 3 * pt, "{direction:?}: {hei:?} {hon:?}");
+        // 行頭は前の括弧（幅 5 pt）の後ろ。後ろの字は 二字（10 pt）＋ 後ろの括弧（5 pt）の後ろ。
+        // （縦組の字の位置は字の上端なので、大きさの違う字は比べない）。
+        assert!(direction == Direction::Tate || near(ko.0 - hon.0, 15.0), "{ko:?} {hon:?}");
+        assert!(near(pos(&l, "後").0 - hon.0, 30.0), "{direction:?}");
+        // 括弧の字形は全体の長さ（15 pt ＝ 1.5 em）に伸ばし、幅は半分。
+        let brace = l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                crate::display::DisplayItem::Glyphs(r) if r.text.contains('｛') => Some(r.clone()),
+                _ => None,
+            })
+            .expect("括弧");
+        let (stretch, width) = (Scaled(3 * 65536 / 2), Scaled(65536 / 2));
+        let want = if direction == Direction::Yoko { (width, stretch) } else { (stretch, width) };
+        assert_eq!((brace.x_scale, brace.y_scale), want, "{direction:?}");
+
+        // 行取り 1 行：行送りは広げない（前後の行に重ねる）。
+        let l = layout(Some(1));
+        assert!(near(pos(&l, "本").1 - pos(&l, "前").1, 17.5), "{direction:?}");
+        assert!(near(pos(&l, "次").1 - pos(&l, "前").1, 2.0 * 17.5), "{direction:?}");
+    }
+}

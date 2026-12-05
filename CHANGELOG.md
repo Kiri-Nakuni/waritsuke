@@ -23,6 +23,10 @@
 - 差分：`Layout::diff`（`LayoutDiff`：ページ数、描き直すページ、新しいフォント、診断が変わったか）と、ページの内容の
   ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
 - 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
+- 振分け（JLReq §3.7.2）：`InlineKind::Furiwake`（`Furiwake`）。項目の数と行の数は別（項目の中で改行できる）。
+  置いた行の行送りを全体が収まる行数（`Furiwake::lines` があればその行数）に広げ、本文の行はその中央に置く。
+  括弧（`Bracket`：字か外部オブジェクト、`BracketKind`）は全体の長さまで伸ばし、幅は比で指定する。
+- 字形の縦の倍率 `GlyphRun::y_scale`（振分けの括弧を伸ばすのに使う）。SVG と Qt の描画も対応。
 - 窓見出し（JLReq §4.1.10）：`HeadingForm::CutIn`。後ろの段落の先頭に本文の字の大きさの二分下げて置き、本文を
   回り込ませる。取る行数は `Heading::lines`（見出しの行が収まらなければ、行取りの始めにそろえて本文に重ねる）。見出しの行数は `Heading::cut_in_lines`（texlike の `textlines`）、
   なければ字数で決める（6 字まで 1 行、20 字まで 2 行、それより多ければ 3 行）。領域の幅は本文の字の大きさの
@@ -48,6 +52,7 @@
   （`waritsuke_texlike::Lang`）で読む。
 - 罫の型 `Rule` を除き、`DisplayItem::Rule(Rect)` にした。
 - 名前を変えた：`Scripts` → `ScriptedBase`、`Notes` → `NoteSettings`、`TitlePage::all_paragraphs` → `paragraphs`。
+- `GlyphRun` にフィールド `y_scale` を、`InlineKind` に `Furiwake` を足した。
 - `Page::fingerprint` をフィールドからメソッドにした（ページの中身から求める。領域も含める）。
 - `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
 

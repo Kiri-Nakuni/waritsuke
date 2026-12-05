@@ -596,6 +596,64 @@ pub enum InlineKind {
     Note(Note),
     /// インラインの外部オブジェクト（[`InlineObject`]）。
     Object(InlineObject),
+    /// 振分け（JLReq §3.7.2、[`Furiwake`]）。
+    Furiwake(Furiwake),
+}
+
+/// 振分け（JLReq §3.7.2）：項目（振分け行）を行送りの方向に重ねて、一つの箱にする。字間は漢字等（cl-19）と
+/// 同じに扱い、中で改行しない。
+///
+/// 項目の数と行の数は別：項目の中の `'\n'` で改行し、一つの項目が何行にもなる。行は行頭にそろえる。全体の
+/// 中央を本文の行の中心に合わせ、置いた行の行送りを、全体が収まる行数（[`Furiwake::lines`] があればその
+/// 行数）に広げ、本文の行はその中央に置く。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Furiwake {
+    pub items: Vec<String>,
+    /// 字の大きさ（本文の字の大きさに対する比）。
+    pub size: Scaled,
+    /// 項目の間と、項目の中の行の間の空き。
+    pub item_gap: Length,
+    pub line_gap: Length,
+    /// 行の字詰め方向の長さ（括弧を除く）。`None` は最も長い行の長さ。
+    pub measure: Option<Length>,
+    /// 行取りの行数（本文の行で数える）。`None` は全体が収まる行数。全体が収まらなくても増やさず、前後の行に
+    /// 重ねる（指定どおり）。
+    pub lines: Option<u32>,
+    /// 前と後ろの括弧（[`Bracket`]）。
+    pub brackets: Option<[Bracket; 2]>,
+}
+
+impl Default for Furiwake {
+    fn default() -> Furiwake {
+        Furiwake {
+            items: Vec::new(),
+            size: Scaled(Scaled::ONE.0 / 2),
+            item_gap: Length::Abs(crate::Sp::ZERO),
+            line_gap: Length::Abs(crate::Sp::ZERO),
+            measure: None,
+            lines: None,
+            brackets: None,
+        }
+    }
+}
+
+/// 振分けの括弧。行送りの方向に、振分けの全体の長さまで伸ばす。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Bracket {
+    pub kind: BracketKind,
+    /// 字詰め方向の幅（本文の字の大きさに対する比）。字なら字形をこの比で伸縮する（行送りの方向だけ伸ばすと
+    /// 字が細く見えるため）。
+    pub width: Scaled,
+}
+
+/// 振分けの括弧の中身。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BracketKind {
+    /// 字（和文のフォント。縦組では縦書きの字形）。
+    Char(char),
+    /// 外部オブジェクト（[`Bracket::width`] × 振分けの全体の長さの箱）。
+    Object(Object),
 }
 
 /// インラインの外部オブジェクト（インラインの数式・画像、JLReq §3.7）：行の方向に `length`、行送り方向に基本

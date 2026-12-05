@@ -472,6 +472,28 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.inline_style = outer;
             Ok(())
         }
+        "furiwake" => {
+            let options = read_option(sc)?;
+            let arg = read_arg(sc, true)?;
+            // `|` で項目、`/` で項目の中の行を分ける。
+            let mut items = vec![arg.pieces[0].clone()];
+            for (piece, &slash) in arg.pieces[1..].iter().zip(&arg.slashes) {
+                if slash {
+                    let last = items.last_mut().expect("空でない");
+                    last.push('\n');
+                    last.push_str(piece);
+                } else {
+                    items.push(piece.clone());
+                }
+            }
+            if items.iter().any(|i| i.split('\n').any(str::is_empty)) {
+                return Err(ParseError::new(at, sc.pos, "振分けの行が空（区切りの前後を含む）"));
+            }
+            let mut f = crate::object::furiwake(options.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            f.items = items;
+            b.push_inline(InlineKind::Furiwake(f), span(at, sc.pos), None, None);
+            Ok(())
+        }
         "warichu" => {
             let arg = read_arg(sc, false)?;
             let text = arg.pieces.concat();
@@ -817,6 +839,8 @@ struct Arg {
     pieces: Vec<String>,
     /// 現れた区切り。
     separators: Separators,
+    /// 区切りごとに、`/` か（`|` なら偽）。
+    slashes: Vec<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -837,7 +861,7 @@ fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
         return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
     }
     sc.bump();
-    let mut arg = Arg { pieces: vec![String::new()], separators: Separators::None };
+    let mut arg = Arg { pieces: vec![String::new()], separators: Separators::None, slashes: Vec::new() };
     let mut error = None;
     // 誤りのある引数の中の `{` の深さ。対応する `}` まで読み飛ばすのに使う。
     let mut depth = 0usize;
@@ -876,6 +900,7 @@ fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
                     _ => Separators::Mixed,
                 };
                 arg.pieces.push(String::new());
+                arg.slashes.push(c == '/');
             }
             _ => arg.pieces.last_mut().expect("空でない").push(c),
         }

@@ -99,6 +99,7 @@ impl Page {
                     r.size.hash(&mut h);
                     r.rotation.hash(&mut h);
                     r.x_scale.hash(&mut h);
+                    r.y_scale.hash(&mut h);
                     r.glyphs.hash(&mut h);
                     r.text.hash(&mut h);
                     r.role.hash(&mut h);
@@ -259,8 +260,10 @@ pub struct GlyphRun {
     /// 字の大きさ（em の大きさ）。
     pub size: Sp,
     pub rotation: Rotation,
-    /// 字形の横（字形自身の x 方向）の倍率。1 は `Scaled::ONE`。縦中横を一字分に縮めるときに使う。
+    /// 字形の横・縦（字形自身の x・y 方向）の倍率。1 は `Scaled::ONE`。縦中横を一字分に縮めるときと、振分けの
+    /// 括弧を伸ばすときに使う。字形は、置く位置（[`PositionedGlyph`] の x・y）を原点に伸縮する。
     pub x_scale: Scaled,
+    pub y_scale: Scaled,
     pub glyphs: Vec<PositionedGlyph>,
     /// この字形の並びが表す文字列（論理順）。字形ごとの部分は [`PositionedGlyph::cluster`] で引く
     /// （[`GlyphRun::glyph_text`]）。コピー、PDF の文字の情報などに使う。

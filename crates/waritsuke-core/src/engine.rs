@@ -483,7 +483,7 @@ impl Engine {
                     for set in set_lines {
                         piece_notes.push(notes_of(&set));
                         pieces.push(Piece {
-                            extent: geometry.block_extent(object_lines(para, p, &set) as usize),
+                            extent: geometry.block_extent(line_lines(para, p, &set, &geometry).0 as usize),
                             ..body
                         });
                         rows.push(Row::Line(i, set));
@@ -502,7 +502,8 @@ impl Engine {
                     for (j, set) in set_lines.into_iter().enumerate() {
                         piece_notes.push(notes_of(&set));
                         let gap = if first && j == 0 { geometry.leading() } else { leading };
-                        let extra = geometry.block_extent(object_lines(para, paragraphs[i].0, &set) as usize)
+                        let extra = geometry
+                            .block_extent(line_lines(para, paragraphs[i].0, &set, &geometry).0 as usize)
                             - geometry.ja_size();
                         pieces.push(Piece { extent: size + extra, gap, on_grid: false, ..body });
                         rows.push(Row::Line(i, set));
@@ -692,7 +693,11 @@ impl Engine {
                             .enumerate()
                             .map(|(j, set)| (set, geometry.block_extent(j + 1) - size.half()))
                             .collect(),
-                        Row::Line(_, set) => vec![(set, piece.extent - size.half())],
+                        Row::Line(_, set) => {
+                            let para = &self.paras[&keys[*pi].0].value;
+                            let centered = line_lines(para, paragraphs[*pi].0, set, &geometry).1;
+                            vec![(set, if centered { piece.extent.half() } else { piece.extent - size.half() })]
+                        }
                         _ => unreachable!("段落の行"),
                     };
                     let para = &self.paras[&keys[*pi].0].value;
@@ -926,16 +931,31 @@ impl Engine {
     }
 }
 
-/// 行 `set` の中の、行送りを広げるインラインの外部オブジェクトが取る行数の最大（なければ 1）。
-fn object_lines(para: &Para, p: &Paragraph, set: &SetLine) -> u32 {
-    para.units[set.start..=set.last]
+/// 行 `set` の取る行数（行送りを広げるインラインの外部オブジェクトと振分けの行数の最大。なければ 1）と、
+/// 字の行を行取りの中央に置くか（振分けが行数を決めるとき。そうでなければ最後の行）。
+fn line_lines(para: &Para, p: &Paragraph, set: &SetLine, geometry: &Geometry) -> (u32, bool) {
+    let units = &para.units[set.start..=set.last];
+    let objects = units
         .iter()
         .filter_map(|u| match &p.inlines[u.inline as usize].kind {
             InlineKind::Object(o) if o.wrap == crate::ObjectWrap::Expand => Some(o.lines.max(1)),
             _ => None,
         })
         .max()
-        .unwrap_or(1)
+        .unwrap_or(1);
+    let furiwake = para
+        .furiwake
+        .iter()
+        .filter(|f| units.iter().any(|u| u.inline == f.inline))
+        .map(|f| {
+            f.lines.map_or_else(
+                || (1..).find(|&n| geometry.block_extent(n as usize) >= f.extent).unwrap_or(1),
+                |n| n.max(1),
+            )
+        })
+        .max()
+        .unwrap_or(0);
+    if furiwake >= objects { (furiwake, true) } else { (objects, false) }
 }
 
 /// 確定した行の並び（ページに分ける前）。
@@ -1221,6 +1241,7 @@ impl Emit<'_> {
                         && r.size == g.size
                         && r.rotation == rotation
                         && r.x_scale == g.x_scale
+                        && r.y_scale == g.y_scale
                         && r.role == g.role
                         && r.source == source
                 };
@@ -1235,6 +1256,7 @@ impl Emit<'_> {
                         size: g.size,
                         rotation,
                         x_scale: g.x_scale,
+                        y_scale: g.y_scale,
                         glyphs: Vec::new(),
                         text: String::new(),
                         role: g.role,
@@ -1303,6 +1325,24 @@ impl Emit<'_> {
                 depth: 0,
             }));
             placed.push((u.inline, rect));
+        }
+        // 振分けの外部オブジェクトの括弧：全体の長さで、中央を行の中心に。
+        for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
+            let Some(f) = para.furiwake.iter().find(|f| f.inline == u.inline) else { continue };
+            for (off, width, object) in &f.objects {
+                let at = origin + set.positions[n] + *off;
+                let low = center - f.extent.half();
+                let rect = match self.direction {
+                    Direction::Yoko => Rect { x: at, y: low, width: *width, height: f.extent },
+                    Direction::Tate => Rect { x: low, y: at, width: f.extent, height: *width },
+                };
+                items.push(DisplayItem::Object(crate::PlacedObject {
+                    key: object.key.clone(),
+                    alt: object.alt.clone(),
+                    rect,
+                    depth: 0,
+                }));
+            }
         }
         placed
     }
