@@ -3060,6 +3060,10 @@ fn engine_caches_do_not_change_results() {
     assert_eq!(e.layout(&doc(f), Mode::Preview { focus: None }).pages, a.pages);
 }
 
+fn tx(s: &str) -> Vec<crate::doc::TcyPart> {
+    vec![crate::doc::TcyPart::Text(s.into())]
+}
+
 /// 振分け（JLReq §3.7.2）：項目の数と行の数は別。全体が収まる行数に行送りを広げ、本文の行はその中央。括弧は
 /// 全体の長さに伸ばす。`lines` を指定すれば、その行数（収まらなくても増やさない）。
 #[test]
@@ -3070,7 +3074,7 @@ fn furiwake() {
         let layout = |lines: Option<u32>| {
             let fw = crate::Furiwake {
                 // 3 行（10 pt の半分の 5 pt）：15 pt。
-                items: vec!["甲乙".into(), "丙\n丁".into()],
+                items: vec![vec![tx("甲乙")], vec![tx("丙"), tx("丁")]],
                 lines,
                 brackets: Some([
                     crate::Bracket { kind: crate::BracketKind::Char('｛'), width: Scaled(65536 / 2) },
@@ -3125,5 +3129,34 @@ fn furiwake() {
         let l = layout(Some(1));
         assert!(near(pos(&l, "本").1 - pos(&l, "前").1, 17.5), "{direction:?}");
         assert!(near(pos(&l, "次").1 - pos(&l, "前").1, 2.0 * 17.5), "{direction:?}");
+    }
+}
+
+/// 振分けの中のルビ：ルビのある行の前（横組は上、縦組は右）にルビの分だけ空け、ルビは親文字の中央。
+#[test]
+fn furiwake_ruby() {
+    use crate::doc::TcyPart;
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let ruby = crate::Ruby::new(crate::RubyKind::Group { base: "乙".into(), ruby: "おつ".into() });
+        let fw =
+            crate::Furiwake { items: vec![vec![tx("甲")], vec![vec![TcyPart::Ruby(ruby)]]], ..Default::default() };
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw))]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let pos = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { (g.1, g.2) } else { (g.2, Sp(-g.1.0)) }
+        };
+        let (ko, otsu, o) = (pos("甲"), pos("乙"), pos("お"));
+        // 行は 5 pt、ルビは 2.5 pt：甲と乙の間はルビの分だけ広い。
+        assert_eq!(otsu.1 - ko.1, Sp(75 * pt / 10), "{direction:?}");
+        // ルビは乙の前。ルビ（2 字 5 pt）は親文字（5 pt）と同じ幅で、乙は前に出ない。
+        assert!(o.1 < otsu.1, "{direction:?}: {o:?} {otsu:?}");
+        assert!((o.0 - otsu.0).0.abs() < 3 * pt, "{direction:?}: {o:?} {otsu:?}");
     }
 }

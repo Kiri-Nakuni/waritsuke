@@ -474,20 +474,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "furiwake" => {
             let options = read_option(sc)?;
-            let arg = read_arg(sc, true)?;
             // `|` で項目、`/` で項目の中の行を分ける。
-            let mut items = vec![arg.pieces[0].clone()];
-            for (piece, &slash) in arg.pieces[1..].iter().zip(&arg.slashes) {
-                if slash {
-                    let last = items.last_mut().expect("空でない");
-                    last.push('\n');
-                    last.push_str(piece);
-                } else {
-                    items.push(piece.clone());
+            let mut items: Vec<Vec<Vec<TcyPart>>> = vec![Vec::new()];
+            let mut slash = false;
+            for (line, sep) in parts_arg(sc, "振分け", true)? {
+                if line.is_empty() {
+                    return Err(ParseError::new(at, sc.pos, "振分けの行が空（区切りの前後を含む）"));
                 }
-            }
-            if items.iter().any(|i| i.split('\n').any(str::is_empty)) {
-                return Err(ParseError::new(at, sc.pos, "振分けの行が空（区切りの前後を含む）"));
+                if !slash && !items.last().expect("空でない").is_empty() {
+                    items.push(Vec::new());
+                }
+                items.last_mut().expect("空でない").push(line);
+                slash = sep == '/';
             }
             let mut f = crate::object::furiwake(options.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
             f.items = items;
@@ -749,6 +747,13 @@ pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<Paragra
 
 /// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
 fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
+    Ok(parts_arg(sc, "縦中横", false)?.pop().map(|(p, _)| p).unwrap_or_default())
+}
+
+/// 縦中横の中身と同じ部品の引数を読む。`split` なら、エスケープしない `|`・`/` で区切り、区切りの前の部品の
+/// 並びと、区切りの字（最後は `}`）の列を返す。
+fn parts_arg(sc: &mut Scanner<'_>, what: &str, split: bool) -> Result<Vec<(Vec<TcyPart>, char)>, ParseError> {
+    let mut out = Vec::new();
     let at = sc.pos;
     if sc.peek() != Some('{') {
         return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
@@ -772,9 +777,15 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
         };
         match c {
             '}' => break,
+            '|' | '/' if split => {
+                if !text.is_empty() {
+                    parts.push(TcyPart::Text(std::mem::take(&mut text)));
+                }
+                out.push((std::mem::take(&mut parts), c));
+            }
             '{' => {
                 skip_to_close(sc, 1);
-                return Err(ParseError::new(here, here + 1, "縦中横の中に `{` は書けない（入れ子は禁止）"));
+                return Err(ParseError::new(here, here + 1, format!("{what}の中に `{{` は書けない（入れ子は禁止）")));
             }
             '\n' | '\r' => {
                 skip_to_close(sc, 0);
@@ -791,7 +802,7 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
                     }
                     if &sc.src[here + 1..sc.pos] != "ruby" {
                         skip_to_close(sc, 0);
-                        return Err(ParseError::new(here, sc.pos, "縦中横の中に書ける命令は `\\ruby` だけ"));
+                        return Err(ParseError::new(here, sc.pos, format!("{what}の中に書ける命令は `\\ruby` だけ")));
                     }
                     if !text.is_empty() {
                         parts.push(TcyPart::Text(std::mem::take(&mut text)));
@@ -810,7 +821,8 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     if !text.is_empty() {
         parts.push(TcyPart::Text(text));
     }
-    Ok(parts)
+    out.push((parts, '}'));
+    Ok(out)
 }
 
 /// 引数の終わりの `}` まで読み飛ばす（誤りの後で解析を続けるため）。`depth` は、読み飛ばしの前に
@@ -839,8 +851,6 @@ struct Arg {
     pieces: Vec<String>,
     /// 現れた区切り。
     separators: Separators,
-    /// 区切りごとに、`/` か（`|` なら偽）。
-    slashes: Vec<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -861,7 +871,7 @@ fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
         return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
     }
     sc.bump();
-    let mut arg = Arg { pieces: vec![String::new()], separators: Separators::None, slashes: Vec::new() };
+    let mut arg = Arg { pieces: vec![String::new()], separators: Separators::None };
     let mut error = None;
     // 誤りのある引数の中の `{` の深さ。対応する `}` まで読み飛ばすのに使う。
     let mut depth = 0usize;
@@ -900,7 +910,6 @@ fn read_arg(sc: &mut Scanner<'_>, split: bool) -> Result<Arg, ParseError> {
                     _ => Separators::Mixed,
                 };
                 arg.pieces.push(String::new());
-                arg.slashes.push(c == '/');
             }
             _ => arg.pieces.last_mut().expect("空でない").push(c),
         }

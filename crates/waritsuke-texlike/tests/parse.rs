@@ -921,12 +921,17 @@ fn objects() {
 #[test]
 fn furiwake() {
     use waritsuke_core::{Bracket, BracketKind, Furiwake, Object};
-    let k = body(r"\furiwake[lines=2, fontsize=0.6zw, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/奥}");
+    use waritsuke_core::{Ruby, RubyKind, TcyPart};
+    let k = body(
+        r"\furiwake[lines=2, fontsize=0.6zw, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/\ruby{奥}{おく}}",
+    );
+    let t = |s: &str| vec![TcyPart::Text(s.into())];
+    let oku = Ruby::new(RubyKind::Group { base: "奥".into(), ruby: "おく".into() });
     let half = Scaled(65536 / 2);
     assert_eq!(
         k,
         vec![vec![InlineKind::Furiwake(Furiwake {
-            items: vec!["上手".into(), "下手\n奥".into()],
+            items: vec![vec![t("上手")], vec![t("下手"), vec![TcyPart::Ruby(oku)]]],
             lines: Some(2),
             size: Length::Zw(Scaled((0.6f64 * 65536.0).round() as i32)),
             brackets: Some([
@@ -940,5 +945,6 @@ fn furiwake() {
     let k = body(r"\furiwake{甲|乙}");
     assert!(matches!(&k[0][0], InlineKind::Furiwake(f) if f.brackets.is_none() && f.items.len() == 2));
     assert!(!body_err(r"\furiwake{甲||乙}").is_empty());
+    assert!(!body_err(r"\furiwake{甲|\kenten{乙}}").is_empty());
     assert!(!body_err(r"\furiwake[open=ab]{甲|乙}").is_empty());
 }

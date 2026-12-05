@@ -1363,14 +1363,20 @@ impl Builder<'_> {
         // 行送りの方向の、行の中心から前（横組は上、縦組は右）を負にした位置を、字形の `block` にする向き。
         let sign = if yoko { 1 } else { -1 };
         let (item_gap, line_gap) = (cx.resolve(f.item_gap), cx.resolve(f.line_gap));
-        let mut rows: Vec<(&str, Sp)> = Vec::new();
+        // ルビは振分けの字の大きさの半分で、ルビのある行の前（横組は上、縦組は右）に置く。
+        let rs = size.half();
+        let has_ruby = |line: &[TcyPart]| line.iter().any(|p| matches!(p, TcyPart::Ruby(_)));
+        let mut rows: Vec<(&[TcyPart], Sp)> = Vec::new();
         let mut at = Sp::ZERO;
         for (i, item) in f.items.iter().enumerate() {
-            for (k, row) in item.split('\n').enumerate() {
+            for (k, line) in item.iter().enumerate() {
                 if !rows.is_empty() {
                     at += if k == 0 && i > 0 { item_gap } else { line_gap };
                 }
-                rows.push((row, at + size.half()));
+                if has_ruby(line) {
+                    at += rs;
+                }
+                rows.push((line, at + size.half()));
                 at += size;
             }
         }
@@ -1378,32 +1384,49 @@ impl Builder<'_> {
         let widths = f.brackets.as_ref().map_or([Sp::ZERO; 2], |b| [em.scale(b[0].width), em.scale(b[1].width)]);
         let first = self.glyphs.len();
         let mut measure = Sp::ZERO;
-        for &(row, c) in &rows {
+        for &(line, c) in &rows {
             let center = Sp(sign * (c - extent.half()).0);
             let mut pen = widths[0];
-            let mut from = 0;
-            let latin_of = |c: char| jlreq::classify(c).is_western();
-            let chars: Vec<(usize, char)> = row.char_indices().collect();
-            while from < chars.len() {
-                let latin = latin_of(chars[from].1);
-                let to =
-                    chars[from..].iter().position(|&(_, c)| latin_of(c) != latin).map_or(chars.len(), |n| from + n);
-                let a = chars[from].0;
-                let b = chars.get(to).map_or(row.len(), |&(i, _)| i);
-                let s = &row[a..b];
-                let src = self.source(s, RunRole::Text);
-                let w = if latin {
-                    let shaped = cx.fonts.shape(s, Flow::Horizontal, false, cx.fonts.latin_sel());
-                    self.report_missing(&shaped, s, idx, "欧文");
-                    let how = if yoko { Placement::Horizontal { baseline_size: size } } else { Placement::Rotated };
-                    self.place(&shaped, latin_size, (center, pen), how, src).1
-                } else {
-                    let shaped = cx.fonts.shape(s, self.flow_ja(), true, cx.fonts.ja_sel());
-                    self.report_missing(&shaped, s, idx, "和文");
-                    self.place_ja(&shaped, size, center, pen, src).1
-                };
-                pen += w;
-                from = to;
+            for part in line {
+                match part {
+                    TcyPart::Text(t) => pen += self.furiwake_text(t, (size, latin_size), (center, pen), idx),
+                    TcyPart::Scripted(sb) => {
+                        // 添え字は、振分けの字の大きさで組み、行の中心へ動かす。
+                        let g0 = self.glyphs.len();
+                        let saved = self.cx;
+                        (self.cx.ja_size, self.cx.latin_size) = (size, latin_size);
+                        let end = self.script_glyphs(sb, pen, yoko, idx);
+                        self.cx = saved;
+                        for g in &mut self.glyphs[g0..] {
+                            g.block += center;
+                        }
+                        pen = end;
+                    }
+                    TcyPart::Ruby(r) => {
+                        let pairs: Vec<(&str, &str)> = match &r.kind {
+                            RubyKind::Group { base, ruby } => vec![(base.as_str(), ruby.as_str())],
+                            RubyKind::Mono(ps) | RubyKind::Jukugo(ps) => {
+                                ps.iter().map(|p| (p.base.as_str(), p.ruby.as_str())).collect()
+                            }
+                        };
+                        for (base, ruby) in pairs {
+                            // 親文字とルビの長い方の幅を取り、短い方をその中央に置く。
+                            let g0 = self.glyphs.len();
+                            let bw = self.furiwake_text(base, (size, latin_size), (center, pen), idx);
+                            let shaped = cx.fonts.shape(ruby, self.flow_ja(), true, cx.fonts.ja_sel());
+                            self.report_missing(&shaped, ruby, idx, "和文");
+                            let rw = cx.fonts.advance(&shaped, rs);
+                            let w = bw.max(rw);
+                            for g in &mut self.glyphs[g0..] {
+                                g.inline += (w - bw).half();
+                            }
+                            let src = self.source(ruby, RunRole::Ruby);
+                            let rc = center - Sp(sign * (size.half() + rs.half()).0);
+                            self.place_ja(&shaped, rs, rc, pen + (w - rw).half(), src);
+                            pen += w;
+                        }
+                    }
+                }
             }
             measure = measure.max(pen - widths[0]);
         }
@@ -1436,6 +1459,34 @@ impl Builder<'_> {
         let class = Class::IDEOGRAPHIC;
         self.push_atom(unit, class, class, em, None, false, (Sp::ZERO, Sp::ZERO));
         self.furiwake.push(FuriwakeBox { inline: idx, lines: f.lines, extent, objects });
+    }
+
+    /// 振分けの文字列を、和文の字の大きさ `size.0`・欧文の字の大きさ `size.1` で、行の中心からの距離 `at.0`、
+    /// 行の方向の位置 `at.1` から置く。送り幅の合計を返す。
+    fn furiwake_text(&mut self, text: &str, size: (Sp, Sp), (center, pen): (Sp, Sp), idx: u32) -> Sp {
+        let cx = self.cx;
+        let yoko = cx.direction == Direction::Yoko;
+        let latin_of = |c: char| jlreq::classify(c).is_western();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let (mut from, mut w) = (0, Sp::ZERO);
+        while from < chars.len() {
+            let latin = latin_of(chars[from].1);
+            let to = chars[from..].iter().position(|&(_, c)| latin_of(c) != latin).map_or(chars.len(), |n| from + n);
+            let s = &text[chars[from].0..chars.get(to).map_or(text.len(), |&(i, _)| i)];
+            let src = self.source(s, RunRole::Text);
+            w += if latin {
+                let shaped = cx.fonts.shape(s, Flow::Horizontal, false, cx.fonts.latin_sel());
+                self.report_missing(&shaped, s, idx, "欧文");
+                let how = if yoko { Placement::Horizontal { baseline_size: size.0 } } else { Placement::Rotated };
+                self.place(&shaped, size.1, (center, pen + w), how, src).1
+            } else {
+                let shaped = cx.fonts.shape(s, self.flow_ja(), true, cx.fonts.ja_sel());
+                self.report_missing(&shaped, s, idx, "和文");
+                self.place_ja(&shaped, size.0, center, pen + w, src).1
+            };
+            from = to;
+        }
+        w
     }
 
     /// 割注（JLReq §3.4）。字は本文の半分の大きさで、和文は字ごと、欧文は語ごとに箱を作る。二行に組むので、
