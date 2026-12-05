@@ -1287,6 +1287,7 @@ fn cut_in_heading() {
             Block::Heading(crate::Heading {
                 paragraph: para_of(vec![text(t)]),
                 form: crate::HeadingForm::CutIn,
+                lines: 3,
                 ..Default::default()
             })
         };

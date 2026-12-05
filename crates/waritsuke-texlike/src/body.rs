@@ -1082,6 +1082,7 @@ impl Builder {
                         form: h.form,
                         punctuation: h.punct,
                         lines_after_heading: h.afterlines,
+                        cut_in_lines: h.textlines,
                     })
                 }
             });

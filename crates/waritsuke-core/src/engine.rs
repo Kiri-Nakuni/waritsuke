@@ -1053,7 +1053,7 @@ struct CutIn {
     /// 見出しの字の大きさ、本文の字の大きさ。
     size: Sp,
     body: Sp,
-    /// 領域の字詰め方向の幅（本文の字の大きさの整数倍）と、取る本文の行数（2 か 3）。
+    /// 領域の字詰め方向の幅（本文の字の大きさの整数倍）と、取る本文の行数。
     width: Sp,
     take: usize,
 }
@@ -1076,14 +1076,14 @@ fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
     };
     let para = para::build(&paragraph, &cx);
     let n = para.units.len();
-    // 行数（JIS X 4051 の既定）と、字数の 1/2・1/3 と 2/3 に最も近い改行できる位置。
+    // 行数（指定がなければ JIS X 4051 の既定）と、行数分の字数の位置に最も近い改行できる位置。
     let chars = para.text.chars().filter(|c| !c.is_whitespace()).count();
-    let lines = match chars {
+    let by_chars = match chars {
         0..=6 => 1,
         7..=20 => 2,
         _ => 3,
-    }
-    .min(n.max(1));
+    };
+    let lines = h.cut_in_lines.map_or(by_chars, |l| l.max(1) as usize).min(n.max(1));
     let mut ends = Vec::new();
     for i in 1..lines {
         let target = (n * i + lines / 2) / lines;
@@ -1108,7 +1108,7 @@ fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
     }
     let width = Sp(((widest.0 + body.0 - 1) / body.0).max(1) * body.0);
     let sets = line::set_lines(&para, &ends, width);
-    let take = if ends.len() <= 1 { 2 } else { 3 };
+    let take = (h.lines.max(1) as usize).max(ends.len());
     CutIn { paragraph, para, sets, size: cx.ja_size, body, width, take }
 }
 
