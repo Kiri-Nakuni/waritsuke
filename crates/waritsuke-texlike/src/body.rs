@@ -148,6 +148,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         b.push_char(c, at, sc.pos);
         return Ok(());
     }
+    if c == '-' {
+        // 任意のハイフン：欧文の語の中の、ここだけで分ける位置（U+00AD）。
+        b.push_char('\u{AD}', at, sc.pos);
+        return Ok(());
+    }
     if c == ' ' {
         b.push_inline(InlineKind::Space, span(at, sc.pos), None, None);
         return Ok(());
