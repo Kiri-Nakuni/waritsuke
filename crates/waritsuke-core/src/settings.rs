@@ -225,13 +225,6 @@ pub struct Rules {
     /// これより短くなる改行を避ける。0 なら処理しない（既定。JLReq は、最終行が一字だけになるのを許容する
     /// 例が多いとする）。
     pub widow: u32,
-    /// 文書全体最適化（[`crate::Mode::Compile`]）の孤立行の罰：段落の最初の行だけが段の末尾に残るとき
-    /// （`first`）と、段落の最終行だけが次の段へ出るとき（`last`）。行の費用（段落最適化の demerits、
-    /// 調整のない行で 100、悪い行で 1 万程度）と同じ尺度。既定は 10000。
-    pub lone_line: LoneLine,
-    /// 文書全体最適化の、段を移るときに残した空き行一行の罰（改ページの指定による空きと最後のページには課さない）。
-    /// 孤立行の罰（[`Rules::lone_line`]）と同じ尺度。既定は 3000。
-    pub empty_line: u32,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
     /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
@@ -410,8 +403,6 @@ impl Default for Rules {
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
             widow: 0,
-            lone_line: LoneLine::default(),
-            empty_line: 3000,
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
@@ -789,15 +780,48 @@ pub enum LineSpacing {
     Leading(Length),
 }
 
-/// 孤立行の罰（[`Rules::lone_line`]）。
+/// 文書全体最適化（[`crate::Mode::Compile`]）の罰。エンジンを作るときに決め（[`crate::Engine::with_penalties`]）、
+/// 文書の設定からは変えない。値は行の費用（段落最適化の demerits：調整のない行で 100、悪い行で 1 万程度）と同じ
+/// 尺度。既定は [`CompileStyle::Loose`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct LoneLine {
-    pub first: u32,
-    pub last: u32,
+pub struct CompilePenalties {
+    /// 段落の最初の行だけが段の末尾に残るとき。
+    pub lone_first: u32,
+    /// 段落の最終行だけが次の段へ出るとき。
+    pub lone_last: u32,
+    /// 段を移るときに残した空き行一行（改ページの指定による空きと、最後のページには課さない）。
+    pub empty_line: u32,
 }
 
-impl Default for LoneLine {
-    fn default() -> LoneLine {
-        LoneLine { first: 10_000, last: 10_000 }
+impl Default for CompilePenalties {
+    fn default() -> CompilePenalties {
+        CompileStyle::Loose.penalties()
+    }
+}
+
+/// 文書全体最適化の罰の既定の組み合わせ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompileStyle {
+    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
+    /// 出ないよう、段落末尾処理を [`CompileStyle::widow`]（4 字）にして使う。
+    Strict,
+    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 3000。段落末尾処理は 0。
+    Loose,
+}
+
+impl CompileStyle {
+    pub fn penalties(self) -> CompilePenalties {
+        match self {
+            CompileStyle::Strict => CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000 },
+            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 3000 },
+        }
+    }
+
+    /// この組み合わせで使う、段落末尾処理の字数（[`Rules::widow`] の値）。
+    pub fn widow(self) -> u32 {
+        match self {
+            CompileStyle::Strict => 4,
+            CompileStyle::Loose => 0,
+        }
     }
 }

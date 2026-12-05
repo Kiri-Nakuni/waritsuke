@@ -3553,8 +3553,8 @@ fn list_labels() {
     assert_eq!(x("戊") - left, zw(1) + half);
 }
 
-/// 文書全体最適化（`Mode::Compile`）：ページの問題がなければ段落最適化と同じに組み、段落の最終行だけが次のページへ
-/// 出るなら、前の行も一緒に送る。結果は毎回同じ。
+/// 文書全体最適化（`Mode::Compile`）：ページの問題がなければ段落最適化と同じに組み、孤立行を避ける罰なら、段落の
+/// 最終行だけが次のページへ出るとき前の行も一緒に送る。結果は毎回同じ。
 #[test]
 fn compile_mode() {
     use crate::display::DisplayItem;
@@ -3602,13 +3602,16 @@ fn compile_mode() {
     let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
     let compile = Engine::new().layout(&d, Mode::Compile);
     assert_eq!(preview.pages, compile.pages);
-    // 6 行の段落を 5 行のページに：先頭から詰めると 2 ページ目は 1 行。全体最適化は 4 行と 2 行にする。
+    // 6 行の段落を 5 行のページに：先頭から詰めると 2 ページ目は 1 行。孤立行を避ける罰（Strict）では 4 行と 2 行に
+    // し（空き行一つ）、避けない罰（Loose、既定）では先頭から詰めたまま。
     let d = doc(5, &format!("{text50}さしすせそたちつ"));
     let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
     assert_eq!(lines_of(&preview), [5, 1]);
-    let compile = Engine::new().layout(&d, Mode::Compile);
+    let strict = || Engine::with_penalties(crate::CompileStyle::Strict.penalties());
+    let compile = strict().layout(&d, Mode::Compile);
     assert_eq!(lines_of(&compile), [4, 2]);
     assert!(compile.diagnostics.is_empty(), "{:?}", compile.diagnostics);
+    assert_eq!(lines_of(&Engine::new().layout(&d, Mode::Compile)), [5, 1]);
     // 毎回同じ。
-    assert_eq!(Engine::new().layout(&d, Mode::Compile).pages, compile.pages);
+    assert_eq!(strict().layout(&d, Mode::Compile).pages, compile.pages);
 }

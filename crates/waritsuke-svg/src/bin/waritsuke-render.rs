@@ -1,7 +1,8 @@
 //! テスト用の記法の原稿を組み、ページごとの SVG を書き出す。
 //!
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
-//! `waritsuke-render --compile <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化）で組む。
+//! `waritsuke-render --compile[=strict] <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化）で組む。罰は
+//! `CompileStyle::Loose`（既定）か `Strict`。`strict` では、原稿の段落末尾処理（`widow`）が 0 なら 4 にする。
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
 //! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
@@ -9,7 +10,7 @@
 
 use std::path::Path;
 
-use waritsuke_core::{Engine, Mode};
+use waritsuke_core::{CompileStyle, Engine, Mode};
 use waritsuke_svg::{Outlines, page_svg};
 
 fn main() {
@@ -22,19 +23,26 @@ fn main() {
         regions(src, out);
         return;
     }
-    let compile = args.get(1).map(String::as_str) == Some("--compile");
-    let args = if compile { &args[1..] } else { &args[..] };
+    let style = match args.get(1).map(String::as_str) {
+        Some("--compile") => Some(CompileStyle::Loose),
+        Some("--compile=strict") => Some(CompileStyle::Strict),
+        _ => None,
+    };
+    let args = if style.is_some() { &args[1..] } else { &args[..] };
     let [_, src, out, rest @ ..] = args else {
-        eprintln!("使い方：waritsuke-render [--compile] <原稿> <出力のフォルダ> [カーソルの段落の番号]");
+        eprintln!("使い方：waritsuke-render [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]");
         std::process::exit(2);
     };
-    let mode = if compile {
-        Mode::Compile
-    } else {
-        Mode::Preview { focus: rest.first().map(|s| s.parse().expect("段落の番号")) }
+    let mode = match style {
+        Some(_) => Mode::Compile,
+        None => Mode::Preview { focus: rest.first().map(|s| s.parse().expect("段落の番号")) },
     };
-    let doc = load(src);
-    let mut engine = Engine::new();
+    let mut doc = load(src);
+    let style = style.unwrap_or(CompileStyle::Loose);
+    if doc.settings.rules.widow == 0 {
+        doc.settings.rules.widow = style.widow();
+    }
+    let mut engine = Engine::with_penalties(style.penalties());
     let t = std::time::Instant::now();
     let layout = engine.layout(&doc, mode);
     eprintln!("組版：{:?}、{} ページ", t.elapsed(), layout.pages.len());

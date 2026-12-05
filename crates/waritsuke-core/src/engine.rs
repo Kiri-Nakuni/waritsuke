@@ -52,6 +52,8 @@ pub struct Engine {
     paras: HashMap<u128, Cached<Para>>,
     breaks: HashMap<u128, Cached<Vec<usize>>>,
     generation: u64,
+    /// 文書全体最適化の罰（作るときに決める）。
+    penalties: crate::CompilePenalties,
 }
 
 struct Cached<T> {
@@ -60,8 +62,14 @@ struct Cached<T> {
 }
 
 impl Engine {
+    /// 文書全体最適化の罰を既定（[`crate::CompileStyle::Loose`]）にしたエンジン。
     pub fn new() -> Engine {
         Engine::default()
+    }
+
+    /// 文書全体最適化の罰を `penalties` にしたエンジン。罰は作った後には変えられない。
+    pub fn with_penalties(penalties: crate::CompilePenalties) -> Engine {
+        Engine { penalties, ..Engine::default() }
     }
 
     /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
@@ -651,8 +659,6 @@ impl Engine {
                 title_paras: &title_paras,
                 notes: &notes,
                 body,
-                lone_line: s.rules.lone_line,
-                empty_line: s.rules.empty_line,
             });
             *overrides.borrow_mut() = ends;
             pushes = Some(push);
@@ -1125,8 +1131,6 @@ struct CompileInput<'a, 'd> {
     title_paras: &'a [usize],
     notes: &'a crate::notes::Prepared,
     body: Piece,
-    lone_line: crate::LoneLine,
-    empty_line: u32,
 }
 
 impl Engine {
@@ -1181,7 +1185,7 @@ impl Engine {
             }));
             para_index.push(i);
         }
-        let plan = crate::compile::solve(&cx, &elems, inp.lone_line, inp.empty_line);
+        let plan = crate::compile::solve(&cx, &elems, &self.penalties);
         let ends = plan.ends.into_iter().map(|(k, ends)| (para_index[k], ends)).collect();
         (ends, plan.push)
     }
