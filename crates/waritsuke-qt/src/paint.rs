@@ -84,12 +84,12 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_selection(painter: *mut QPainter, rects: &[f64]);
 
-        /// 外部オブジェクトを描く：画像を縦横比を保って矩形に収め、矩形の枠を破線で描く。
+        /// 外部オブジェクトを描く：画像を縦横比を保って矩形に収める。`frames` なら矩形の枠を破線で描く（確認用）。
         ///
         /// # Safety
         ///
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
-        unsafe fn paint_objects(painter: *mut QPainter, objects: &[PaintObject]);
+        unsafe fn paint_objects(painter: *mut QPainter, objects: &[PaintObject], frames: bool);
 
         /// ページの領域の枠と名前を描く（確認用）。
         ///

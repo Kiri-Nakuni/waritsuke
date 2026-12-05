@@ -135,10 +135,12 @@ impl PagePaint {
         // SAFETY: 呼び出し側の約束。
         unsafe {
             paint_paper(painter, x, y, w, h);
-            paint_objects(painter, &self.under);
+            // 箱の枠は、領域を描くとき（確認用の表示）だけ。
+            let frames = !self.regions.is_empty();
+            paint_objects(painter, &self.under, frames);
             paint_runs(painter, &self.runs, &self.glyphs);
             paint_rules(painter, &self.rules);
-            paint_objects(painter, &self.over);
+            paint_objects(painter, &self.over, frames);
             paint_regions(painter, &self.regions);
         }
     }

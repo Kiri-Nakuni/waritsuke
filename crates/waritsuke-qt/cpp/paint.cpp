@@ -110,7 +110,7 @@ void paint_selection(QPainter* painter, rust::Slice<const double> rects)
     }
 }
 
-void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects)
+void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bool frames)
 {
     // パス → 読み込んだ画像（読めなければ空の画像）。
     static QHash<QString, QImage> images;
@@ -128,6 +128,9 @@ void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects)
             QRectF target(QPointF(), size);
             target.moveCenter(rect.center());
             painter->drawImage(target, *it);
+        }
+        if (!frames) {
+            continue;
         }
         painter->setPen(QPen(QColor(0x80, 0x80, 0x80), 0, Qt::DashLine));
         painter->setBrush(Qt::NoBrush);

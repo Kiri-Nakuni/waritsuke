@@ -28,8 +28,9 @@ void paint_selection(QPainter* painter, rust::Slice<const double> rects);
 struct PaintObject;
 struct PaintRegion;
 
-// 外部オブジェクトを描く：画像（パスごとにキャッシュする）を縦横比を保って矩形に収め、枠を破線で描く。
-void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects);
+// 外部オブジェクトを描く：画像（パスごとにキャッシュする）を縦横比を保って矩形に収める。`frames` なら枠を
+// 破線で描く（確認用）。
+void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bool frames);
 
 // ページの領域の枠と名前を描く（確認用）。
 void paint_regions(QPainter* painter, rust::Slice<const PaintRegion> regions);
