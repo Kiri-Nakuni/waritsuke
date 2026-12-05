@@ -3892,23 +3892,25 @@ fn anchors_and_page_refs() {
         columns: crate::Columns::default(),
     };
     let inline = |kind| Inline { kind, source: SourceSpan::default(), style: Default::default() };
-    let page_ref = |name: &str| {
+    let page_ref = |name: &str, format: Option<&str>| {
         inline(InlineKind::PageRef(PageRef {
             name: name.into(),
             width: Length::Zw(Scaled(2 * 65536)),
             align: LabelAlign::End,
             tcy: false,
+            format: format.map(Into::into),
             text: None,
         }))
     };
-    let blocks = |target: &str| {
+    let blocks_with = |target: &str, format: Option<&str>| {
         vec![
-            Block::Paragraph(para_of(vec![text("参照"), page_ref(target), text("頁")])),
+            Block::Paragraph(para_of(vec![text("参照"), page_ref(target, format), text("頁")])),
             Block::PageBreak(crate::PageBreak::Page),
             Block::PageBreak(crate::PageBreak::Page),
             Block::Paragraph(para_of(vec![text("前"), inline(InlineKind::Anchor("x".into())), text("的")])),
         ]
     };
+    let blocks = |target: &str| blocks_with(target, None);
     let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks("x") }, Mode::Preview { focus: None });
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
     let a = l.anchors.iter().find(|a| a.name == "x").expect("アンカー");
@@ -3920,6 +3922,11 @@ fn anchors_and_page_refs() {
     let (_, x_page, ..) = glyph_of(&l, "頁");
     assert!(x_ref > x_ka && x_ref < x_page);
     assert_eq!(x_page - x_ka, Sp(30 * 65536));
+    // 書式：ノンブルの番号を漢数字で。
+    let number = a.folio.expect("ノンブル").number;
+    let doc = Document { settings: s.clone(), blocks: blocks_with("x", Some("一")) };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    glyph_of(&l, &crate::format_number("一", number).1);
     // 参照先がない。
     let l = Engine::new().layout(&Document { settings: s, blocks: blocks("y") }, Mode::Preview { focus: None });
     assert!(l.diagnostics.iter().any(|d| d.message.contains("`y`")), "{:?}", l.diagnostics);

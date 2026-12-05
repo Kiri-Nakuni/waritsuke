@@ -42,7 +42,8 @@
 - 浮動体の強制排出 `Block::FloatBarrier`（テスト用の記法の `\floatbarrier`）。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
-  `\pageref`。
+  `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける
+  （`format_number`。漢数字・ローマ数字・欧字・丸数字）。
 - 回り込む浮動体の横には、行長を決め直せない要素（見出し・引用・タブのある段落など）を置かず、浮動体の占める行の
   後ろから置く。
 - 図版の前後に本文が数行だけ挟まるときの罰 `Rules::figure_lines`（`FigureLines`、文書全体最適化。テスト用の記法の

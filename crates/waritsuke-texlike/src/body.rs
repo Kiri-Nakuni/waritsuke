@@ -881,7 +881,7 @@ pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<Paragra
     Ok(style)
 }
 
-/// `\pageref[width=3zw, align=center, tcy=false]{名前}` を読む。
+/// `\pageref[width=3zw, align=center, tcy=false, format=第1頁]{名前}` を読む。
 fn page_ref(name: &str, opts: &str) -> Result<PageRef, String> {
     if name.is_empty() {
         return Err("`\\pageref` の名前が空".into());
@@ -891,6 +891,7 @@ fn page_ref(name: &str, opts: &str) -> Result<PageRef, String> {
         width: Length::Zw(Scaled(3 * 65536)),
         align: LabelAlign::Center,
         tcy: false,
+        format: None,
         text: None,
     };
     let mut seen = Vec::new();
@@ -919,6 +920,12 @@ fn page_ref(name: &str, opts: &str) -> Result<PageRef, String> {
                     "false" => false,
                     _ => return Err(format!("`tcy` は `true`・`false` のどちらか：`{value}`")),
                 }
+            }
+            "format" => {
+                if !value.chars().any(|c| waritsuke_core::NUMBER_TOKENS.contains(&c)) {
+                    return Err(format!("`format` に番号の字（`1`・`a`・`A`・`i`・`I`・`一`・`①`）がない：`{value}`"));
+                }
+                r.format = Some(value.into());
             }
             _ => return Err(format!("`\\pageref` の知らないキー：`{key}`")),
         }

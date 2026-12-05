@@ -510,6 +510,9 @@ pub struct PageRef {
     pub width: Length,
     pub align: LabelAlign,
     pub tcy: bool,
+    /// 番号の書式（[`crate::format_number`]：`第1頁`・`p.i` など）。番号はノンブルの番号（ノンブルのないページは
+    /// 先頭からの順）。`None` ならノンブルの字をそのまま使う。
+    pub format: Option<String>,
     /// 入れる番号の字。組版のエンジンが参照を解決して入れる（入力では `None`）。
     pub text: Option<String>,
 }

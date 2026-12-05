@@ -1091,10 +1091,15 @@ fn label_and_pageref() {
             width: Length::Zw(Scaled(2 * 65536)),
             align: LabelAlign::End,
             tcy: false,
+            format: None,
             text: None,
         })
     );
-    for bad in ["\\label{}", "\\pageref{}", "\\pageref[align=left]{x}", "\\pageref[foo=1]{x}"] {
+    let b = body("\\pageref[format=第一頁]{x}");
+    assert!(matches!(&b[0][0], InlineKind::PageRef(r) if r.format.as_deref() == Some("第一頁")));
+    for bad in
+        ["\\label{}", "\\pageref{}", "\\pageref[align=left]{x}", "\\pageref[foo=1]{x}", "\\pageref[format=頁]{x}"]
+    {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }

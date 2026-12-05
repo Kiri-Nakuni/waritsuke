@@ -20,6 +20,7 @@ mod jlreq;
 mod length;
 mod line;
 mod notes;
+mod numbering;
 mod page;
 mod para;
 mod parallel;
@@ -47,6 +48,7 @@ pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
+pub use numbering::{NUMBER_TOKENS, format_number};
 pub use settings::{
     Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
     FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,

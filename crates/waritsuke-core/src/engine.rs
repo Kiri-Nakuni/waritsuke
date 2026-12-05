@@ -99,7 +99,15 @@ impl Engine {
         visit_inlines(&mut resolved, &mut |k| {
             if let InlineKind::PageRef(r) = k {
                 r.text = Some(match first.anchors.iter().find(|a| a.name == r.name) {
-                    Some(a) => a.folio.map_or_else(|| (a.page + 1).to_string(), |f| f.label()),
+                    Some(a) => match (&r.format, a.folio) {
+                        (Some(format), folio) => {
+                            let (before, number, after) =
+                                crate::format_number(format, folio.map_or(a.page as u32 + 1, |f| f.number));
+                            format!("{before}{number}{after}")
+                        }
+                        (None, Some(f)) => f.label(),
+                        (None, None) => (a.page + 1).to_string(),
+                    },
                     None => {
                         missing.push(r.name.clone());
                         "??".into()
