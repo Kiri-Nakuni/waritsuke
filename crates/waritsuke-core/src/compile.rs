@@ -7,6 +7,10 @@
 //! そのまま置かれる。ページの通し番号は状態に持たず、偶奇だけを持つ（[`PageState::key`]。研究の D5：
 //! 条件と費用はページの偶奇だけで決まる）。
 //!
+//! 段落の行数は、段落最適化の行数から [`crate::CompilePenalties::looseness`] 行までしか増減させない（段落の変種の
+//! 制限）。制限しないと、和文はほぼどの字の後ろでも改行でき、詰め・空けで収まる行末も多いので、段落ごとの行数の
+//! 揺れが積み重なって、同じ箱の位置に段の中のほぼすべての行の位置の状態ができる（状態の数が行数倍になる）。
+//!
 //! 費用は、行の費用（段落最適化と同じ demerits）、孤立行の罰、段を移ったときに残した空き行の罰（どちらも [`crate::CompilePenalties`]）の和。改ページの
 //! 指定による空きと、文書の最後のページの空きには罰を課さない（JLReq §4.1.5）。費用の等しい解の中では、先に
 //! 見つけたもの（行の終わりの小さい順、送らない方を先に調べる）を選ぶ。
@@ -83,6 +87,9 @@ struct Node {
     /// 前の行の状態（段落の中だけ）と、段落の中の行の番号（2 以上は 2）。
     prev: usize,
     line_no: u8,
+    /// 段落の中で置いた行の数と、そのうち回り込む浮動体に行長を削られた行の数（段落の変種の制限に使う）。
+    para_lines: u16,
+    cut_lines: u16,
 }
 
 /// 同じ進み具合（要素の番号、行の始まりの箱）の状態の表。並びは見つけた順。
@@ -125,15 +132,17 @@ pub(crate) fn solve(
         state: Some(PageState::default()),
         prev: line::FIRST_STATE,
         line_no: 0,
+        para_lines: 0,
+        cut_lines: 0,
     }];
     let mut buckets: BTreeMap<(usize, usize), Bucket> = BTreeMap::new();
     buckets.entry((0, 0)).or_default().order.push(0);
     let mut best: Option<usize> = None;
     while let Some(((k, b), bucket)) = buckets.pop_first() {
         for id in bucket.order {
-            let (cost, state, prev, line_no) = {
+            let (cost, state, prev, line_no, para_lines, cut_lines) = {
                 let n = &mut nodes[id];
-                (n.cost, n.state.take().expect("展開していない"), n.prev, n.line_no)
+                (n.cost, n.state.take().expect("展開していない"), n.prev, n.line_no, n.para_lines, n.cut_lines)
             };
             let Some(elem) = elems.get(k) else {
                 // 文書の終わり：置き待ちの浮動体を置き、参照からの距離の罰を足す。
@@ -185,6 +194,8 @@ pub(crate) fn solve(
                             state: Some(st),
                             prev: line::FIRST_STATE,
                             line_no: 0,
+                            para_lines: 0,
+                            cut_lines: 0,
                         };
                         push_node(&mut nodes, (k + 1, 0), node);
                     }
@@ -213,8 +224,20 @@ pub(crate) fn solve(
                             .unwrap_or(candidates[0]);
                         candidates = vec![pick];
                     }
+                    let cut = cut_lines + u16::from(measure != pe.measure);
                     for c in candidates {
                         let final_line = c.last + 1 == n;
+                        // 段落の変種：この行までの行数が、段落最適化でこの箱を含む行までの行数から `looseness` 行
+                        // （と行長を削られた行の数）より離れる行は調べない。
+                        if choices == Choices::All && !pe.optimal.is_empty() {
+                            let m = i64::from(para_lines) + 1;
+                            let j =
+                                pe.optimal.iter().position(|&e| e >= c.last).unwrap_or(pe.optimal.len() - 1) as i64 + 1;
+                            let j = if final_line { pe.optimal.len() as i64 } else { j };
+                            if (m - j).abs() > i64::from(penalties.fixed.looseness) + i64::from(cut) {
+                                continue;
+                            }
+                        }
                         let demerits = if c.demerits == OVERFULL {
                             OVERFULL
                         } else {
@@ -248,6 +271,8 @@ pub(crate) fn solve(
                                 state: Some(st),
                                 prev: if final_line { line::FIRST_STATE } else { c.state },
                                 line_no: if final_line { 0 } else { (line_no + 1).min(2) },
+                                para_lines: if final_line { 0 } else { para_lines + 1 },
+                                cut_lines: if final_line { 0 } else { cut },
                             };
                             push_node(&mut nodes, to, node);
                         }

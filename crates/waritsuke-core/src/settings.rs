@@ -804,6 +804,9 @@ pub struct CompilePenalties {
     pub empty_line: u32,
     /// 天地の浮動体を、参照の位置の見開きより一つ後ろの見開きに置くごと。
     pub float_away: u32,
+    /// 段落の変種の制限：段落の行数を、段落最適化の行数から何行まで増やし・減らしてよいか（TeX の looseness に
+    /// 当たる。回り込む浮動体に行長を削られた行の数だけ広げる）。大きいほど調べる組み方が増え、時間がかかる。
+    pub looseness: u8,
 }
 
 impl Default for CompilePenalties {
@@ -815,10 +818,10 @@ impl Default for CompilePenalties {
 /// 文書全体最適化の罰の既定の組み合わせ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompileStyle {
-    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000、浮動体を次の見開きへ送る罰 5000（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
+    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000、浮動体を次の見開きへ送る罰 5000、段落の行数の増減 2 行まで（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
     /// 出ないよう、段落末尾処理を [`CompileStyle::widow`]（4 字）にして使う。
     Strict,
-    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150、浮動体を次の見開きへ送る罰 5000。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
+    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150、浮動体を次の見開きへ送る罰 5000、段落の行数の増減 1 行まで。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
     /// 埋めるための組み直しはほとんど起きず、改行は段落最適化とほぼ同じになる。段落末尾処理は 0。
     Loose,
 }
@@ -827,9 +830,11 @@ impl CompileStyle {
     pub fn penalties(self) -> CompilePenalties {
         match self {
             CompileStyle::Strict => {
-                CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000, float_away: 5000 }
+                CompilePenalties { lone_first: 3250, lone_last: 3250, empty_line: 3000, float_away: 5000, looseness: 2 }
             }
-            CompileStyle::Loose => CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150, float_away: 5000 },
+            CompileStyle::Loose => {
+                CompilePenalties { lone_first: 0, lone_last: 0, empty_line: 150, float_away: 5000, looseness: 1 }
+            }
         }
     }
 
