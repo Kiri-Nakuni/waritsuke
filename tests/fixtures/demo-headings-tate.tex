@@ -1,0 +1,63 @@
+---
+direction = tate
+fontsize = 13Q
+chars = 24
+lines = 14
+baselineskip = 22H
+paper = 128mm x 182mm
+head = 20mm
+gutter = 18mm
+foliopos = foreedge-bottom
+folio = kanji
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading1 = family=gothic, weight=bold
+heading2 = family=gothic
+heading4 = form=runin, size=1, family=gothic
+heading5 = form=cutin, size=1, lines=3, family=gothic
+---
+\begin{titlepage}[kind=full]
+\heading{level=1, size=2}見出しの見本\subtitle{縦組の別行・同行・窓見出し}
+
+\blankline[2]
+
+\para{align=center}割付文庫
+\end{titlepage}
+
+\heading{level=1}第一章　別行見出し\subtitle{行取りと副題}
+
+大見出しは五行取り、中見出しは三行取り、小見出しは二行取りで組む。見出しは行取りの中央に置き、副題は主見出しの後ろに主見出しの字の大きさの二分を空けて、主見出しと一体で中央に置く。
+
+\heading{level=2, afterlines=2}一　続けて掲げる見出し
+
+\heading{level=3}（一）小見出し
+
+すぐ前が見出しのときは afterlines の行取りに替えて、単独で掲げたときと見た目の空きを揃える。
+
+\heading{level=2, lines=1}行取りに収まらない長い見出しは、行取りを増やさずに始めにそろえる
+
+本文の行は見出しの行取りの後ろから始まる。
+
+\nofolio
+\newpage[recto]
+
+\heading{level=1, punct=quarter}第二章　「同行見出し」と「窓見出し」
+
+\heading{level=4}同行見出し
+
+同行見出しは、後ろの段落の先頭に置いて、本文との間を全角空ける。行取りは使わない。
+
+\heading{level=5}窓見出し
+
+窓見出しは、段落の先頭に二分下げて置き、本文を回り込ませる。見出しの行数は字数で決まり、六字までは一行、二十字までは二行になる。本文はその分だけ行頭を下げて組まれ、行取りの行を過ぎると行頭に戻る。
+
+\heading{level=5, textlines=3, lines=4}三行に分ける窓見出しの例
+
+見出しの行数は textlines で、取る行数は lines で指定する。見出しの行が行取りに収まらなければ、行取りの始めにそろえて後ろの本文に重ねる。ここは本文を長めに書いて、回り込みの後で行頭に戻る様子を見る。

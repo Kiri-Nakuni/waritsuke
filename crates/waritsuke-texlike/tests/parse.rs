@@ -704,11 +704,13 @@ fn inline_styles() {
 
 #[test]
 fn front_matter_faces() {
-    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\n---\n本文";
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\nface = rm ja bold b.otf\n---\n本文";
     let f = doc(src).settings.fonts;
-    assert_eq!(f.faces.len(), 2);
+    assert_eq!(f.faces.len(), 3);
     assert_eq!(f.faces[0].font.bytes(), b"S:700:false");
     assert_eq!(f.faces[1].family, "sans");
+    // `rm` は主のファミリー（名前が空）。
+    assert_eq!(f.faces[2].family, "");
 }
 
 #[test]

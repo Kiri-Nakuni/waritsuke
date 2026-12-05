@@ -65,6 +65,8 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtu
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
 ```
 
+機能ごとの見本の原稿は [tests/fixtures](tests/fixtures/README.md) にある。
+
 テストの一部は実際のフォント（既定は TeX Live の原ノ味明朝と TeX Gyre Termes）を使う。別のフォントを使うときは
 `WARITSUKE_TEST_JA_FONT`・`WARITSUKE_TEST_LATIN_FONT` にパスを指定する。フォントがなければそのテストは飛ばす。
 

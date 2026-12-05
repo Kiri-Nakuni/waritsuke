@@ -1,0 +1,60 @@
+---
+direction = tate
+fontsize = 13Q
+chars = 26
+lines = 16
+baselineskip = 22H
+paper = 128mm x 182mm
+head = 20mm
+gutter = 18mm
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading2 = family=gothic, lines=2
+---
+\heading{level=2}ルビ
+
+\ruby{山茶花}{さざんか}はグループルビ、\ruby{親子}{おや|こ}はモノルビ、\ruby{東京}{とう/きょう}は熟語ルビ。\ruby[kata]{目}{め}は肩付きの指定。
+
+\heading{level=2}縦中横・割注・圏点・字取り
+
+平成\tatechuyoko{31}年\tatechuyoko{4}月\tatechuyoko{30}日、縦中横の中のルビ\tatechuyoko{1\ruby{2}{に}}と添え字\tatechuyoko{H_2O}。割注は（\warichu{本文の半分の大きさの字を二行に組み、行をまたいで分けられる}）のように書く。\kenten{圏点}は約物には\kenten{付けない。}字取りは\jidori{4zw}{目次}と\jidori{4zw}{序}。
+
+\heading{level=2}振分け
+
+登場は\furiwake[open=｛, close=｝, bracketwidth=0.5]{上手より\ruby{太郎}{たろう}|下手より\ruby{花子}{はなこ}/と次郎}の順。\furiwake[fontsize=0.6zw]{甲|乙}は括弧なし、\furiwake[lines=1]{甲|乙|丙}は一行取りで前後に重ねる。括弧を画像にすると\furiwake[openimage=images/bracket.png, closeimage=images/bracket.png, bracketwidth=0.4]{左|右}となる。
+
+\heading{level=2}添え字
+
+面積は\tatechuyoko{m^2}、水は H_2O、同位体は ^^{14}__6C、x^1_2 と x^1{}_2 の違い、\sup{m}{2}と\sub{H}{2}と\subsup{x}{i}{2}。
+
+\heading{level=2}書体と空き
+
+\textbf{太字}、\textgt{ゴシック}、\textstyle{family=gothic, weight=bold}{太いゴシック}、\textit{italic} \textsf{sans} \textstyle{family=sans, weight=bold}{bold sans}、\textstyle{size=1.2}{大きめ}、\raise{0.3zw}{上げる}、空き\kern{1zw}一字。強制空白は A\ B、エスケープは \{ \} \| \/ \\ \^ \_。
+
+\noindent 字下げしない段落。行の途中で\newline 強制改行する。
+
+\para{align=center}中央にそろえる
+
+\para{align=end}行末にそろえる
+
+\para{start=2zw, end=1zw, first=0zw}二字下げ一字上げの段落は、すべての行の行頭が二字下がり、行末が一字上がる。長く書いて折り返す。
+
+\para{align=distribute}均等割り
+
+\begin{quote}[size=0.8, start=2zw]
+引用は字を小さくし、行間を狭め、全体を二字下げて組む。The quick brown fox jumps over the lazy dog.
+\end{quote}
+
+引用の後ろの本文。\par
+空き行は\blankline 一行を空ける。
+
+\blankline[2]
+
+二行空けた後の段落。

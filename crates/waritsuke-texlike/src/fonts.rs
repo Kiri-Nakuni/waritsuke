@@ -115,7 +115,9 @@ pub(crate) fn parse_face(value: &str) -> Result<FaceSpec, String> {
         *w = weight.0;
         *italic = shape != FontShape::Upright;
     }
-    Ok(FaceSpec { family: family.to_owned(), script, weight, width, shape, font })
+    // `rm` は主のファミリー（`jafont`・`font` と同じ、名前の空のファミリー。`\textstyle` の `family=rm` と同じ）。
+    let family = if family == "rm" { String::new() } else { family.to_owned() };
+    Ok(FaceSpec { family, script, weight, width, shape, font })
 }
 
 /// 先頭の空白で区切った語と、その後ろ（前の空白を除く）。

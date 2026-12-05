@@ -1,0 +1,40 @@
+---
+direction = yoko
+fontsize = 10pt
+chars = 30
+lines = 24
+baselineskip = 17pt
+paper = 148mm x 210mm
+head = 22mm
+gutter = 20mm
+foliopos = center-bottom
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading2 = family=gothic, lines=2
+---
+\overlay[anchor=paper, plane=under, repeat=true, name=tone]{images/paper-tone.png}
+\overlay[anchor=textblock, left=textblock.left, width=30mm, bottom=textblock.top-2mm, height=7mm, repeat=true, name=banner, alt=柱の飾り]{images/banner.png}
+\heading{level=2}外部オブジェクト
+
+行の中の外部オブジェクトは\object[lines=1, length=1zw, alt=丸]{images/figure.png}のように一字分の箱になる。二行分の\object[lines=2, length=2zw, alt=二行の丸]{images/figure.png}は、行送りを広げて行に入れる。
+
+\object[lines=4, length=6zw, wrap=around, alt=回り込みの図, name=fig]{images/figure.png}回り込ませるオブジェクトは段落の先頭に置き、二行目から四行目までの行を箱の幅だけ下げて、本文を回り込ませる。回り込ませる行はページで分けない。五行目からは行頭に戻る。ここは長めに書いて、行頭に戻る様子を見る。The quick brown fox jumps over the lazy dog.
+
+\overlay[anchor=fig, width=3zw, height=3zw, plane=over, above=tone, alt=図に重ねる丸]{images/figure.png}
+名前を付けたオブジェクトの箱に重ねて描くこともできる。
+
+\blockobject[lines=5, length=12zw, align=center, alt=ブロックの図]{images/figure.png}
+ブロックのオブジェクトは段落のように五行を取り、中央にそろえる。
+
+\blockobject[lines=3, length=8zw, align=end, alt=行末の図]{images/figure.png}
+\endoverlay{banner}
+\newpage
+
+このページから柱の飾りは描かない（\textgt{endoverlay}）。地の色は後ろの全ページに描き続ける。
