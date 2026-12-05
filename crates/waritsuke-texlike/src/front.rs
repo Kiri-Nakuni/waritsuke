@@ -128,6 +128,7 @@ struct Raw {
     widow: Option<u32>,
     lone_first: Option<u32>,
     lone_last: Option<u32>,
+    empty_line: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
@@ -396,6 +397,11 @@ impl Raw {
                 value.parse::<u32>().map_err(|_| err(format!("`{key}` は 0 以上の整数：`{value}`")))?,
                 dup,
             ),
+            "emptyline" => put(
+                &mut self.empty_line,
+                value.parse::<u32>().map_err(|_| err(format!("`emptyline` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
             "widow" => put(
                 &mut self.widow,
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
@@ -649,6 +655,7 @@ impl Raw {
                     first: self.lone_first.unwrap_or(waritsuke_core::LoneLine::default().first),
                     last: self.lone_last.unwrap_or(waritsuke_core::LoneLine::default().last),
                 },
+                empty_line: self.empty_line.unwrap_or(3000),
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
                 connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),

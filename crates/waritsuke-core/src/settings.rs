@@ -229,6 +229,9 @@ pub struct Rules {
     /// （`first`）と、段落の最終行だけが次の段へ出るとき（`last`）。行の費用（段落最適化の demerits、
     /// 調整のない行で 100、悪い行で 1 万程度）と同じ尺度。既定は 10000。
     pub lone_line: LoneLine,
+    /// 文書全体最適化の、段を移るときに残した空き行一行の罰（改ページの指定による空きと最後のページには課さない）。
+    /// 孤立行の罰（[`Rules::lone_line`]）と同じ尺度。既定は 3000。
+    pub empty_line: u32,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
     /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
@@ -408,6 +411,7 @@ impl Default for Rules {
             tatechuyoko: TcyFit::default(),
             widow: 0,
             lone_line: LoneLine::default(),
+            empty_line: 3000,
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
