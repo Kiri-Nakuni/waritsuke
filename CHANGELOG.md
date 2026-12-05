@@ -53,6 +53,10 @@
 - 天地の浮動体の版面の辺からの位置 `Float::offset`（`FloatOffset`：天地の辺から・寄せた側の辺から。JLReq §4.3.5）。
   負なら版面の外（裁ち切りの側）へずらし、本文の避ける範囲もずらした分だけ変わる。テスト用の記法の
   `headoffset`・`sideoffset`。
+- 位置に依存する文言（要件 §3.7.1）：`InlineKind::PlaceRef`（`PlaceRef`）。参照先が同じページの前・後ろ、同じ見開きの
+  別のページ、別の見開きのどこにあるかで候補の文言を選ぶ。文言の幅が変われば組み直し、選び直すのは二度まで（定まら
+  なければ診断）。アンカーの位置 `AnchorPlace` に段と版面の中の位置 `column`・`offset` を足した。テスト用の記法の
+  `\placeref`。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

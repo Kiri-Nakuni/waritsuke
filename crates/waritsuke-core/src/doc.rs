@@ -554,6 +554,33 @@ pub struct PageRef {
     pub text: Option<String>,
 }
 
+/// 位置に依存する文言（JLReq の要件 §3.7.1：「上図」「下図」「右図」「左図」「次ページの図」など）：参照先
+/// （アンカー、名前の付いた外部オブジェクト）が、この参照の位置から見てどこに置かれたかで、候補の文言から一つを
+/// 選んで本文の字として組む。
+///
+/// - 同じページ：版面の行送り方向の位置で、参照の位置より前（横組は上、縦組は右）なら `before`、後ろなら `after`。
+/// - 同じ見開きの別のページ：参照の位置より前のページなら `spread_before`、後ろなら `spread_after`。
+/// - 別の見開き：前なら `earlier`、後ろなら `later`。
+///
+/// 省いた候補は、見開きの候補は別の見開きの候補に、別の見開きの候補は同じページの候補に代える。参照先がなければ
+/// `after`（診断を返す）。この参照の位置は名前 `name` のアンカーになる（[`crate::Layout::anchors`]）。
+///
+/// 組版のエンジンは、一度組んだ結果から文言を選び、選んだ文言で組み直す。候補の幅が違えば行分割と参照先の位置が
+/// 変わりうるので、選び直して組み直すのは二度まで。それでも選んだ文言と組んだ結果が合わなければ、診断を返す。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlaceRef {
+    pub name: String,
+    pub target: String,
+    pub before: String,
+    pub after: String,
+    pub spread_before: Option<String>,
+    pub spread_after: Option<String>,
+    pub earlier: Option<String>,
+    pub later: Option<String>,
+    /// 組む文言。組版のエンジンが選んで入れる（入力では `None`、そのときは `after` で組む）。
+    pub text: Option<String>,
+}
+
 /// 箇条書きのラベル（「・」「1.」「(a)」、画像など）。段落の全行を、字下げ（[`ParagraphStyle::start_indent`]）に
 /// 加えて `width + gap` だけ下げ、1 行目の前の、幅 `width` の欄にラベルを置く。ラベルが欄より長ければ、ラベルの
 /// 後ろに `gap` を空けて 1 行目の本文を後ろへ送る（2 行目以降は変えない）。ラベルの中では改行せず、ラベルだけを
@@ -804,6 +831,8 @@ pub enum InlineKind {
     Anchor(String),
     /// ページ参照（[`PageRef`]）。
     PageRef(PageRef),
+    /// 位置に依存する文言（[`PlaceRef`]）。
+    PlaceRef(PlaceRef),
     /// 箇条書きのラベル（[`ListLabel`]）。段落の先頭に置く（ほかの位置では無視して診断を返す）。
     ListLabel(ListLabel),
     /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある

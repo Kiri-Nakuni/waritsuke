@@ -28,6 +28,9 @@ pub struct AnchorPlace {
     /// ページの番号（0 始まり）と、そのページのノンブル（ページなしのモードでは `None`）。
     pub page: usize,
     pub folio: Option<Folio>,
+    /// 段の番号と、版面の行送り方向の始まりからの位置（行・外部オブジェクトの始まり）。
+    pub column: usize,
+    pub offset: crate::Sp,
 }
 
 impl Layout {

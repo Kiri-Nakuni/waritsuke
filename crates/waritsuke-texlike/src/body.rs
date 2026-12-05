@@ -27,8 +27,9 @@
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note, NoteKind,
-    Object, PageBreak, PageRef, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled,
-    ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Object, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
+    Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage,
+    TitlePageKind,
 };
 
 use crate::ParseError;
@@ -437,6 +438,16 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let name = read_arg(sc, false)?.pieces.concat();
             let r = page_ref(name.trim(), opts.as_deref().unwrap_or("")).map_err(|m| ParseError::new(at, sc.pos, m))?;
             b.push_inline(InlineKind::PageRef(r), span(at, sc.pos), Some('0'), Some('0'));
+            Ok(())
+        }
+        "placeref" => {
+            let opts = read_option(sc)?;
+            let target = read_arg(sc, false)?.pieces.concat();
+            // 参照の位置のアンカーの名前は、原稿の中の位置から作る（一つの原稿の中で重ならない）。
+            let r = place_ref(&format!("#placeref@{at}"), target.trim(), opts.as_deref().unwrap_or(""))
+                .map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (first, last) = (r.after.chars().next(), r.after.chars().last());
+            b.push_inline(InlineKind::PlaceRef(r), span(at, sc.pos), first, last);
             Ok(())
         }
         "tab" => {
@@ -956,6 +967,48 @@ fn page_ref(name: &str, opts: &str) -> Result<PageRef, String> {
             }
             _ => return Err(format!("`\\pageref` の知らないキー：`{key}`")),
         }
+    }
+    Ok(r)
+}
+
+/// `\placeref[before=上図, after=下図, spreadbefore=…, spreadafter=…, earlier=…, later=次ページの図]{参照先}` を読む。
+fn place_ref(name: &str, target: &str, opts: &str) -> Result<PlaceRef, String> {
+    if target.is_empty() {
+        return Err("`\\placeref` の参照先が空".into());
+    }
+    let mut r = PlaceRef {
+        name: name.into(),
+        target: target.into(),
+        before: String::new(),
+        after: String::new(),
+        spread_before: None,
+        spread_after: None,
+        earlier: None,
+        later: None,
+        text: None,
+    };
+    let mut seen = Vec::new();
+    for item in opts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim().to_string());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "before" => r.before = value,
+            "after" => r.after = value,
+            "spreadbefore" => r.spread_before = Some(value),
+            "spreadafter" => r.spread_after = Some(value),
+            "earlier" => r.earlier = Some(value),
+            "later" => r.later = Some(value),
+            _ => return Err(format!("`\\placeref` の知らないキー：`{key}`")),
+        }
+    }
+    if r.before.is_empty() || r.after.is_empty() {
+        return Err("`\\placeref` には `before` と `after` が要る".into());
     }
     Ok(r)
 }

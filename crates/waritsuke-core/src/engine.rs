@@ -87,41 +87,39 @@ impl Engine {
 
     /// 文書を組み、ページありのモードでは、各ページに組み込みのノンブルと `decorate` の飾り（柱など）を描く。
     ///
-    /// ページ参照（[`crate::PageRef`]）のある文書は二度組む：一度目でアンカーのページを求め、二度目に番号の字を
-    /// 入れる。参照の箱の幅は番号によらないので、二度目の組み方は一度目と同じ。
+    /// ページ参照（[`crate::PageRef`]）・位置に依存する文言（[`crate::PlaceRef`]）のある文書は、組んだ結果のアンカーの
+    /// 位置から番号の字と文言を決めて組み直す。ページ参照の箱の幅は番号によらないので、組み方は変わらない。文言の
+    /// 幅が変われば組み方も変わりうるので、決め直した文言が前と同じになるまで、組み直すのは三度まで（文言を選び
+    /// 直すのは二度まで）。最後の結果から決めた文言が組んだ文言と違えば、診断を返す。
     pub fn layout_with(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
         if !has_unresolved_refs(doc) {
             return self.layout_once(doc, mode, decorate);
         }
-        let first = self.layout_once(doc, mode, decorate);
-        let mut resolved = doc.clone();
+        let mut current = doc.clone();
+        let mut layout = self.layout_once(&current, mode, decorate);
         let mut missing = Vec::new();
-        visit_inlines(&mut resolved, &mut |k| {
-            if let InlineKind::PageRef(r) = k {
-                r.text = Some(match first.anchors.iter().find(|a| a.name == r.name) {
-                    Some(a) => match (&r.format, a.folio) {
-                        (Some(format), folio) => {
-                            let (before, number, after) =
-                                crate::format_number(format, folio.map_or(a.page as u32 + 1, |f| f.number));
-                            format!("{before}{number}{after}")
-                        }
-                        (None, Some(f)) => f.label(),
-                        (None, None) => (a.page + 1).to_string(),
-                    },
-                    None => {
-                        missing.push(r.name.clone());
-                        "??".into()
-                    }
-                });
+        for _ in 0..3 {
+            missing.clear();
+            if !resolve_refs(&mut current, &layout, &mut missing) {
+                break;
             }
-        });
-        let mut layout = self.layout_once(&resolved, mode, decorate);
+            layout = self.layout_once(&current, mode, decorate);
+        }
+        let unsettled = resolve_refs(&mut current.clone(), &layout, &mut Vec::new());
+        missing.sort();
         missing.dedup();
-        for name in missing {
+        for (kind, name) in missing {
             layout.diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Input,
                 source: SourceSpan::default(),
-                message: format!("ページ参照の参照先 `{name}` がない"),
+                message: format!("{kind}の参照先 `{name}` がない"),
+            });
+        }
+        if unsettled {
+            layout.diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::Input,
+                source: SourceSpan::default(),
+                message: "位置に依存する文言が定まらない（選んだ文言で組むと、参照先の位置が変わる）".into(),
             });
         }
         layout
@@ -832,34 +830,42 @@ impl Engine {
         // アンカーと名前の付いたブロックの外部オブジェクトの置かれたページ（同じ名前は最初のもの）。
         let mut anchors: Vec<crate::AnchorPlace> = Vec::new();
         {
-            let mut add = |name: &str, page: usize| {
+            let mut add = |name: &str, at: &Placed| {
                 if !anchors.iter().any(|a| a.name == name) {
-                    anchors.push(crate::AnchorPlace { name: name.into(), page, folio: geometry.folio(page) });
+                    anchors.push(crate::AnchorPlace {
+                        name: name.into(),
+                        page: at.page,
+                        folio: geometry.folio(at.page),
+                        column: at.column,
+                        offset: at.start,
+                    });
                 }
             };
-            let in_lines = |i: usize, sets: &[&SetLine], page: usize, add: &mut dyn FnMut(&str, usize)| {
+            let in_lines = |i: usize, sets: &[&SetLine], at: &Placed, add: &mut dyn FnMut(&str, &Placed)| {
                 let para = &self.paras[&keys[i].0].value;
                 for &(idx, u) in &para.anchors {
-                    if sets.iter().any(|set| (set.start..=set.last).contains(&u))
-                        && let InlineKind::Anchor(name) = &paragraphs[i].0.inlines[idx as usize].kind
-                    {
-                        add(name, page);
+                    if sets.iter().any(|set| (set.start..=set.last).contains(&u)) {
+                        match &paragraphs[i].0.inlines[idx as usize].kind {
+                            InlineKind::Anchor(name) => add(name, at),
+                            InlineKind::PlaceRef(r) => add(&r.name, at),
+                            _ => {}
+                        }
                     }
                 }
             };
             for (row, at) in rows.iter().zip(placed) {
                 match row {
-                    Row::Line(i, set) => in_lines(*i, &[set], at.page, &mut add),
-                    Row::Lines(i, sets) => in_lines(*i, &sets.iter().collect::<Vec<_>>(), at.page, &mut add),
+                    Row::Line(i, set) => in_lines(*i, &[set], at, &mut add),
+                    Row::Lines(i, sets) => in_lines(*i, &sets.iter().collect::<Vec<_>>(), at, &mut add),
                     Row::Heading { para, lines, sub } => {
-                        in_lines(*para, &lines.iter().collect::<Vec<_>>(), at.page, &mut add);
+                        in_lines(*para, &lines.iter().collect::<Vec<_>>(), at, &mut add);
                         if let Some((j, sub_lines)) = sub {
-                            in_lines(*j, &sub_lines.iter().collect::<Vec<_>>(), at.page, &mut add);
+                            in_lines(*j, &sub_lines.iter().collect::<Vec<_>>(), at, &mut add);
                         }
                     }
                     Row::Object(o) => {
                         if let Some(name) = &o.object.name {
-                            add(name, at.page);
+                            add(name, at);
                         }
                     }
                     Row::Blank => {}
@@ -1393,11 +1399,76 @@ fn adjustable(para: &Para, in_title: bool) -> bool {
     para.run_around.is_none() && para.tabs.is_none() && !para.units.is_empty() && !in_title
 }
 
+/// 組んだ結果 `layout` のアンカーから、ページ参照の番号の字と位置に依存する文言を決めて `doc` に入れる。前と
+/// 違うものがあれば `true`。参照先のないものは `missing` に（種類、名前）を足す。
+fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static str, String)>) -> bool {
+    let find = |name: &str| layout.anchors.iter().find(|a| a.name == name);
+    let spread = |page: usize| layout.pages.get(page).and_then(|p| p.place).map_or(page, |p| p.number as usize / 2);
+    let mut changed = false;
+    visit_inlines(doc, &mut |k| {
+        let text = match k {
+            InlineKind::PageRef(r) => match find(&r.name) {
+                Some(a) => match (&r.format, a.folio) {
+                    (Some(format), folio) => {
+                        let (before, number, after) =
+                            crate::format_number(format, folio.map_or(a.page as u32 + 1, |f| f.number));
+                        format!("{before}{number}{after}")
+                    }
+                    (None, Some(f)) => f.label(),
+                    (None, None) => (a.page + 1).to_string(),
+                },
+                None => {
+                    missing.push(("ページ参照", r.name.clone()));
+                    "??".into()
+                }
+            },
+            InlineKind::PlaceRef(r) => match (find(&r.name), find(&r.target)) {
+                (Some(at), Some(t)) => {
+                    let ahead = (t.page, t.offset) < (at.page, at.offset);
+                    let pick = |near: &Option<String>, far: &Option<String>, page: &String| {
+                        near.as_ref().or(far.as_ref()).unwrap_or(page).clone()
+                    };
+                    if t.page == at.page {
+                        if t.offset < at.offset { r.before.clone() } else { r.after.clone() }
+                    } else if spread(t.page) == spread(at.page) {
+                        if ahead {
+                            pick(&r.spread_before, &r.earlier, &r.before)
+                        } else {
+                            pick(&r.spread_after, &r.later, &r.after)
+                        }
+                    } else if ahead {
+                        pick(&r.earlier, &None, &r.before)
+                    } else {
+                        pick(&r.later, &None, &r.after)
+                    }
+                }
+                (_, None) => {
+                    missing.push(("位置に依存する文言", r.target.clone()));
+                    r.after.clone()
+                }
+                (None, Some(_)) => r.after.clone(),
+            },
+            _ => return,
+        };
+        let slot = match k {
+            InlineKind::PageRef(r) => &mut r.text,
+            InlineKind::PlaceRef(r) => &mut r.text,
+            _ => return,
+        };
+        if slot.as_ref() != Some(&text) {
+            changed = true;
+            *slot = Some(text);
+        }
+    });
+    changed
+}
+
 /// 解決していないページ参照があるか（[`visit_inlines`] と同じ範囲を、書き換えずに調べる）。
 fn has_unresolved_refs(doc: &Document) -> bool {
     fn para(p: &Paragraph) -> bool {
         p.inlines.iter().any(|i| match &i.kind {
             InlineKind::PageRef(r) => r.text.is_none(),
+            InlineKind::PlaceRef(_) => true,
             InlineKind::Note(n) => n.body.iter().any(para),
             _ => false,
         })

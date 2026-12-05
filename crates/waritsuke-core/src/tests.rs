@@ -4205,3 +4205,61 @@ fn float_offset_bleeds() {
         assert_eq!((x_e, y_e - y_i), (x_i, Sp(em.0 * 7 / 4 * 2)), "{mode:?}");
     }
 }
+
+/// 位置に依存する文言：参照先が同じページの前（上）・後ろ（下）、同じ見開きの別のページ、別の見開きのどこに
+/// あるかで文言を選ぶ。参照先がなければ `after` と診断。
+#[test]
+fn place_refs() {
+    use crate::{Align, BlockObject, PlaceRef};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = || {
+        Block::Object(BlockObject {
+            object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+            lines: crate::BlockLines::Lines(2),
+            length: None,
+            align: Align::Center,
+            float: None,
+        })
+    };
+    let refer = |target: &str| {
+        let r = PlaceRef {
+            name: "r".into(),
+            target: target.into(),
+            before: "上図".into(),
+            after: "下図".into(),
+            spread_before: None,
+            spread_after: Some("左ページの図".into()),
+            earlier: None,
+            later: Some("次ページの図".into()),
+            text: None,
+        };
+        let place = Inline { kind: InlineKind::PlaceRef(r), source: SourceSpan::default(), style: Default::default() };
+        Block::Paragraph(para_of(vec![text("本文"), place, text("参照")]))
+    };
+    let brk = || Block::PageBreak(crate::PageBreak::Page);
+    let front = || Block::Paragraph(para_of(vec![text("前")]));
+    // 1 ページ目は奇数（見開き 0）、2・3 ページ目が見開き 1。
+    let cases = [
+        (vec![figure(), refer("fig")], "上"),
+        (vec![refer("fig"), figure()], "下"),
+        (vec![refer("fig"), brk(), figure()], "次"),
+        (vec![front(), brk(), refer("fig"), brk(), figure()], "左"),
+    ];
+    for (blocks, head) in cases {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{head}: {:?}", l.diagnostics);
+        glyph_of(&l, head);
+    }
+    let l = Engine::new().layout(&Document { settings: s, blocks: vec![refer("none")] }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.iter().any(|d| d.message.contains("`none`")), "{:?}", l.diagnostics);
+    glyph_of(&l, "下");
+}

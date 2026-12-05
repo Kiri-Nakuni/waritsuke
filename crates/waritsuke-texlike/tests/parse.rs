@@ -1141,3 +1141,19 @@ fn float_options() {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn placeref() {
+    let b = body("\\placeref[before=上図, after=下図, later=次ページの図]{fig}を見よ");
+    let InlineKind::PlaceRef(r) = &b[0][0] else { panic!("{b:?}") };
+    assert_eq!(
+        (r.target.as_str(), r.before.as_str(), r.after.as_str(), r.later.as_deref(), r.earlier.as_deref()),
+        ("fig", "上図", "下図", Some("次ページの図"), None)
+    );
+    assert!(r.name.starts_with("#placeref@"));
+    for bad in
+        ["\\placeref[before=上図]{fig}", "\\placeref[before=a, after=b]{}", "\\placeref[before=a, after=b, x=c]{f}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}

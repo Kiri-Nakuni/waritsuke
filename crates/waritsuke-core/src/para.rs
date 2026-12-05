@@ -519,6 +519,11 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
                 b.anchors.push((idx, next));
             }
             InlineKind::PageRef(r) => b.page_ref(r, idx),
+            InlineKind::PlaceRef(r) => {
+                let next = b.atoms() as usize;
+                b.anchors.push((idx, next));
+                b.text(r.text.as_deref().unwrap_or(&r.after), idx);
+            }
             InlineKind::ListLabel(_) if idx > 0 => {
                 b.problems.push((idx, "箇条書きのラベルは段落の先頭に置く（無視した）".into()));
             }
