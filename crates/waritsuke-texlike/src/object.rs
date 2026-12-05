@@ -4,8 +4,8 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Furiwake, InlineObject, Layer, Length, NoteKind, Object,
-    ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
+    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, Furiwake, InlineObject, Layer, Length,
+    NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -23,7 +23,7 @@ impl ObjectCommand {
     fn keys(self) -> &'static [&'static str] {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
-            ObjectCommand::Block => &["alt", "name", "lines", "length", "align"],
+            ObjectCommand::Block => &["alt", "name", "lines", "length", "align", "float", "window"],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
                 "above", "below", "repeat",
@@ -52,6 +52,8 @@ pub(crate) struct ObjectOptions {
     place: Placement,
     layer: Layer,
     repeat: bool,
+    float: Option<Float>,
+    window: Option<u8>,
 }
 
 impl ObjectOptions {
@@ -103,6 +105,22 @@ impl ObjectOptions {
                         _ => return Err(format!("`align` は `start`・`center`・`end` のどれか：`{value}`")),
                     }
                 }
+                "float" => {
+                    let area = match value {
+                        "page" => FloatArea::Page,
+                        "top" => FloatArea::Top,
+                        "bottom" => FloatArea::Bottom,
+                        "topbottom" => FloatArea::TopOrBottom,
+                        _ => {
+                            return Err(format!("`float` は `page`・`top`・`bottom`・`topbottom` のどれか：`{value}`"));
+                        }
+                    };
+                    o.float = Some(Float { area, ..Float::default() });
+                }
+                "window" => match value.parse::<u8>() {
+                    Ok(w) => o.window = Some(w),
+                    _ => return Err(format!("`window` は 0 以上の整数：`{value}`")),
+                },
                 "anchor" => o.anchor = anchor(value)?,
                 "left" => o.place.left = Some(edge(value)?),
                 "right" => o.place.right = Some(edge(value)?),
@@ -135,6 +153,11 @@ impl ObjectOptions {
                 return Err(format!("{what}の位置は `{}`・`{}`・`{}` のうち二つまで", keys[0], keys[1], keys[2]));
             }
         }
+        match (&mut o.float, o.window) {
+            (Some(f), Some(w)) => f.window = w,
+            (None, Some(_)) => return Err("`window` は `float` と一緒に書く".into()),
+            _ => {}
+        }
         Ok(o)
     }
 
@@ -150,7 +173,13 @@ impl ObjectOptions {
 
     /// ブロックの外部オブジェクト。
     pub fn block(self) -> BlockObject {
-        BlockObject { object: self.object, lines: self.lines.unwrap_or(1), length: self.length, align: self.align }
+        BlockObject {
+            object: self.object,
+            lines: self.lines.unwrap_or(1),
+            length: self.length,
+            align: self.align,
+            float: self.float,
+        }
     }
 
     /// 重ねて描くもの。

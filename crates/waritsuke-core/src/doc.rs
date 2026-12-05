@@ -113,6 +113,35 @@ pub struct BlockObject {
     pub lines: u32,
     pub length: Option<Length>,
     pub align: Align,
+    /// 浮動させる（JLReq §4.3）。`None` はその場に置く。浮動させるとき、このブロックを書いた位置が参照の位置。
+    pub float: Option<Float>,
+}
+
+/// 浮動体の置き方（JLReq §4.3）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Float {
+    pub area: FloatArea,
+    /// 参照の位置の見開きから何見開き後まで置いてよいか（研究の宣言 D8 の窓）。
+    pub window: u8,
+}
+
+impl Default for Float {
+    fn default() -> Float {
+        Float { area: FloatArea::TopOrBottom, window: 1 }
+    }
+}
+
+/// 浮動体を置く場所。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum FloatArea {
+    /// 全面：参照の位置のページの次のページを一枚使い、版面の中央に置く（ページなしのモードではその場に置く）。
+    Page,
+    /// 版面（段組なら段）の天・地・どちらでも。【未実装：今はその場に置く】
+    Top,
+    Bottom,
+    #[default]
+    TopOrBottom,
 }
 
 /// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を

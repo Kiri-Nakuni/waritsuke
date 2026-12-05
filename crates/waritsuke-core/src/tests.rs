@@ -2869,6 +2869,7 @@ fn block_objects() {
         lines: 2,
         length: Some(Length::Zw(Scaled(3 * 65536))),
         align: Align::Center,
+        float: None,
     });
     let blocks = vec![
         Block::Paragraph(para_of(vec![text("前")])),
@@ -2895,6 +2896,7 @@ fn block_objects() {
                     lines: 3,
                     length: None,
                     align: Align::Start,
+                    float: None,
                 }),
             ],
             kind: TitlePageKind::Half,
@@ -3614,4 +3616,48 @@ fn compile_mode() {
     assert_eq!(lines_of(&Engine::new().layout(&d, Mode::Compile)), [5, 1]);
     // 毎回同じ。
     assert_eq!(strict().layout(&d, Mode::Compile).pages, compile.pages);
+}
+
+/// 全面の浮動体：参照の位置のページの次のページを一枚使い、本文はその次のページへ続く。続けて書けば一枚ずつ。
+#[test]
+fn full_page_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: 2,
+            length: None,
+            align: Align::Center,
+            float: Some(Float { area: FloatArea::Page, ..Float::default() }),
+        })
+    };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("一")])),
+        figure("a.png"),
+        figure("b.png"),
+        Block::Paragraph(para_of(vec![text("二")])),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let page_of = |key: &str| {
+            l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(o) if o.key == key)))
+        };
+        // 「一」と「二」は同じページに入るが、浮動体は「一」のページの次から一枚ずつ。
+        assert_eq!(glyph_of(&l, "一").0, 0);
+        assert_eq!(glyph_of(&l, "二").0, 0);
+        assert_eq!((page_of("a.png"), page_of("b.png")), (Some(1), Some(2)), "{mode:?}");
+        assert_eq!(l.pages.len(), 3);
+    }
 }

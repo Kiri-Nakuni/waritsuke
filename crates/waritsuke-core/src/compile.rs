@@ -226,7 +226,7 @@ fn step(
 ) -> u64 {
     let before = st.spot();
     let room = st.room(cx);
-    st.place(cx, piece, notes, follow, None);
+    st.place(cx, 0, piece, notes, follow, None);
     st.forget(cx);
     let Some(room) = room else { return 0 };
     if st.spot() == before || piece.break_before.is_some() {

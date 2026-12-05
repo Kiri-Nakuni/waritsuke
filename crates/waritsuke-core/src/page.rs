@@ -75,10 +75,12 @@ pub(crate) struct Piece {
     pub span: bool,
     /// 入っても次の段（最後の段なら次のページ）から置く。文書全体最適化が選ぶ（段抜きの要素には効かない）。
     pub push: bool,
+    /// 浮動体（[`crate::Float`]）の置き場所。`None` は流れの中に置く。
+    pub float: Option<crate::FloatArea>,
 }
 
 /// 要素を置いた場所：ページと段の番号（0 始まり。段抜きの要素は段 0）と、版面の始まりから要素の始まりまでの距離。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Placed {
     pub page: usize,
     pub column: usize,
@@ -118,7 +120,7 @@ pub(crate) struct FootLine {
 
 /// ページの割り付けの結果。
 pub(crate) struct Paginated {
-    /// 要素ごとの場所。
+    /// 要素ごとの場所（要素の並びの番号の順）。
     pub placed: Vec<Placed>,
     pub foot_lines: Vec<FootLine>,
     /// 脚注の区切りの罫の場所（罫の始まり）。
@@ -387,7 +389,7 @@ impl<'a> Geometry<'a> {
     pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool, foot: &Footnotes<'_>) -> Paginated {
         let cx = FlowCtx { g: self, foot, keep_at_verso };
         let mut out = Paginated {
-            placed: Vec::with_capacity(pieces.len()),
+            placed: vec![Placed::default(); pieces.len()],
             foot_lines: Vec::new(),
             foot_rules: Vec::new(),
             tightened: vec![false; foot.lines.len()],
@@ -395,7 +397,7 @@ impl<'a> Geometry<'a> {
         let mut state = PageState::default();
         for (n, piece) in pieces.iter().enumerate() {
             let notes = foot.of_piece.get(n).map_or(&[][..], Vec::as_slice);
-            state.place(&cx, piece, notes, Follow::of(pieces, n), Some(&mut out));
+            state.place(&cx, n, piece, notes, Follow::of(pieces, n), Some(&mut out));
         }
         state.finish(&cx, Some(&mut out));
         out
@@ -419,6 +421,7 @@ impl<'a> Geometry<'a> {
             column_breaks: 0,
             span: false,
             push: false,
+            float: None,
         }
     }
 }
@@ -454,7 +457,7 @@ pub(crate) struct PageState {
     /// 今の段の最後の要素の終わり。段が空なら `None`。
     end: Option<Sp>,
     /// 今の帯の要素と、その場所。
-    band: Vec<(Piece, Placed)>,
+    band: Vec<BandItem>,
     /// 今の段の最初の要素の、帯の中の番号。
     column_first: usize,
     /// 今の帯に改段があったか（あれば段の行数をそろえない）。
@@ -464,6 +467,16 @@ pub(crate) struct PageState {
     /// 今の段の脚注の領域の行（脚注の番号、行の番号）と、次の段へ回す行。
     col_lines: Vec<(usize, usize)>,
     carry: std::collections::VecDeque<(usize, usize)>,
+    /// 置き待ちの全面の浮動体（要素の番号と要素）。今のページの次のページから一枚ずつ置く。
+    float_pages: Vec<(usize, Piece)>,
+}
+
+/// 帯の要素：要素の並びの番号、要素、場所。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BandItem {
+    n: usize,
+    piece: Piece,
+    at: Placed,
 }
 
 /// [`PageState::key`]。
@@ -500,10 +513,12 @@ impl<'p> Follow<'p> {
 }
 
 impl PageState {
-    /// 要素 `piece`（合印のある脚注 `notes`、後ろの先読み `next`）を置く。
+    /// 要素の並びの `n` 番目の要素 `piece`（合印のある脚注 `notes`、後ろの先読み `next`）を置く。`n` は結果
+    /// （[`Paginated::placed`]）に書く位置で、結果を受け取らないとき（`out` が `None`）は使わない。
     pub fn place(
         &mut self,
         cx: &FlowCtx<'_>,
+        n: usize,
         piece: &Piece,
         notes: &[usize],
         next: Follow<'_>,
@@ -535,8 +550,12 @@ impl PageState {
                 }
             }
         }
+        if piece.float == Some(crate::FloatArea::Page) && g.paged.is_some() {
+            self.float_pages.push((n, piece));
+            return;
+        }
         if piece.span && g.columns > 1 {
-            return self.place_span(cx, piece, next, out);
+            return self.place_span(cx, n, piece, next, out);
         }
         if piece.push && self.end.is_some() {
             self.next_column(cx, !piece.keep_with_body, out.as_deref_mut());
@@ -570,7 +589,7 @@ impl PageState {
                         k -= 1;
                     }
                 }
-                self.band.push((piece, Placed { page: self.page, column: self.column, start }));
+                self.band.push(BandItem { n, piece, at: Placed { page: self.page, column: self.column, start } });
                 self.band_notes |= !notes.is_empty();
                 self.end = Some(end);
                 self.col_lines.extend_from_slice(&new[..k]);
@@ -620,9 +639,9 @@ impl PageState {
             let band = if self.band_broken || !cx.g.balance {
                 Vec::new()
             } else {
-                self.band.iter().map(|(p, _)| Piece { push: false, ..*p }).collect()
+                self.band.iter().map(|b| Piece { push: false, ..b.piece }).collect()
             };
-            (band, self.band.iter().map(|(p, at)| at.start + p.extent).max())
+            (band, self.band.iter().map(|b| b.at.start + b.piece.extent).max())
         };
         PageKey { core, band, band_end }
     }
@@ -648,13 +667,25 @@ impl PageState {
             self.pull_carry(cx);
             self.flush_foot(cx, out.as_deref_mut());
         }
+        // 置き待ちの全面の浮動体は、最後のページの後ろに置く。
+        if !self.float_pages.is_empty() {
+            self.page += 1;
+            self.place_float_pages(cx, out);
+        }
     }
 
     /// 段抜きの要素を置く。
-    fn place_span(&mut self, cx: &FlowCtx<'_>, piece: Piece, next: Follow<'_>, mut out: Option<&mut Paginated>) {
+    fn place_span(
+        &mut self,
+        cx: &FlowCtx<'_>,
+        n: usize,
+        piece: Piece,
+        next: Follow<'_>,
+        mut out: Option<&mut Paginated>,
+    ) {
         let g = cx.g;
         let band = self.balanced(cx);
-        let band_end = band.iter().zip(&self.band).map(|(p, (q, _))| p.start + q.extent).max();
+        let band_end = band.iter().zip(&self.band).map(|(p, b)| p.start + b.piece.extent).max();
         let base = band_end.or(self.floor);
         let mut start = base.map_or(Sp::ZERO, |e| g.after(e, &piece));
         let fits = start + piece.extent <= g.capacity() && !self.leaves_no_body(cx, next, start + piece.extent);
@@ -664,12 +695,12 @@ impl PageState {
             start = Sp::ZERO;
         } else {
             for (slot, p) in self.band.iter_mut().zip(band) {
-                slot.1 = p;
+                slot.at = p;
             }
             self.flush_band(out.as_deref_mut());
         }
         if let Some(o) = out {
-            o.placed.push(Placed { page: self.page, column: 0, start });
+            o.placed[n] = Placed { page: self.page, column: 0, start };
         }
         (self.floor, self.column, self.end) = (Some(start + piece.extent), 0, None);
         self.band_broken = false;
@@ -678,7 +709,9 @@ impl PageState {
     /// 帯の要素の場所を結果に移し、帯を空にする。
     fn flush_band(&mut self, out: Option<&mut Paginated>) {
         if let Some(o) = out {
-            o.placed.extend(self.band.iter().map(|(_, p)| *p));
+            for b in &self.band {
+                o.placed[b.n] = b.at;
+            }
         }
         self.band.clear();
         (self.column_first, self.band_notes) = (0, false);
@@ -797,11 +830,23 @@ impl PageState {
 
     fn new_page(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
         self.flush_foot(cx, out.as_deref_mut());
-        self.flush_band(out);
+        self.flush_band(out.as_deref_mut());
         self.page += 1;
+        self.place_float_pages(cx, out);
         (self.column, self.floor, self.end) = (0, None, None);
         self.band_broken = false;
         self.pull_carry(cx);
+    }
+
+    /// 置き待ちの全面の浮動体を、今のページから一枚ずつ置き、その次のページへ進む。
+    fn place_float_pages(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        for (n, piece) in std::mem::take(&mut self.float_pages) {
+            if let Some(o) = out.as_deref_mut() {
+                let start = (cx.g.capacity() - piece.extent).max(Sp::ZERO).half();
+                o.placed[n] = Placed { page: self.page, column: 0, start };
+            }
+            self.page += 1;
+        }
     }
 
     /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。
@@ -809,7 +854,7 @@ impl PageState {
         if cx.g.direction == Direction::Yoko && cx.g.columns > 1 && !self.band.is_empty() && !self.band_notes {
             let band = self.balanced(cx);
             for (slot, p) in self.band.iter_mut().zip(band) {
-                slot.1 = p;
+                slot.at = p;
             }
         }
     }
@@ -818,7 +863,7 @@ impl PageState {
     /// 詰める。半端は最後の段を空ける。揃えた置き方が見つからなければ今の場所。
     fn balanced(&self, cx: &FlowCtx<'_>) -> Vec<Placed> {
         let g = cx.g;
-        let current: Vec<Placed> = self.band.iter().map(|(_, p)| *p).collect();
+        let current: Vec<Placed> = self.band.iter().map(|b| b.at).collect();
         if g.columns == 1 || self.band.is_empty() || !g.balance || self.band_broken {
             return current;
         }
@@ -828,7 +873,7 @@ impl PageState {
         let fill = |limit: Sp| -> Option<Vec<Placed>> {
             let mut out = Vec::with_capacity(self.band.len());
             let (mut column, mut end) = (0, None::<Sp>);
-            for (piece, _) in &self.band {
+            for BandItem { piece, .. } in &self.band {
                 let mut start = end.or(floor).map_or(Sp::ZERO, |e| g.after(e, piece));
                 if start + piece.extent > limit {
                     // 空の段に入らない要素は、どの段にも入らない。
@@ -856,14 +901,14 @@ impl PageState {
         let a = self.column_first;
         let capacity = cx.g.capacity() - self.reserve(cx, self.col_lines.len());
         let column = &mut self.band[a..];
-        let Some(last) = column.iter().rposition(|(p, _)| p.on_grid) else { return };
-        let Some((end, tail)) = column.last() else { return };
-        let shift = capacity - (tail.start + end.extent);
+        let Some(last) = column.iter().rposition(|b| b.piece.on_grid) else { return };
+        let Some(tail) = column.last() else { return };
+        let shift = capacity - (tail.at.start + tail.piece.extent);
         if last + 1 == column.len() || shift <= Sp::ZERO {
             return;
         }
-        for (_, p) in &mut column[last + 1..] {
-            p.start += shift;
+        for b in &mut column[last + 1..] {
+            b.at.start += shift;
         }
     }
 }

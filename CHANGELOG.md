@@ -33,11 +33,14 @@
   組み合わせは `CompileStyle::Strict`（孤立行 3250、空き行 3000、段落末尾処理 4 字で使う）と
   `CompileStyle::Loose`（孤立行 0、空き行 150。`Engine::new` の既定）。`waritsuke-render --compile[=strict]`。
 
+- 浮動体（JLReq §4.3）：`BlockObject::float`（`Float`、置き場所 `FloatArea`）。全面の浮動体は、参照の位置のページの
+  次のページを一枚使う。テスト用の記法の `\blockobject[float=page, window=…]`。
+
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
-  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を足した。
 
 ### 変更（組版の結果が変わる）
 

@@ -358,6 +358,7 @@ impl Engine {
             column_breaks: 0,
             span: false,
             push: false,
+            float: None,
         };
         // 文書全体最適化で決めた、段落（番号）の改行の位置。
         let overrides: std::cell::RefCell<HashMap<usize, Vec<usize>>> = Default::default();
@@ -533,7 +534,11 @@ impl Engine {
                     }
                     Slot::Object(o) => {
                         rows.push(Row::Object(o));
-                        pieces.push(Piece { extent: geometry.block_extent(o.lines.max(1) as usize), ..body });
+                        pieces.push(Piece {
+                            extent: geometry.block_extent(o.lines.max(1) as usize),
+                            float: o.float.map(|f| f.area),
+                            ..body
+                        });
                         continue;
                     }
                     Slot::Break(b) => {
@@ -728,7 +733,11 @@ impl Engine {
             match row {
                 Row::Blank => {}
                 Row::Object(o) => {
-                    let measure = geometry.measure();
+                    // 全面の浮動体は、段組でもすべての段にわたる。
+                    let measure = match piece.float {
+                        Some(crate::FloatArea::Page) => geometry.span_measure(),
+                        _ => geometry.measure(),
+                    };
                     let mut length =
                         o.length.map_or(measure, |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex));
                     if length > measure {
