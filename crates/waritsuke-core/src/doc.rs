@@ -62,7 +62,7 @@ pub struct TitlePage {
 
 impl TitlePage {
     /// 中身の段落を並びの順に：見出しは [`Heading::paragraphs`]。
-    pub fn all_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+    pub fn paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
         self.content.iter().flat_map(|i| {
             let (h, p) = match i {
                 TitleItem::Heading(h) => (Some(h), None),
@@ -431,7 +431,6 @@ pub struct ParagraphStyle {
 
 /// そろえの処理（JLReq §3.5.3）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum Align {
     /// 両端揃え（普通の段落）：行の調整で行長に揃え、最終行は行頭に揃える。
     #[default]
@@ -462,7 +461,7 @@ pub struct Inline {
 /// 大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。前の列は親文字の側（右）に、後ろの列は親文字の側
 /// （左）に揃える。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Scripts {
+pub struct ScriptedBase {
     pub base: String,
     /// 親文字の前の列。先頭が親文字に最も近い。
     pub before: Vec<ScriptColumn>,
@@ -470,7 +469,7 @@ pub struct Scripts {
     pub after: Vec<ScriptColumn>,
 }
 
-impl Scripts {
+impl ScriptedBase {
     /// 字の並び：前の列（外側から）、親文字、後ろの列（内側から）。一つの列は上付き・下付きの順。
     pub fn text(&self) -> String {
         fn col(c: &ScriptColumn) -> impl Iterator<Item = &str> {
@@ -575,9 +574,9 @@ pub enum InlineKind {
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
     LineBreak,
-    /// 添え字（JLReq §3.7.1、[`Scripts`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
+    /// 添え字（JLReq §3.7.1、[`ScriptedBase`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
     /// 中で改行せず、行の調整で字間を空けない。縦組では全体を時計回りに 90° 回して置く。
-    Scripted(Scripts),
+    Scripted(ScriptedBase),
     /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
     /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
     Note(Note),
@@ -633,13 +632,25 @@ pub enum NoteKind {
 
 /// 縦中横の中身。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TcyPart {
     Text(String),
     /// 縦中横の一部（または全体）に付くルビ。縦組では、ルビは縦中横の右に、縦中横の中央に揃えて置く。
     Ruby(Ruby),
     /// 添え字の付いた親文字（JLReq §3.7.1 の注：縦組で、短い添え字付きの文字列は縦中横にしてもよい）。縦組では
     /// 横組と同じに組み、ほかの部分と一緒に縦中横にする。
-    Scripted(Scripts),
+    Scripted(ScriptedBase),
+}
+
+impl TcyPart {
+    /// 本文の文字列（ルビは親文字、添え字は [`ScriptedBase::text`]）。
+    pub fn text(&self) -> String {
+        match self {
+            TcyPart::Text(t) => t.clone(),
+            TcyPart::Ruby(r) => r.base_text(),
+            TcyPart::Scripted(s) => s.text(),
+        }
+    }
 }
 
 /// ルビ。
@@ -656,6 +667,14 @@ impl Ruby {
     /// 位置を文書の既定に任せるルビ。
     pub fn new(kind: RubyKind) -> Ruby {
         Ruby { kind, position: None }
+    }
+
+    /// 親文字の文字列。
+    pub fn base_text(&self) -> String {
+        match &self.kind {
+            RubyKind::Group { base, .. } => base.clone(),
+            RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
+        }
     }
 }
 

@@ -205,20 +205,10 @@ fn edge(value: &str) -> Result<Edge, String> {
         "" => Length::default(),
         o => {
             let l = parse_length(&o[1..])?;
-            if o.starts_with('-') { negate(l) } else { l }
+            if o.starts_with('-') { -l } else { l }
         }
     };
     Ok(Edge { region, side, offset })
-}
-
-fn negate(l: Length) -> Length {
-    match l {
-        Length::Abs(s) => Length::Abs(waritsuke_core::Sp(-s.0)),
-        Length::Zw(k) => Length::Zw(Scaled(-k.0)),
-        Length::Zh(k) => Length::Zh(Scaled(-k.0)),
-        Length::Em(k) => Length::Em(Scaled(-k.0)),
-        Length::Ex(k) => Length::Ex(Scaled(-k.0)),
-    }
 }
 
 /// コンマで区切る（`"…"` の中のコンマでは区切らない）。空の項目は除く。

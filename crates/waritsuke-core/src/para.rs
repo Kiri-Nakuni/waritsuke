@@ -329,7 +329,7 @@ pub(crate) struct Ctx<'a> {
     pub ja_size: Sp,
     pub latin_size: Sp,
     pub rules: Rules,
-    pub notes: &'a crate::Notes,
+    pub notes: &'a crate::NoteSettings,
     /// 段落の注の番号（出てくる順）。
     pub numbers: &'a [u32],
     /// 見出しの約物の空き（本文は `Normal`）。
@@ -812,7 +812,7 @@ impl Builder<'_> {
     /// 添え字（JLReq §3.7.1）。親文字・下付き・上付きを、この順にベタで一つの箱に並べる（cl-21）。横書きで整形し、
     /// 縦組では全体を 90° 回して置く。欧文の字は欧文のフォント、それ以外は和文のフォント。添え字の大きさと位置は、
     /// 親文字の最初の字のフォントの OS/2 の値を、親文字の字の大きさに掛けたもの。
-    fn scripted(&mut self, s: &crate::Scripts, idx: u32) {
+    fn scripted(&mut self, s: &crate::ScriptedBase, idx: u32) {
         let cx = self.cx;
         let base_latin = s.base.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
         let base_size = if base_latin { cx.latin_size } else { cx.ja_size };
@@ -836,7 +836,7 @@ impl Builder<'_> {
     }
 
     /// 添え字の付いた親文字の字を `pen` から置き、次の位置を返す。`yoko` なら横組と同じに置く（縦中横の中身）。
-    fn script_glyphs(&mut self, s: &crate::Scripts, mut pen: Sp, yoko: bool, idx: u32) -> Sp {
+    fn script_glyphs(&mut self, s: &crate::ScriptedBase, mut pen: Sp, yoko: bool, idx: u32) -> Sp {
         let base_latin = s.base.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
         // 前の列は外側から、親文字、後ろの列は内側から。前の列は親文字の側（右）に揃える。
         for col in s.before.iter().rev() {
@@ -1238,7 +1238,7 @@ impl Builder<'_> {
         // 部分の列（文字列か添え字と、付くルビ）。モノルビ・熟語ルビは親文字一字ずつの部分にする。
         enum Seg<'p> {
             Text(&'p str),
-            Scripts(&'p crate::Scripts),
+            ScriptedBase(&'p crate::ScriptedBase),
         }
         let mut segs: Vec<(Seg<'_>, Option<&str>)> = Vec::new();
         for p in parts {
@@ -1250,7 +1250,7 @@ impl Builder<'_> {
                 TcyPart::Ruby(Ruby { kind: RubyKind::Mono(pairs) | RubyKind::Jukugo(pairs), .. }) => {
                     segs.extend(pairs.iter().map(|p| (Seg::Text(p.base.as_str()), Some(p.ruby.as_str()))))
                 }
-                TcyPart::Scripted(s) => segs.push((Seg::Scripts(s), None)),
+                TcyPart::Scripted(s) => segs.push((Seg::ScriptedBase(s), None)),
             }
         }
         let whole = segs.len() == 1 && segs[0].1.is_some();
@@ -1263,7 +1263,7 @@ impl Builder<'_> {
             let from = pen;
             pen = match seg {
                 Seg::Text(text) => pen + self.script_text(text, None, false, pen, idx, true).1,
-                Seg::Scripts(s) => self.script_glyphs(s, pen, true, idx),
+                Seg::ScriptedBase(s) => self.script_glyphs(s, pen, true, idx),
             };
             ranges.push((from, pen));
         }

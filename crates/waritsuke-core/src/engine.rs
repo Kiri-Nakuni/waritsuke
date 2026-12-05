@@ -10,7 +10,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::decor::{Canvas, Decorate, HeadingMark, PageInfo};
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rect, Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rect, Rotation, RunRole,
 };
 use crate::doc::{
     Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
@@ -143,7 +143,7 @@ impl Engine {
                     Block::Paragraph(_) => 1,
                     Block::Heading(h) => h.paragraphs().count(),
                     Block::Quote(q) => q.paragraphs.len(),
-                    Block::TitlePage(t) => t.all_paragraphs().count(),
+                    Block::TitlePage(t) => t.paragraphs().count(),
                     _ => 0,
                 };
             }
@@ -732,8 +732,8 @@ impl Engine {
             let (x, y) = geometry.line_origin(page, column, start);
             let (len, thick) = (Sp(geometry.measure().0 / 3), foot.rule);
             let rect = match s.direction {
-                Direction::Yoko => crate::display::Rule { x, y, width: len, height: thick },
-                Direction::Tate => crate::display::Rule { x: y - thick, y: x, width: thick, height: len },
+                Direction::Yoko => Rect { x, y, width: len, height: thick },
+                Direction::Tate => Rect { x: y - thick, y: x, width: thick, height: len },
             };
             items_of[page].push(DisplayItem::Rule(rect));
         }
@@ -1235,7 +1235,7 @@ fn is_dash(text: &str) -> bool {
 
 /// 続く二つのダッシュの墨の枠（x0, y0, x1, y1）の間を埋める罫。字の方向に並び、間が一字より狭く、行と直角の
 /// 方向に重なるときだけ。
-fn dash_join(prev: [Sp; 4], cur: [Sp; 4], direction: Direction, size: Sp) -> Option<Rule> {
+fn dash_join(prev: [Sp; 4], cur: [Sp; 4], direction: Direction, size: Sp) -> Option<Rect> {
     // 行の方向を x にして考える。
     let (p, c) = match direction {
         Direction::Yoko => (prev, cur),
@@ -1248,8 +1248,8 @@ fn dash_join(prev: [Sp; 4], cur: [Sp; 4], direction: Direction, size: Sp) -> Opt
     }
     let (x, y, w, h) = (from, top, to - from, bottom - top);
     Some(match direction {
-        Direction::Yoko => Rule { x, y, width: w, height: h },
-        Direction::Tate => Rule { x: y, y: x, width: h, height: w },
+        Direction::Yoko => Rect { x, y, width: w, height: h },
+        Direction::Tate => Rect { x: y, y: x, width: h, height: w },
     })
 }
 

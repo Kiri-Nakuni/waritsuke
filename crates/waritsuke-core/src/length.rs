@@ -104,12 +104,28 @@ impl Scaled {
 /// 相対単位は、コアが文書の設定とフォントから sp に直す（`zw`・`zh` は和文の全角の幅・高さ、`em`・`ex` は
 /// 欧文のフォントによる）。換算は [`Sp::scale`] と同じ丸めで行う。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Length {
     Abs(Sp),
     Zw(Scaled),
     Zh(Scaled),
     Em(Scaled),
     Ex(Scaled),
+}
+
+impl std::ops::Neg for Length {
+    type Output = Length;
+
+    /// 向きを逆にした長さ（単位はそのまま）。
+    fn neg(self) -> Length {
+        match self {
+            Length::Abs(s) => Length::Abs(Sp(-s.0)),
+            Length::Zw(k) => Length::Zw(Scaled(-k.0)),
+            Length::Zh(k) => Length::Zh(Scaled(-k.0)),
+            Length::Em(k) => Length::Em(Scaled(-k.0)),
+            Length::Ex(k) => Length::Ex(Scaled(-k.0)),
+        }
+    }
 }
 
 impl Default for Length {

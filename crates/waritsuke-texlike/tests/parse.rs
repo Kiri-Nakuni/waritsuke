@@ -1,11 +1,11 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang,
-    Length, LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, Sp, TcyPart,
+    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Length,
+    LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition,
+    Scaled, Sp, TcyPart,
 };
-use waritsuke_texlike::{FontSpec, ParseError, parse};
+use waritsuke_texlike::{FontSpec, Lang, ParseError, parse};
 
 const FRONT: &str =
     "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n---\n";
@@ -60,7 +60,7 @@ fn front_matter_full() {
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
-    assert_eq!(s.lang, Lang::En);
+    assert_eq!(parse(src).unwrap().lang(), Lang::En);
     assert_eq!(s.direction, Direction::Yoko);
     assert_eq!(s.font_size, Sp(606020));
     assert_eq!(s.ja_font_scale, Scaled(63060));
@@ -93,7 +93,7 @@ fn front_matter_full() {
 #[test]
 fn front_matter_defaults() {
     let s = doc(&format!("{FRONT}本文")).settings;
-    assert_eq!(s.lang, Lang::Ja);
+    assert_eq!(parse(&format!("{FRONT}本文")).unwrap().lang(), Lang::Ja);
     assert_eq!(s.direction, Direction::Tate);
     assert_eq!(s.font_size, Sp(655360));
     assert_eq!(s.ja_font_scale, Scaled::ONE);
@@ -231,8 +231,8 @@ fn tatechuyoko() {
         ])]]
     );
     // 添え字：直前の字か `{…}` が親文字。
-    use waritsuke_core::{ScriptColumn, Scripts};
-    let s = |base: &str, after| TcyPart::Scripted(Scripts { base: base.into(), after, ..Default::default() });
+    use waritsuke_core::{ScriptColumn, ScriptedBase};
+    let s = |base: &str, after| TcyPart::Scripted(ScriptedBase { base: base.into(), after, ..Default::default() });
     assert_eq!(
         body(r"\tatechuyoko{H_2O}"),
         vec![vec![InlineKind::TateChuYoko(vec![s("H", vec![ScriptColumn::sub("2")]), TcyPart::Text("O".into())])]]
@@ -449,8 +449,9 @@ fn headings() {
 /// 添え字：`\sup`・`\sub`・`\subsup`。
 #[test]
 fn scripts() {
-    use waritsuke_core::{ScriptColumn as C, Scripts};
-    let sc = |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(Scripts { base: b.into(), before, after });
+    use waritsuke_core::{ScriptColumn as C, ScriptedBase};
+    let sc =
+        |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(ScriptedBase { base: b.into(), before, after });
     let both = |sup: &str, sub: &str| C { sup: Some(sup.into()), sub: Some(sub.into()) };
     assert_eq!(
         body("25 \\sup{m}{2}、\\sub{H}{2}O、\\subsup{x}{i}{2}"),
@@ -836,7 +837,7 @@ fn title_page_and_nofolio() {
     let [Block::Paragraph(_), Block::TitlePage(t), Block::NoFolio, Block::Paragraph(_)] = d.blocks.as_slice() else {
         panic!("{:?}", d.blocks);
     };
-    assert_eq!((t.kind, t.folio, t.content.len(), t.all_paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
+    assert_eq!((t.kind, t.folio, t.content.len(), t.paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
     let t = |body: &str| parse(&format!("{FRONT}{body}"));
     assert!(t("\\begin{titlepage}[folio=true]\\heading{}扉\\end{titlepage}").is_ok());
     // 見出しはなくてもよい。中身は見出し・段落・空き行だけ。閉じる。知らない指定。

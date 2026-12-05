@@ -3,11 +3,12 @@
 //! 原稿の先頭の `---` の行から次の `---` の行までを、`key = value` の行として読む（TOML の部分集合）。
 //! 値は引用符で囲んでも囲まなくてもよい。`#` から行末までは注釈。
 
+use crate::Lang;
 use waritsuke_core::{
     Align, Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle,
-    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Lang, Length, LineBreaking,
-    LineSpacing, MarkPlacement, NoteNumberStyle, NoteReset, NoteStyle, Notes, Numbering, PageMode, Pagination,
-    PaperSize, ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing,
+    MarkPlacement, NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize,
+    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
     SidenoteSide, SourceSpan, Sp, TcyFit,
 };
 
@@ -29,7 +30,7 @@ pub(crate) struct FrontMatter {
     pub line_spacing: LineSpacing,
     pub rules: Rules,
     pub focus_breaking: LineBreaking,
-    pub notes: Notes,
+    pub notes: NoteSettings,
     pub body: BodyDefaults,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
@@ -631,7 +632,7 @@ impl Raw {
             },
             focus_breaking: self.focus_breaking.unwrap_or_default(),
             notes: {
-                let mut notes = Notes::for_direction(direction);
+                let mut notes = NoteSettings::for_direction(direction);
                 let [f, e, s, h] = self.notes;
                 f.apply(&mut notes.footnote);
                 e.apply(&mut notes.endnote);

@@ -2,7 +2,7 @@
 //! 欧文のフォントは `WARITSUKE_TEST_LATIN_FONT`（既定は TeX Live の TeX Gyre Termes）。なければ飛ばす。
 
 use crate::doc::{
-    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, Scripts,
+    Block, Document, Inline, InlineKind, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase,
     SourceSpan,
 };
 use crate::engine::{Engine, Mode};
@@ -11,7 +11,7 @@ use crate::jlreq::{self, Class, KinsokuLevel};
 use crate::length::{Length, Scaled, Sp};
 use crate::line::{self, Method};
 use crate::para::{self, Ctx, Para};
-use crate::settings::{Direction, FontRule, FontSet, Lang, LineSpacing, PageMode, PageSpec, Rules, Settings};
+use crate::settings::{Direction, FontRule, FontSet, LineSpacing, PageMode, PageSpec, Rules, Settings};
 use crate::shape::{Face, FaceSel, Fonts};
 
 fn font(var: &str, default: &str) -> Option<FontData> {
@@ -29,7 +29,6 @@ fn fonts() -> Option<FontSet> {
 
 fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
     Settings {
-        lang: Lang::Ja,
         direction,
         fonts,
         font_size: Sp(10 * 65536),
@@ -41,7 +40,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
         },
         rules: Rules::default(),
         focus_breaking: Default::default(),
-        notes: crate::Notes::for_direction(direction),
+        notes: crate::NoteSettings::for_direction(direction),
     }
 }
 
@@ -1502,13 +1501,13 @@ fn scripts() {
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![
                 text("面積"),
-                inline(InlineKind::Scripted(Scripts {
+                inline(InlineKind::Scripted(ScriptedBase {
                     base: "m".into(),
                     after: vec![ScriptColumn::sup("2")],
                     ..Default::default()
                 })),
                 text("と"),
-                inline(InlineKind::Scripted(Scripts {
+                inline(InlineKind::Scripted(ScriptedBase {
                     base: "H".into(),
                     after: vec![ScriptColumn::sub("2")],
                     ..Default::default()
@@ -1552,7 +1551,7 @@ fn scripts_in_tatechuyoko() {
     use crate::TcyPart;
     let Some(f) = fonts() else { return };
     let em = Sp(10 * 65536);
-    let m2 = Scripts { base: "m".into(), after: vec![ScriptColumn::sup("2")], ..Default::default() };
+    let m2 = ScriptedBase { base: "m".into(), after: vec![ScriptColumn::sup("2")], ..Default::default() };
     let doc = Document {
         settings: settings(f.clone(), Direction::Tate, 20),
         blocks: vec![Block::Paragraph(para_of(vec![
@@ -1579,7 +1578,7 @@ fn scripts_in_tatechuyoko() {
 fn stacked_and_prefixed_scripts() {
     let Some(f) = fonts() else { return };
     for direction in [Direction::Yoko, Direction::Tate] {
-        let s = Scripts {
+        let s = ScriptedBase {
             base: "X".into(),
             // 前：親文字に近い列が「b」の下付き、外側が「a」の上付きと「cd」の下付きを重ねた列。
             before: vec![ScriptColumn::sub("b"), ScriptColumn { sup: Some("a".into()), sub: Some("cd".into()) }],
@@ -2086,14 +2085,14 @@ fn notes() {
     use crate::{MarkPlacement, Note, NoteKind, NoteNumberStyle, NoteReset};
     let Some(f) = fonts() else { return };
     // 番号の書き方（§4.2.2）。
-    let mut n = crate::Notes::for_direction(Direction::Yoko).endnote.numbering;
+    let mut n = crate::NoteSettings::for_direction(Direction::Yoko).endnote.numbering;
     assert_eq!(n.label(12), "12)");
     n.suffix.clear();
     n.style = NoteNumberStyle::Symbols;
     assert_eq!((n.label(1), n.label(3), n.label(8)), ("*".into(), "‡".into(), "**".into()));
     n.style = NoteNumberStyle::Kanji;
     assert_eq!(n.label(10), "一〇");
-    assert_eq!(crate::Notes::for_direction(Direction::Tate).endnote.numbering.label(3), "（3）");
+    assert_eq!(crate::NoteSettings::for_direction(Direction::Tate).endnote.numbering.label(3), "（3）");
 
     let note = |t: &str| Inline {
         kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![para_of(vec![text(t)])] }),

@@ -116,7 +116,7 @@ pub(crate) fn prepare(
                         }
                     }
                 }
-                t.all_paragraphs().collect()
+                t.paragraphs().collect()
             }
             Block::Endnotes => {
                 endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
@@ -212,7 +212,7 @@ pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
             Block::Paragraph(p) => vec![p],
             Block::Heading(h) => h.paragraphs().collect(),
             Block::Quote(q) => q.paragraphs.iter().collect(),
-            Block::TitlePage(t) => t.all_paragraphs().collect(),
+            Block::TitlePage(t) => t.paragraphs().collect(),
             _ => continue,
         };
         for i in paragraphs.iter().flat_map(|p| &p.inlines) {

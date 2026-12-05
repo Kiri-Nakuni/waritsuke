@@ -225,7 +225,7 @@ pub enum DisplayItem {
     Glyphs(GlyphRun),
     /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
     /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
-    Rule(Rule),
+    Rule(Rect),
     /// 外部オブジェクト（[`crate::Object`]）。
     Object(PlacedObject),
 }
@@ -239,16 +239,6 @@ pub struct PlacedObject {
     pub rect: Rect,
     /// 重なりの順（[`Page::all_items`]）。本文の層は 0、本文の下に重ねるものは負、上に重ねるものは正。
     pub depth: i32,
-}
-
-/// 塗りつぶした矩形。位置はページの左上からの左上の角。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct Rule {
-    pub x: Sp,
-    pub y: Sp,
-    pub width: Sp,
-    pub height: Sp,
 }
 
 /// 矩形。位置はページの左上からの左上の角。

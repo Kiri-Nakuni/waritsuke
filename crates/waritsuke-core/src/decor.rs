@@ -4,7 +4,7 @@
 //! それ以外は利用者の [`Decorate`] が [`PageInfo`] を見て [`Canvas`] に描く。左右のページで違うものを置く、
 //! 片柱方式にする、見出しのページで柱を省く、などはすべて利用者の側で決める。
 
-use crate::display::{DisplayItem, Folio, PagePlace, PageSide, Rect, Region, Rule};
+use crate::display::{DisplayItem, Folio, PagePlace, PageSide, Rect, Region};
 use crate::doc::{Align, Inline, InlineKind, Layer, Object, Paragraph, ParagraphStyle, RubyKind, SourceSpan, TcyPart};
 use crate::engine::Emit;
 use crate::length::{Length, Scaled, Sp};
@@ -254,7 +254,7 @@ impl<'a> Canvas<'a> {
     /// 塗りつぶした矩形（罫・下線など）を足す。
     pub fn rule(&mut self, rect: Rect) {
         let Rect { x, y, width, height } = rect;
-        self.items.push(DisplayItem::Rule(Rule { x, y, width, height }));
+        self.items.push(DisplayItem::Rule(Rect { x, y, width, height }));
     }
 
     /// 長さを、本文の字の大きさで解決する（`zw` は基本版面の和文の字の大きさ）。

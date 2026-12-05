@@ -26,6 +26,8 @@
 - テスト用の記法：システムのフォントの一覧をファイルに書いて読む `SystemFonts::write_index`・`read_index`（フォントの
   フォルダ・ファイルの更新時刻が変われば読まない）と、メモリの一覧を捨てる `SystemFonts::clear`。
 - `Engine::clear_caches`。エンジンは組版のたびに、使わなかったフォントも捨てる（今までは段落と行分割だけ）。
+- `Settings::new(fonts, direction, page)`（既定のない値だけを受け取る）、`TcyPart::text`・`Ruby::base_text`、`Length` の
+  符号の反転（`-length`）。
 - ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
 - テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
 - Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前、外部オブジェクトの箱の枠を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。
@@ -35,6 +37,13 @@
 
 - `Block` に `Overlay`・`OverlayEnd`・`Object` を、`TitleItem` に `Object`・`Overlay` を、`InlineKind` に `Object` を、
   `DisplayItem` に `Object` を足した。`Page` にフィールド `regions` を足した。
+- `#[non_exhaustive]` の付け方を一つの規則にした（lib.rs の説明）。JLReq で選択肢が決まっている `Align`・`RubyOverhang`・
+  `BracketOverhang`・`RubyReach`・`GroupRubySpacing`・`RubyLineEdge`・`FontShape` から外し、版が上がると増える
+  `PageMode`・`Length`・`TcyPart`・`TcyFit`・`FolioPosition`・`FolioStyle` に付けた。
+- `Settings::lang` と `Lang` を core から除いた（組版の規則に使わない）。テスト用の記法の `lang` は `Manuscript::lang()`
+  （`waritsuke_texlike::Lang`）で読む。
+- 罫の型 `Rule` を除き、`DisplayItem::Rule(Rect)` にした。
+- 名前を変えた：`Scripts` → `ScriptedBase`、`Notes` → `NoteSettings`、`TitlePage::all_paragraphs` → `paragraphs`。
 - `Page::fingerprint` をフィールドからメソッドにした（ページの中身から求める。領域も含める）。
 - `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
 

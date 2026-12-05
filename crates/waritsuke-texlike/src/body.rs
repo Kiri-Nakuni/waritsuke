@@ -27,8 +27,8 @@
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
-    TcyPart, TitleItem, TitlePage, TitlePageKind,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan,
+    Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -161,17 +161,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "tatechuyoko" => {
             let parts = tcy_arg(sc)?;
-            let text: String = parts
-                .iter()
-                .map(|p| match p {
-                    TcyPart::Text(t) => t.clone(),
-                    TcyPart::Ruby(r) => match &r.kind {
-                        RubyKind::Group { base, .. } => base.clone(),
-                        RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
-                    },
-                    TcyPart::Scripted(s) => s.text(),
-                })
-                .collect();
+            let text: String = parts.iter().map(TcyPart::text).collect();
             if text.is_empty() {
                 return Err(ParseError::new(at, sc.pos, "縦中横の中身が空"));
             }
@@ -311,7 +301,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             // `\subsup` は下付き・上付きの順に横に並べる。
             let after = sub.into_iter().map(ScriptColumn::sub).chain(sup.map(ScriptColumn::sup)).collect();
             b.push_inline(
-                InlineKind::Scripted(Scripts { base, before: Vec::new(), after }),
+                InlineKind::Scripted(ScriptedBase { base, before: Vec::new(), after }),
                 span(at, sc.pos),
                 first,
                 last,
@@ -553,7 +543,7 @@ fn scripts(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
 }
 
 /// 添え字を一つ読む（[`scripts`] の書き方）。`^`・`_` で始まれば、`prev` で直前の字を取り出して親文字にする。
-fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<Scripts, ParseError> {
+fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<ScriptedBase, ParseError> {
     let at = sc.pos;
     let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
     let (base, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
@@ -568,7 +558,7 @@ fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Re
         (c.to_string(), Vec::new())
     };
     let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
-    Ok(Scripts { base, before, after })
+    Ok(ScriptedBase { base, before, after })
 }
 
 /// 添え字の列を、書いた順に読む（`double` なら `^^`・`__`）。空の `{}` で次の列に移る。後ろの添え字の後ろの
