@@ -1036,13 +1036,13 @@ fn tab_stops() {
 
 #[test]
 fn lists() {
-    use waritsuke_core::{LabelAlign, LabelContent, ListLabel, TcyPart};
+    use waritsuke_core::{LabelAlign, LabelContent, LabelPart, ListLabel, TcyPart};
     let d = doc(&format!(
         "{FRONT}\\begin{{enumerate}}[format=(a), gap=1zw]\\item 一\\item[※] 二\\item 三\n\n続き\\begin{{itemize}}[path=./b.png]\\item 四\\end{{itemize}}\\end{{enumerate}}\\begin{{itemize}}[mark=◆]\\item 五\\end{{itemize}}後"
     ));
     let ps: Vec<&waritsuke_core::Paragraph> = d.blocks.iter().filter_map(paragraph).collect();
     let text = |l: &ListLabel| match &l.content {
-        LabelContent::Text(p) => p.iter().map(TcyPart::text).collect::<String>(),
+        LabelContent::Text(p) => p.iter().map(LabelPart::text).collect::<String>(),
         LabelContent::Object { object, .. } => object.key.clone(),
     };
     let labels: Vec<Option<String>> = ps.iter().map(|p| p.label().map(text)).collect();
@@ -1056,8 +1056,25 @@ fn lists() {
     assert_eq!(starts[..3], [Length::default(); 3]);
     assert_eq!((starts[3], starts[4]), (zw(3.0), zw(3.0)));
     assert_eq!((starts[5], starts[6]), (Length::default(), Length::default()));
-    for bad in ["\\item 一", "\\begin{itemize}[mark=・, path=a.png]", "\\begin{enumerate}[format=x]", "\\end{itemize}"]
-    {
+    // 番号だけを縦中横に。
+    let d = doc(&format!("{FRONT}\\begin{{enumerate}}[format=(1), tcy=true]\\item 一\\end{{enumerate}}"));
+    let p = d.blocks.iter().find_map(paragraph).expect("段落");
+    let Some(ListLabel { content: LabelContent::Text(parts), .. }) = p.label() else { panic!("ラベル") };
+    assert_eq!(
+        parts,
+        &[
+            LabelPart::Plain(TcyPart::Text("(".into())),
+            LabelPart::TateChuYoko(vec![TcyPart::Text("1".into())]),
+            LabelPart::Plain(TcyPart::Text(")".into())),
+        ]
+    );
+    for bad in [
+        "\\item 一",
+        "\\begin{enumerate}[tcy=yes]",
+        "\\begin{itemize}[mark=・, path=a.png]",
+        "\\begin{enumerate}[format=x]",
+        "\\end{itemize}",
+    ] {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }

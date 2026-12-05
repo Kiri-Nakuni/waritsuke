@@ -3511,7 +3511,7 @@ fn list_labels() {
         source: SourceSpan::default(),
         style: Default::default(),
     };
-    let txt = |s: &str| LabelContent::Text(vec![TcyPart::Text(s.into())]);
+    let txt = |s: &str| LabelContent::Text(vec![crate::LabelPart::Plain(TcyPart::Text(s.into()))]);
     let doc = Document {
         settings: settings(f, Direction::Yoko, 10),
         blocks: vec![

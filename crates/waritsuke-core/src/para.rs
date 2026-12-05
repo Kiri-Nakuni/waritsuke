@@ -10,7 +10,9 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::display::RunRole;
-use crate::doc::{Align, InlineKind, InlineStyle, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart};
+use crate::doc::{
+    Align, InlineKind, InlineStyle, LabelPart, Paragraph, Ruby, RubyKind, RubyPair, RubyPosition, TcyPart,
+};
 use crate::jlreq::{self, Basis, Class, Side};
 use crate::length::{Length, Scaled, Sp};
 use crate::ruby::{self, PairAdv};
@@ -1974,9 +1976,10 @@ impl Builder<'_> {
                 let inlines = std::iter::once(wrap("一"))
                     .chain(parts.iter().map(|part| crate::Inline {
                         kind: match part {
-                            TcyPart::Text(t) => InlineKind::Text(t.clone()),
-                            TcyPart::Ruby(r) => InlineKind::Ruby(r.clone()),
-                            TcyPart::Scripted(s) => InlineKind::Scripted(s.clone()),
+                            LabelPart::Plain(TcyPart::Text(t)) => InlineKind::Text(t.clone()),
+                            LabelPart::Plain(TcyPart::Ruby(r)) => InlineKind::Ruby(r.clone()),
+                            LabelPart::Plain(TcyPart::Scripted(s)) => InlineKind::Scripted(s.clone()),
+                            LabelPart::TateChuYoko(p) => InlineKind::TateChuYoko(p.clone()),
                         },
                         source: Default::default(),
                         style: Default::default(),
@@ -1987,16 +1990,17 @@ impl Builder<'_> {
                 let alone = build(&Paragraph { inlines, style, tabs: Vec::new() }, &cx);
                 let n = alone.units.len();
                 let mid = |k: usize| alone.glue(alone.seams[k].mid).natural + alone.seams[k].mid.kern;
-                let text: String = parts.iter().map(TcyPart::text).collect();
+                let text: String = parts.iter().map(LabelPart::text).collect();
                 let ja = |c: Option<char>| c.is_some_and(|c| !c.is_ascii());
                 lead = if ja(text.chars().next()) { mid(0) } else { Sp::ZERO };
                 trail = if ja(text.chars().last()) { mid(n - 2) } else { Sp::ZERO };
                 let inner: Sp = (1..n - 2).map(mid).sum();
                 for part in parts {
                     match part {
-                        TcyPart::Text(t) => self.text(t, idx),
-                        TcyPart::Ruby(r) => self.ruby(r, idx),
-                        TcyPart::Scripted(s) => self.scripted(s, idx),
+                        LabelPart::Plain(TcyPart::Text(t)) => self.text(t, idx),
+                        LabelPart::Plain(TcyPart::Ruby(r)) => self.ruby(r, idx),
+                        LabelPart::Plain(TcyPart::Scripted(s)) => self.scripted(s, idx),
+                        LabelPart::TateChuYoko(p) => self.tcy(p, idx),
                     }
                 }
                 lead + inner + alone.units[1..n - 1].iter().map(|u| u.width).sum::<Sp>() + trail

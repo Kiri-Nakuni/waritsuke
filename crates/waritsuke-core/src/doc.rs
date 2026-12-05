@@ -466,10 +466,29 @@ pub struct ListLabel {
 /// ラベルの中身。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LabelContent {
-    /// 文字列（縦中横の中身と同じ要素：文字列、ルビ、添え字）。字の書体と大きさは、このインライン要素のもの。
-    Text(Vec<TcyPart>),
+    /// 文字列（[`LabelPart`] の並び）。字の書体と大きさは、このインライン要素のもの。
+    Text(Vec<LabelPart>),
     /// 外部オブジェクト：字詰め方向の長さ `length`、行送り方向は和文の字の大きさ。
     Object { object: Object, length: Length },
+}
+
+/// ラベルの文字列の部分。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelPart {
+    /// 文字列・ルビ・添え字。
+    Plain(TcyPart),
+    /// 縦中横（[`InlineKind::TateChuYoko`] と同じ。横組では普通の文字列）。番号だけを縦中横にするのに使う。
+    TateChuYoko(Vec<TcyPart>),
+}
+
+impl LabelPart {
+    /// 本文の文字列（ルビは親文字、添え字は [`ScriptedBase::text`]）。
+    pub fn text(&self) -> String {
+        match self {
+            LabelPart::Plain(p) => p.text(),
+            LabelPart::TateChuYoko(parts) => parts.iter().map(TcyPart::text).collect(),
+        }
+    }
 }
 
 /// ラベルの欄の中のそろえ。

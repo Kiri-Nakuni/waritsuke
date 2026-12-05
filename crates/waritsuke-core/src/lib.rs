@@ -36,10 +36,10 @@ pub use display::{
 };
 pub use doc::{
     Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Furiwake, Heading, HeadingForm,
-    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign, LabelContent, Layer,
-    Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle,
-    Placement, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan,
-    Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign, LabelContent,
+    LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay, PageBreak, Paragraph,
+    ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side,
+    SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

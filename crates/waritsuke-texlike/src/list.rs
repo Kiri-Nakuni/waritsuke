@@ -1,7 +1,7 @@
 //! 箇条書き（`\begin{itemize}`・`\begin{enumerate}`・`\item`）：番号を振り、ラベルを作る。
 
 use waritsuke_core::{
-    Inline, InlineKind, LabelAlign, LabelContent, Length, ListLabel, Object, Scaled, SourceSpan, Sp, TcyPart,
+    Inline, InlineKind, LabelAlign, LabelContent, LabelPart, Length, ListLabel, Object, Scaled, SourceSpan, Sp, TcyPart,
 };
 
 use crate::dimen::parse_length;
@@ -27,6 +27,8 @@ pub(crate) struct ListLevel {
     /// `enumerate` の書式と、次の番号。
     format: String,
     next: u32,
+    /// 番号を縦中横にする（`tcy=true`）。
+    tcy: bool,
     width: Length,
     gap: Length,
     align: LabelAlign,
@@ -37,7 +39,7 @@ pub(crate) struct ListLevel {
 
 impl ListLevel {
     /// `\begin{itemize}[mark=・, path=…, marklength=1zw, width=1zw, gap=0.5zw, align=start]`、
-    /// `\begin{enumerate}[format=1., start=1, width=2zw, gap=0.5zw, align=end]` の選択肢を読む。
+    /// `\begin{enumerate}[format=1., start=1, tcy=false, width=2zw, gap=0.5zw, align=end]` の選択肢を読む。
     pub fn parse(env: &str, opts: &str, outer: Length, source: SourceSpan) -> Result<ListLevel, String> {
         let itemize = env == "itemize";
         let zw = |k: i32| Length::Zw(Scaled(k));
@@ -46,6 +48,7 @@ impl ListLevel {
             mark: None,
             format: "1.".into(),
             next: 1,
+            tcy: false,
             width: if itemize { zw(65536) } else { zw(2 * 65536) },
             gap: zw(32768),
             align: if itemize { LabelAlign::Start } else { LabelAlign::End },
@@ -82,6 +85,13 @@ impl ListLevel {
                     }
                     l.format = value.to_string();
                 }
+                ("tcy", false) => {
+                    l.tcy = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(format!("`tcy` は `true`・`false` のどちらか：`{value}`")),
+                    }
+                }
                 ("start", false) => {
                     l.next = value.parse().map_err(|_| format!("`start` は 0 以上の整数：`{value}`"))?;
                 }
@@ -98,8 +108,8 @@ impl ListLevel {
                 (Some(_), None) | (None, None) if marklength.is_some() => {
                     return Err("`marklength` は `path` と一緒に書く".into());
                 }
-                (Some(m), None) => LabelContent::Text(vec![TcyPart::Text(m)]),
-                (None, None) => LabelContent::Text(vec![TcyPart::Text("・".into())]),
+                (Some(m), None) => plain(m),
+                (None, None) => plain("・".into()),
             });
         }
         l.total = add_lengths(outer, add_lengths(l.width, l.gap)?)?;
@@ -109,12 +119,20 @@ impl ListLevel {
     /// 次の項目のラベル。`text` は `\item[…]` の上書き（番号を進めない）。
     pub fn label(&mut self, text: Option<&str>, source: SourceSpan) -> Inline {
         let content = match (text, &self.mark) {
-            (Some(t), _) => LabelContent::Text(vec![TcyPart::Text(t.to_string())]),
+            (Some(t), _) => plain(t.to_string()),
             (None, Some(m)) => m.clone(),
             (None, None) => {
                 let n = self.next;
                 self.next += 1;
-                LabelContent::Text(vec![TcyPart::Text(format_number(&self.format, n))])
+                let (before, number, after) = format_parts(&self.format, n);
+                let text = |t: &str| LabelPart::Plain(TcyPart::Text(t.into()));
+                let number = if self.tcy {
+                    LabelPart::TateChuYoko(vec![TcyPart::Text(number)])
+                } else {
+                    LabelPart::Plain(TcyPart::Text(number))
+                };
+                let parts = [text(before), number, text(after)];
+                LabelContent::Text(parts.into_iter().filter(|p| !p.text().is_empty()).collect())
             }
         };
         let label = ListLabel { content, width: self.width, gap: self.gap, align: self.align };
@@ -125,11 +143,23 @@ impl ListLevel {
 /// 番号の書式の、番号に替える字。
 const NUMBER_TOKENS: [char; 7] = ['1', 'a', 'A', 'i', 'I', '一', '①'];
 
-/// 書式の最初の番号の字を、その種類の `n` に替える（1：算用数字、a・A：欧字、i・I：ローマ数字、一：漢数字、
+/// 文字列だけのラベル。
+fn plain(t: String) -> LabelContent {
+    LabelContent::Text(vec![LabelPart::Plain(TcyPart::Text(t))])
+}
+
+/// 書式の最初の番号の字を、その種類の `n` に替える（[`format_parts`] をつないだもの）。
+#[cfg(test)]
+fn format_number(format: &str, n: u32) -> String {
+    let (a, b, c) = format_parts(format, n);
+    format!("{a}{b}{c}")
+}
+
+/// 書式を、番号の前・番号・番号の後ろに分ける。番号の字は、その種類の `n` に替える（1：算用数字、a・A：欧字、i・I：ローマ数字、一：漢数字、
 /// ①：丸数字（1〜50、ほかは算用数字））。
-pub(crate) fn format_number(format: &str, n: u32) -> String {
+fn format_parts(format: &str, n: u32) -> (&str, String, &str) {
     let Some((at, token)) = format.char_indices().find(|(_, c)| NUMBER_TOKENS.contains(c)) else {
-        return format.to_string();
+        return (format, String::new(), "");
     };
     let number = match token {
         'a' | 'A' => {
@@ -181,7 +211,7 @@ pub(crate) fn format_number(format: &str, n: u32) -> String {
         }
         _ => n.to_string(),
     };
-    format!("{}{}{}", &format[..at], number, &format[at + token.len_utf8()..])
+    (&format[..at], number, &format[at + token.len_utf8()..])
 }
 
 /// 漢数字（99 までは「二十三」、100 以上は位取りの「一〇三」）。
