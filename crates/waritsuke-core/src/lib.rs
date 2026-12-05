@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod compile;
 mod decor;
 mod display;
 mod doc;

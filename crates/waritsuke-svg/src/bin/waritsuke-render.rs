@@ -1,6 +1,7 @@
 //! テスト用の記法の原稿を組み、ページごとの SVG を書き出す。
 //!
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
+//! `waritsuke-render --compile <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化）で組む。
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
 //! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
@@ -21,15 +22,21 @@ fn main() {
         regions(src, out);
         return;
     }
-    let [_, src, out, rest @ ..] = args.as_slice() else {
-        eprintln!("使い方：waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]");
+    let compile = args.get(1).map(String::as_str) == Some("--compile");
+    let args = if compile { &args[1..] } else { &args[..] };
+    let [_, src, out, rest @ ..] = args else {
+        eprintln!("使い方：waritsuke-render [--compile] <原稿> <出力のフォルダ> [カーソルの段落の番号]");
         std::process::exit(2);
     };
-    let focus = rest.first().map(|s| s.parse().expect("段落の番号"));
+    let mode = if compile {
+        Mode::Compile
+    } else {
+        Mode::Preview { focus: rest.first().map(|s| s.parse().expect("段落の番号")) }
+    };
     let doc = load(src);
     let mut engine = Engine::new();
     let t = std::time::Instant::now();
-    let layout = engine.layout(&doc, Mode::Preview { focus });
+    let layout = engine.layout(&doc, mode);
     eprintln!("組版：{:?}、{} ページ", t.elapsed(), layout.pages.len());
     for d in &layout.diagnostics {
         eprintln!("{src}:{}..{}: {:?}: {}", d.source.start, d.source.end, d.kind, d.message);

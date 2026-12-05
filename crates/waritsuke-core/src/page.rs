@@ -73,6 +73,8 @@ pub(crate) struct Piece {
     pub column_breaks: u32,
     /// 段抜き：すべての段にわたって置く（§4.1.11）。1 段組では意味がない。
     pub span: bool,
+    /// 入っても次の段（最後の段なら次のページ）から置く。文書全体最適化が選ぶ（段抜きの要素には効かない）。
+    pub push: bool,
 }
 
 /// 要素を置いた場所：ページと段の番号（0 始まり。段抜きの要素は段 0）と、版面の始まりから要素の始まりまでの距離。
@@ -416,6 +418,7 @@ impl<'a> Geometry<'a> {
             break_before: None,
             column_breaks: 0,
             span: false,
+            push: false,
         }
     }
 }
@@ -461,6 +464,14 @@ pub(crate) struct PageState {
     /// 今の段の脚注の領域の行（脚注の番号、行の番号）と、次の段へ回す行。
     col_lines: Vec<(usize, usize)>,
     carry: std::collections::VecDeque<(usize, usize)>,
+}
+
+/// [`PageState::key`]。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PageKey {
+    core: PageState,
+    band: Vec<Piece>,
+    band_end: Option<Sp>,
 }
 
 /// 割り付けの、どの状態にも共通の値。
@@ -527,6 +538,9 @@ impl PageState {
         if piece.span && g.columns > 1 {
             return self.place_span(cx, piece, next, out);
         }
+        if piece.push && self.end.is_some() {
+            self.next_column(cx, !piece.keep_with_body, out.as_deref_mut());
+        }
         let all: Vec<(usize, usize)> =
             notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))).collect();
         loop {
@@ -568,6 +582,49 @@ impl PageState {
             }
             self.next_column(cx, overflow && !piece.keep_with_body, out.as_deref_mut());
         }
+    }
+
+    /// 判断に使わない記録を捨てる（動的計画法の中で、状態を軽くする）：1 段組の帯の要素の場所。
+    pub fn forget(&mut self, cx: &FlowCtx<'_>) {
+        if cx.g.columns == 1 {
+            self.band.clear();
+            self.column_first = 0;
+        }
+    }
+
+    /// ページの番号と段の番号。
+    pub fn spot(&self) -> (usize, usize) {
+        (self.page, self.column)
+    }
+
+    /// 今の段の残り（脚注の領域を除く）。段が空なら `None`。
+    pub fn room(&self, cx: &FlowCtx<'_>) -> Option<Sp> {
+        let end = self.end?;
+        Some(cx.g.capacity() - self.reserve(cx, self.col_lines.len()) - end)
+    }
+
+    /// 動的計画法で状態を一つにまとめるための鍵：この後の判断に効く値だけを持つ。
+    /// - ページの番号は偶奇だけ（改丁・偶数ページ起こし・見開きの注の判断は偶奇だけで決まる）。
+    /// - 帯の要素の場所は、段抜きの前で段をそろえる判断（[`PageState::balanced`]）にしか効かない。そろえる計算は
+    ///   要素の並び（送りの指定を除く）と、そろえられないときの帯の終わりしか使わないので、その二つだけを持つ。
+    ///   1 段組では帯を使わないので持たず、そろえない帯では並びを持たない。
+    pub fn key(&self, cx: &FlowCtx<'_>) -> PageKey {
+        let mut core = self.clone();
+        core.page %= 2;
+        core.band.clear();
+        core.column_first = 0;
+        let (band, band_end) = if cx.g.columns == 1 {
+            (Vec::new(), None)
+        } else {
+            // そろえない帯（改段のある帯、そろえない設定）では、要素の並びは要らない。
+            let band = if self.band_broken || !cx.g.balance {
+                Vec::new()
+            } else {
+                self.band.iter().map(|(p, _)| Piece { push: false, ..*p }).collect()
+            };
+            (band, self.band.iter().map(|(p, at)| at.start + p.extent).max())
+        };
+        PageKey { core, band, band_end }
     }
 
     /// 文書の終わり：最終ページも改ページの直前のページと同じに扱い（§4.1.5）、残った脚注を置く。

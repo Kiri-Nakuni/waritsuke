@@ -25,11 +25,16 @@
   四分など）、欄より長ければ 1 行目の本文を送る。テスト用の記法の `itemize`・`enumerate`（番号の書式、番号の縦中横 `tcy`（直後のピリオドを含む）、
   入れ子）と `\item[…]`（ラベルの上書き。縦中横・ルビを書ける）。
 
+- 文書全体最適化（コンパイルの方式、要件 §3.4）：`Mode::Compile`。本文の段落の行分割と、ページ・段への割り付けを
+  行単位の動的計画法で同時に決める。費用は行の demerits（段落最適化と同じ）、孤立行（段落の最初の行だけが段の
+  末尾に残る、最終行だけが次の段へ出る）の罰、段を移るときに残した空き行の罰。見出し・引用・注・中扉の中の
+  段落、回り込ませる行、タブのある段落の行分割は段落最適化のまま。浮動体はまだない。`waritsuke-render --compile`。
+
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
-  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を足した。
 
 ### 変更（組版の結果が変わる）
 

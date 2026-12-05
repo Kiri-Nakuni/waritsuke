@@ -58,7 +58,7 @@ impl Sum {
 }
 
 /// 行の幅を速く求めるための、箱と行の途中の字間の累積和。
-struct Prefix {
+pub(crate) struct Prefix {
     /// `acc[i]`：箱 `0..i` と字間 `0..i`（箱 i の前まで）の和。
     acc: Vec<Sum>,
     /// `boxes[i]`：箱 `0..i` の幅の和（段落末尾処理で、行の字数を測る）。
@@ -66,7 +66,7 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn new(p: &Para) -> Prefix {
+    pub fn new(p: &Para) -> Prefix {
         let mut acc = Vec::with_capacity(p.units.len() + 1);
         let mut boxes = vec![Sp::ZERO];
         let mut s = Sum::default();
@@ -386,7 +386,7 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
     layers.reverse();
     let mut ends = Vec::new();
     let mut start = 0;
-    let mut s = state(2, false);
+    let mut s = FIRST_STATE;
     while start < n {
         let table = layers.get(ends.len()).unwrap_or(&base);
         let (_, last, next) = table[start][s];
@@ -397,6 +397,65 @@ fn optimal(p: &Para, pre: &Prefix, measure: Sp) -> Vec<usize> {
     ends
 }
 
+/// 行の候補：行の最後の箱、行ごとの費用、行の状態（[`state`]：適合の組とハイフン）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Candidate {
+    pub last: usize,
+    pub demerits: u64,
+    pub state: usize,
+}
+
+/// 箱 `start` から始まる行の候補（行の最後の箱の小さい順）。収まる行がなければ、最初の改行の位置で切る
+/// はみ出す行一つ（費用は [`OVERFULL`]、状態は「ちょうど」）。段落最適化と文書全体最適化が使う。
+pub(crate) fn candidates(p: &Para, pre: &Prefix, start: usize, measure: Sp) -> Vec<Candidate> {
+    let n = p.units.len();
+    let mut out = Vec::new();
+    let mut first = None;
+    for last in start..n {
+        if !can_end(p, last) {
+            continue;
+        }
+        first.get_or_insert(last);
+        match line_cost(p, pre, start, last, measure) {
+            Some((demerits, fitness, hyphen)) => out.push(Candidate { last, demerits, state: state(fitness, hyphen) }),
+            None if pre.line(p, start, last, measure).min_width() > measure => break,
+            None => {}
+        }
+        if forced(p, last) {
+            break;
+        }
+    }
+    if out.is_empty() {
+        let last = first.expect("段落の最後の箱では常に改行できる");
+        out.push(Candidate { last, demerits: OVERFULL, state: state(2, false) });
+    }
+    out
+}
+
+/// はみ出す行の費用（どの収まる組み方よりも大きい）。
+pub(crate) const OVERFULL: u64 = u64::MAX / 4;
+
+/// 段落の最初の行の前の状態（前の行がないとき）。
+pub(crate) const FIRST_STATE: usize = 4; // state(2, false)
+
+/// 前の行の状態 `prev` から状態 `next` の行へ移るときに足す費用（隣り合う行の適合の差とハイフンの連続）。
+/// `final_line` はその行が段落の最終行か。
+pub(crate) fn transition(prev: usize, next: usize, final_line: bool) -> u64 {
+    let (prev_fitness, prev_hyphen) = ((prev / 2) as u8, prev % 2 == 1);
+    let (fitness, hyphen) = ((next / 2) as u8, next % 2 == 1);
+    let mut t = 0;
+    if prev_fitness.abs_diff(fitness) > 1 {
+        t += ADJ_DEMERITS;
+    }
+    if prev_hyphen && hyphen {
+        t += DOUBLE_HYPHEN_DEMERITS;
+    }
+    if prev_hyphen && final_line {
+        t += FINAL_HYPHEN_DEMERITS;
+    }
+    t
+}
+
 /// 段落最適化の表の、箱 `start` から始まる行の一行。`rest(i, s)` は、状態 `s` の行の後ろの、箱 `i` から始まる
 /// 残りの費用。
 fn optimal_row(p: &Para, pre: &Prefix, start: usize, measure: Sp, rest: impl Fn(usize, usize) -> u64) -> Row {
@@ -404,49 +463,19 @@ fn optimal_row(p: &Para, pre: &Prefix, start: usize, measure: Sp, rest: impl Fn(
     // 揃えない段落（行頭・中央・行末そろえ）は、行の悪さが詰めたときにしかないので、同じ費用の改行が多い。
     // そのときは後ろの改行（前の行を長くする。行頭から詰める）を選ぶ。
     let fill = !matches!(p.align, Align::Justify | Align::Distribute);
-    let mut choice: [Option<(u64, usize, usize)>; STATES] = [None; STATES];
-    let mut first = None;
-    for last in start..n {
-        if !can_end(p, last) {
-            continue;
-        }
-        first.get_or_insert(last);
-        let Some((d, fitness, hyphen)) = line_cost(p, pre, start, last, measure) else {
-            if pre.line(p, start, last, measure).min_width() > measure || forced(p, last) {
-                break;
-            }
-            continue;
-        };
-        let me = state(fitness, hyphen);
-        let after = rest(last + 1, me);
-        for (prev, slot) in choice.iter_mut().enumerate() {
-            let (prev_fitness, prev_hyphen) = ((prev / 2) as u8, prev % 2 == 1);
-            let mut total = d;
-            if prev_fitness.abs_diff(fitness) > 1 {
-                total += ADJ_DEMERITS;
-            }
-            if prev_hyphen && hyphen {
-                total += DOUBLE_HYPHEN_DEMERITS;
-            }
-            if prev_hyphen && last + 1 == n {
-                total += FINAL_HYPHEN_DEMERITS;
-            }
-            let total = total.saturating_add(after);
-            if slot.is_none_or(|(b, _, _)| total < b || (fill && total == b)) {
-                *slot = Some((total, last, me));
+    let mut row: Row = [(u64::MAX, n, 0); STATES];
+    for c in candidates(p, pre, start, measure) {
+        let after = rest(c.last + 1, c.state);
+        for (prev, slot) in row.iter_mut().enumerate() {
+            let total = if c.demerits == OVERFULL {
+                OVERFULL + after.min(OVERFULL)
+            } else {
+                (c.demerits + transition(prev, c.state, c.last + 1 == n)).saturating_add(after)
+            };
+            if slot.0 == u64::MAX || total < slot.0 || (fill && total == slot.0) {
+                *slot = (total, c.last, c.state);
             }
         }
-        if forced(p, last) {
-            break;
-        }
-    }
-    // 収まる行がなければ、最初の改行の位置で切る（はみ出す行）。
-    let mut row = [(0, n, 0); STATES];
-    for (s, slot) in choice.iter().enumerate() {
-        row[s] = slot.unwrap_or_else(|| {
-            let last = first.expect("段落の最後の箱では常に改行できる");
-            (u64::MAX / 4 + rest(last + 1, state(2, false)).min(u64::MAX / 4), last, state(2, false))
-        });
     }
     row
 }

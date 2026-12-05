@@ -3552,3 +3552,63 @@ fn list_labels() {
     assert_eq!((o.rect.x, o.rect.width), (left, zw(1)));
     assert_eq!(x("戊") - left, zw(1) + half);
 }
+
+/// 文書全体最適化（`Mode::Compile`）：ページの問題がなければ段落最適化と同じに組み、段落の最終行だけが次のページへ
+/// 出るなら、前の行も一緒に送る。結果は毎回同じ。
+#[test]
+fn compile_mode() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    let paged = |lines: u32| {
+        let mut s = settings(f.clone(), Direction::Yoko, 10);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: lines,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(Direction::Yoko),
+            columns: crate::Columns::default(),
+        };
+        s
+    };
+    // 本文の字の行（ページごとの行の位置の数）。
+    let lines_of = |l: &crate::Layout| -> Vec<usize> {
+        l.pages
+            .iter()
+            .map(|p| {
+                let mut ys: Vec<Sp> = p
+                    .all_items()
+                    .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+                    .filter(|r| r.role == crate::display::RunRole::Text)
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.y))
+                    .collect();
+                ys.sort();
+                ys.dedup();
+                ys.len()
+            })
+            .collect()
+    };
+    let text50: String = "あいうえおかきくけこ".repeat(5);
+    let doc = |lines, body: &str| Document {
+        settings: paged(lines),
+        blocks: vec![Block::Paragraph(Paragraph {
+            inlines: vec![text(body)],
+            style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+            tabs: Vec::new(),
+        })],
+    };
+    // 一ページに入る：段落最適化と同じ。
+    let d = doc(8, &text50);
+    let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
+    let compile = Engine::new().layout(&d, Mode::Compile);
+    assert_eq!(preview.pages, compile.pages);
+    // 6 行の段落を 5 行のページに：先頭から詰めると 2 ページ目は 1 行。全体最適化は 4 行と 2 行にする。
+    let d = doc(5, &format!("{text50}さしすせそたちつ"));
+    let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
+    assert_eq!(lines_of(&preview), [5, 1]);
+    let compile = Engine::new().layout(&d, Mode::Compile);
+    assert_eq!(lines_of(&compile), [4, 2]);
+    assert!(compile.diagnostics.is_empty(), "{:?}", compile.diagnostics);
+    // 毎回同じ。
+    assert_eq!(Engine::new().layout(&d, Mode::Compile).pages, compile.pages);
+}
