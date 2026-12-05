@@ -56,7 +56,7 @@ struct Paged<'a> {
 }
 
 /// 版面の行送り方向に積む要素（本文の行、空き行、見出しの行取りの領域など）。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Piece {
     /// 行送り方向の大きさ（字の外側から外側まで）。
     pub extent: Sp,
@@ -76,7 +76,7 @@ pub(crate) struct Piece {
 }
 
 /// 要素を置いた場所：ページと段の番号（0 始まり。段抜きの要素は段 0）と、版面の始まりから要素の始まりまでの距離。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Placed {
     pub page: usize,
     pub column: usize,
@@ -380,53 +380,23 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    /// 要素を先頭から詰めてページと段に割り付ける（[`Flow`]）。`keep_at_verso` は、偶数ページ（紙葉の裏）の
-    /// 最後の段の末尾では見出しを次へ送らない（縦組の別行見出し、§4.1.7）。
+    /// 要素を先頭から詰めてページと段に割り付ける（[`PageState`] を先頭から進める）。`keep_at_verso` は、偶数
+    /// ページ（紙葉の裏）の最後の段の末尾では見出しを次へ送らない（縦組の別行見出し、§4.1.7）。
     pub fn paginate(&self, pieces: &[Piece], keep_at_verso: bool, foot: &Footnotes<'_>) -> Paginated {
-        let mut flow = Flow {
-            g: self,
-            pieces,
-            foot,
-            col_lines: Vec::new(),
-            carry: std::collections::VecDeque::new(),
-            out: Paginated {
-                placed: Vec::new(),
-                foot_lines: Vec::new(),
-                foot_rules: Vec::new(),
-                tightened: vec![false; foot.lines.len()],
-            },
-            keep_at_verso,
-            page: 0,
-            column: 0,
-            floor: None,
-            band_first: 0,
-            column_first: 0,
-            end: None,
-            band_broken: false,
+        let cx = FlowCtx { g: self, foot, keep_at_verso };
+        let mut out = Paginated {
+            placed: Vec::with_capacity(pieces.len()),
+            foot_lines: Vec::new(),
+            foot_rules: Vec::new(),
+            tightened: vec![false; foot.lines.len()],
         };
-        for n in 0..pieces.len() {
-            flow.place(n);
+        let mut state = PageState::default();
+        for (n, piece) in pieces.iter().enumerate() {
+            let notes = foot.of_piece.get(n).map_or(&[][..], Vec::as_slice);
+            state.place(&cx, piece, notes, Follow::of(pieces, n), Some(&mut out));
         }
-        // 最終ページも、改ページの直前のページと同じに扱う（§4.1.5）。
-        flow.close_band_for_break(pieces.len());
-        flow.settle_spread(false);
-        flow.flush_foot();
-        if flow.foot.spread && !flow.carry.is_empty() {
-            // 見開きの注の領域にも入りきらなかった注：次のページの先頭から置く。
-            (flow.page, flow.column, flow.end, flow.floor) = (flow.page + 1, 0, None, None);
-            flow.settle_spread(true);
-        }
-        // 回した脚注の行は、後ろの段・ページに置く。
-        while !flow.carry.is_empty() {
-            if flow.column + 1 < self.columns {
-                flow.column += 1;
-            } else {
-                (flow.page, flow.column) = (flow.page + 1, 0);
-            }
-            flow.pull_carry();
-            flow.flush_foot();
-        }
-        flow.out
+        state.finish(&cx, Some(&mut out));
+        out
     }
 
     /// 前の要素の終わり `end` の後ろに `piece` を置く位置：`gap` を足し、行の位置に揃える要素は次の行の位置まで
@@ -467,32 +437,69 @@ impl<'a> Geometry<'a> {
 ///   行と脚注の全部が入らなくても、行と脚注の最初の行が入るなら行を置き、入るだけの脚注の行を置いて、残りを
 ///   次の段（最後の段なら次のページ）の脚注の領域の先頭に回す。回るのが脚注の最後の一行だけなら、追い込んだ
 ///   組み方（[`Footnotes::tight_lines`]）に替え、なければ前の行も一緒に回す（一行だけの切れ端を作らない）。脚注のある帯では、段の行数を揃えない。
-struct Flow<'g, 'p> {
-    g: &'g Geometry<'g>,
-    pieces: &'p [Piece],
-    foot: &'p Footnotes<'p>,
-    /// 今の段の脚注の領域の行（脚注の番号、行の番号）と、次の段へ回す行。
-    col_lines: Vec<(usize, usize)>,
-    carry: std::collections::VecDeque<(usize, usize)>,
-    out: Paginated,
-    keep_at_verso: bool,
+///
+/// 状態は値で、出力（[`Paginated`]）を持たない。先頭から詰める割り付け（[`Geometry::paginate`]）も、文書全体
+/// 最適化の動的計画法も、同じ遷移（[`PageState::place`]）を使う。出力を受け取らない呼び方（`out` が `None`）は、
+/// 判断だけを進める。帯の要素の場所は、帯を閉じる（段抜き・改ページ・新しいページ・文書の終わり）まで状態の中に
+/// 持つ（帯の段の行数をそろえるとき、置き直すため）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PageState {
     page: usize,
     column: usize,
     /// 今のページの最後の段抜きの要素の終わり。なければ `None`（帯はページの始まりから）。
     floor: Option<Sp>,
-    /// 今の帯・段の最初の要素の番号。
-    band_first: usize,
-    column_first: usize,
     /// 今の段の最後の要素の終わり。段が空なら `None`。
     end: Option<Sp>,
+    /// 今の帯の要素と、その場所。
+    band: Vec<(Piece, Placed)>,
+    /// 今の段の最初の要素の、帯の中の番号。
+    column_first: usize,
     /// 今の帯に改段があったか（あれば段の行数をそろえない）。
     band_broken: bool,
+    /// 今の帯に、合印のある脚注を持つ要素があるか（あれば段の行数をそろえない）。
+    band_notes: bool,
+    /// 今の段の脚注の領域の行（脚注の番号、行の番号）と、次の段へ回す行。
+    col_lines: Vec<(usize, usize)>,
+    carry: std::collections::VecDeque<(usize, usize)>,
 }
 
-impl Flow<'_, '_> {
-    fn place(&mut self, n: usize) {
-        let g = self.g;
-        let piece = self.pieces[n];
+/// 割り付けの、どの状態にも共通の値。
+pub(crate) struct FlowCtx<'a> {
+    pub g: &'a Geometry<'a>,
+    pub foot: &'a Footnotes<'a>,
+    /// 偶数ページの最後の段の末尾では、見出しを次へ送らない（[`Geometry::paginate`]）。
+    pub keep_at_verso: bool,
+}
+
+/// 要素の後ろの先読み：すぐ後ろに続けて掲げる `keep_with_body` の要素（改ページの指定のないもの）の並びと、その
+/// 後ろにまだ要素があるか。
+#[derive(Clone, Copy)]
+pub(crate) struct Follow<'p> {
+    pub chain: &'p [Piece],
+    pub more: bool,
+}
+
+impl<'p> Follow<'p> {
+    /// 要素の並び `pieces` の `n` 番目の後ろ。
+    pub fn of(pieces: &'p [Piece], n: usize) -> Follow<'p> {
+        let rest = &pieces[n + 1..];
+        let k = rest.iter().position(|p| !(p.keep_with_body && p.break_before.is_none())).unwrap_or(rest.len());
+        Follow { chain: &rest[..k], more: k < rest.len() }
+    }
+}
+
+impl PageState {
+    /// 要素 `piece`（合印のある脚注 `notes`、後ろの先読み `next`）を置く。
+    pub fn place(
+        &mut self,
+        cx: &FlowCtx<'_>,
+        piece: &Piece,
+        notes: &[usize],
+        next: Follow<'_>,
+        mut out: Option<&mut Paginated>,
+    ) {
+        let g = cx.g;
+        let piece = *piece;
         let capacity = g.capacity();
         if let Some(b) = piece.break_before.filter(|_| g.paged.is_some()) {
             match b {
@@ -501,15 +508,15 @@ impl Flow<'_, '_> {
                     for _ in 0..piece.column_breaks.max(1) {
                         if !self.page_is_empty() {
                             self.band_broken = true;
-                            self.next_column(n, false);
+                            self.next_column(cx, false, out.as_deref_mut());
                         }
                     }
                 }
                 _ => {
                     if !self.page_is_empty() {
-                        self.close_band_for_break(n);
-                        self.settle_spread(false);
-                        self.new_page(n);
+                        self.close_band_for_break(cx);
+                        self.settle_spread(cx, false, out.as_deref_mut());
+                        self.new_page(cx, out.as_deref_mut());
                     }
                     while !g.parity_fits(self.page, b) {
                         self.page += 1;
@@ -518,42 +525,39 @@ impl Flow<'_, '_> {
             }
         }
         if piece.span && g.columns > 1 {
-            return self.place_span(n);
+            return self.place_span(cx, piece, next, out);
         }
-        let all: Vec<(usize, usize)> = self
-            .foot
-            .of_piece
-            .get(n)
-            .into_iter()
-            .flatten()
-            .flat_map(|&note| (0..self.foot.lines[note]).map(move |line| (note, line)))
-            .collect();
+        let all: Vec<(usize, usize)> =
+            notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))).collect();
         loop {
             // 注の領域のない段では、注を領域のある段まで回す（段・ページを移るたびに決め直す）。
-            let area = self.at_area();
+            let area = self.at_area(cx);
             let mut new = if area { all.clone() } else { Vec::new() };
-            let start = self.start_of(&piece);
+            let start = self.start_of(g, &piece);
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
             // 脚注の行を `k` 行足しても行が入るか。
-            let fits = |k: usize| end <= capacity - self.reserve(self.col_lines.len() + k);
+            let fits = |k: usize| end <= capacity - self.reserve(cx, self.col_lines.len() + k);
             let full = fits(new.len());
             let partial = !full && !new.is_empty() && fits(1);
             let overflow = !fresh && !full && !partial;
-            let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(n, end);
+            let pushed = !overflow && !fresh && piece.keep_with_body && self.leaves_no_body(cx, next, end);
             if !(overflow || pushed) {
                 let mut k = (0..=new.len()).rev().find(|&k| fits(k)).unwrap_or(0);
                 // 回るのが脚注の最後の一行だけなら、追い込んで回さないか、前の行も一緒に回す。
                 if k > 0 && k + 1 == new.len() {
                     let note = new[k].0;
-                    if self.foot.tight_lines[note].is_some_and(|t| t + 1 == self.foot.lines[note]) {
-                        self.out.tightened[note] = true;
+                    if cx.foot.tight_lines[note].is_some_and(|t| t + 1 == cx.foot.lines[note]) {
+                        if let Some(o) = out.as_deref_mut() {
+                            o.tightened[note] = true;
+                        }
                         new.pop();
                     } else if k >= 2 {
                         k -= 1;
                     }
                 }
-                self.out.placed.push(Placed { page: self.page, column: self.column, start });
+                self.band.push((piece, Placed { page: self.page, column: self.column, start }));
+                self.band_notes |= !notes.is_empty();
                 self.end = Some(end);
                 self.col_lines.extend_from_slice(&new[..k]);
                 self.carry.extend(&new[k..]);
@@ -562,82 +566,117 @@ impl Flow<'_, '_> {
                 }
                 return;
             }
-            self.next_column(n, overflow && !piece.keep_with_body);
+            self.next_column(cx, overflow && !piece.keep_with_body, out.as_deref_mut());
+        }
+    }
+
+    /// 文書の終わり：最終ページも改ページの直前のページと同じに扱い（§4.1.5）、残った脚注を置く。
+    pub fn finish(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        self.close_band_for_break(cx);
+        self.flush_band(out.as_deref_mut());
+        self.settle_spread(cx, false, out.as_deref_mut());
+        self.flush_foot(cx, out.as_deref_mut());
+        if cx.foot.spread && !self.carry.is_empty() {
+            // 見開きの注の領域にも入りきらなかった注：次のページの先頭から置く。
+            (self.page, self.column, self.end, self.floor) = (self.page + 1, 0, None, None);
+            self.settle_spread(cx, true, out.as_deref_mut());
+        }
+        // 回した脚注の行は、後ろの段・ページに置く。
+        while !self.carry.is_empty() {
+            if self.column + 1 < cx.g.columns {
+                self.column += 1;
+            } else {
+                (self.page, self.column) = (self.page + 1, 0);
+            }
+            self.pull_carry(cx);
+            self.flush_foot(cx, out.as_deref_mut());
         }
     }
 
     /// 段抜きの要素を置く。
-    fn place_span(&mut self, n: usize) {
-        let g = self.g;
-        let piece = self.pieces[n];
-        let band = self.balanced(self.band_first, n);
-        let band_end = band.iter().zip(&self.pieces[self.band_first..n]).map(|(p, q)| p.start + q.extent).max();
+    fn place_span(&mut self, cx: &FlowCtx<'_>, piece: Piece, next: Follow<'_>, mut out: Option<&mut Paginated>) {
+        let g = cx.g;
+        let band = self.balanced(cx);
+        let band_end = band.iter().zip(&self.band).map(|(p, (q, _))| p.start + q.extent).max();
         let base = band_end.or(self.floor);
         let mut start = base.map_or(Sp::ZERO, |e| g.after(e, &piece));
-        let fits = start + piece.extent <= g.capacity() && !self.leaves_no_body(n, start + piece.extent);
+        let fits = start + piece.extent <= g.capacity() && !self.leaves_no_body(cx, next, start + piece.extent);
         if base.is_some() && !fits {
-            self.close_band_for_break(n);
-            self.new_page(n);
+            self.close_band_for_break(cx);
+            self.new_page(cx, out.as_deref_mut());
             start = Sp::ZERO;
         } else {
-            self.out.placed[self.band_first..n].copy_from_slice(&band);
+            for (slot, p) in self.band.iter_mut().zip(band) {
+                slot.1 = p;
+            }
+            self.flush_band(out.as_deref_mut());
         }
-        self.out.placed.push(Placed { page: self.page, column: 0, start });
+        if let Some(o) = out {
+            o.placed.push(Placed { page: self.page, column: 0, start });
+        }
         (self.floor, self.column, self.end) = (Some(start + piece.extent), 0, None);
-        (self.band_first, self.column_first) = (n + 1, n + 1);
         self.band_broken = false;
     }
 
+    /// 帯の要素の場所を結果に移し、帯を空にする。
+    fn flush_band(&mut self, out: Option<&mut Paginated>) {
+        if let Some(o) = out {
+            o.placed.extend(self.band.iter().map(|(_, p)| *p));
+        }
+        self.band.clear();
+        (self.column_first, self.band_notes) = (0, false);
+    }
+
     /// 脚注の領域に `k` 行置くときに、段の末尾から取る長さ。
-    fn reserve(&self, k: usize) -> Sp {
-        let f = self.foot;
+    fn reserve(&self, cx: &FlowCtx<'_>, k: usize) -> Sp {
+        let f = cx.foot;
         if k == 0 {
             return Sp::ZERO;
         }
         let k = k as i64;
-        self.g.leading() + f.rule + f.rule_gap + Sp(f.extent.0 * k + f.leading.0 * (k - 1))
+        cx.g.leading() + f.rule + f.rule_gap + Sp(f.extent.0 * k + f.leading.0 * (k - 1))
     }
 
     /// 今の段の脚注の領域を、段の末尾に接して置き（結果に足し）、次の段のために、回す行を入るだけ取る。
-    fn flush_foot(&mut self) {
-        let f = self.foot;
-        let capacity = self.g.capacity();
+    fn flush_foot(&mut self, cx: &FlowCtx<'_>, out: Option<&mut Paginated>) {
+        let f = cx.foot;
+        let capacity = cx.g.capacity();
         let lines = std::mem::take(&mut self.col_lines);
-        if let Some(n) = lines.len().checked_sub(1) {
+        if let (Some(n), Some(o)) = (lines.len().checked_sub(1), out) {
             let pitch = f.extent + f.leading;
             let first = capacity - f.extent - Sp(pitch.0 * n as i64);
             let at = |start| Placed { page: self.page, column: self.column, start };
-            self.out.foot_rules.push(at(first - f.rule_gap - f.rule));
+            o.foot_rules.push(at(first - f.rule_gap - f.rule));
             for (k, &(note, line)) in lines.iter().enumerate() {
-                self.out.foot_lines.push(FootLine { note, line, at: at(first + Sp(pitch.0 * k as i64)) });
+                o.foot_lines.push(FootLine { note, line, at: at(first + Sp(pitch.0 * k as i64)) });
             }
         }
     }
 
     /// 新しい段の始まりに、回した注の行を入るだけ取る（注の領域のある段だけ）。
-    fn pull_carry(&mut self) {
-        let capacity = self.g.capacity();
-        while self.at_area() && !self.carry.is_empty() && self.reserve(self.col_lines.len() + 1) <= capacity {
+    fn pull_carry(&mut self, cx: &FlowCtx<'_>) {
+        let capacity = cx.g.capacity();
+        while self.at_area(cx) && !self.carry.is_empty() && self.reserve(cx, self.col_lines.len() + 1) <= capacity {
             let l = self.carry.pop_front().expect("空でない");
             self.col_lines.push(l);
         }
     }
 
     /// 今の段に注の領域があるか：見開きごとなら、奇数ページ（表）の最後の段だけ。
-    fn at_area(&self) -> bool {
-        !self.foot.spread || (self.column + 1 == self.g.columns && self.g.place(self.page).is_none_or(|p| p.is_recto()))
+    fn at_area(&self, cx: &FlowCtx<'_>) -> bool {
+        !cx.foot.spread || (self.column + 1 == cx.g.columns && cx.g.place(self.page).is_none_or(|p| p.is_recto()))
     }
 
     /// 見開きごとの注で、改ページの直前（と文書の末尾）：回している注を、今の段の本文の後ろに置く（空きは注の
     /// 後ろに残す）。入りきらない行は、次のページの先頭から置く。
     /// `force` なら、注の領域のある段でも置く。
-    fn settle_spread(&mut self, force: bool) {
-        if !self.foot.spread || (self.at_area() && !force) || self.carry.is_empty() {
+    fn settle_spread(&mut self, cx: &FlowCtx<'_>, force: bool, mut out: Option<&mut Paginated>) {
+        if !cx.foot.spread || (self.at_area(cx) && !force) || self.carry.is_empty() {
             return;
         }
-        let (f, capacity) = (self.foot, self.g.capacity());
+        let (f, capacity) = (cx.foot, cx.g.capacity());
         let pitch = f.extent + f.leading;
-        let mut first = self.end.or(self.floor).map(|e| e + self.g.leading());
+        let mut first = self.end.or(self.floor).map(|e| e + cx.g.leading());
         while !self.carry.is_empty() {
             let start = first.unwrap_or(Sp::ZERO) + f.rule + f.rule_gap;
             let room =
@@ -648,10 +687,14 @@ impl Flow<'_, '_> {
                 continue;
             }
             let at = |start| Placed { page: self.page, column: self.column, start };
-            self.out.foot_rules.push(at(start - f.rule_gap - f.rule));
+            if let Some(o) = out.as_deref_mut() {
+                o.foot_rules.push(at(start - f.rule_gap - f.rule));
+            }
             for k in 0..room.max(1) {
                 let Some((note, line)) = self.carry.pop_front() else { break };
-                self.out.foot_lines.push(FootLine { note, line, at: at(start + Sp(pitch.0 * k as i64)) });
+                if let Some(o) = out.as_deref_mut() {
+                    o.foot_lines.push(FootLine { note, line, at: at(start + Sp(pitch.0 * k as i64)) });
+                }
             }
             if !self.carry.is_empty() {
                 self.page += 1;
@@ -662,28 +705,19 @@ impl Flow<'_, '_> {
     }
 
     /// 今の段の空き（`end`、なければ `floor`）の後ろに `piece` を置く位置。
-    fn start_of(&self, piece: &Piece) -> Sp {
-        self.end.or(self.floor).map_or(Sp::ZERO, |e| self.g.after(e, piece))
+    fn start_of(&self, g: &Geometry<'_>, piece: &Piece) -> Sp {
+        self.end.or(self.floor).map_or(Sp::ZERO, |e| g.after(e, piece))
     }
 
-    /// `n` の要素（見出し）を `end` まで置いたとき、後ろに本文の行が入らないか（後ろに要素がなければ入る）。
-    /// 偶数ページの最後の段の末尾では、`keep_at_verso` なら入るとみなす。
-    /// 要素 `n`（`end` で終わる）の後ろに、続けて掲げる `keep_with_body` の要素（続く見出し、§4.1.6）と本文の
-    /// 行一行が入らないか。
-    fn leaves_no_body(&self, n: usize, end: Sp) -> bool {
-        let g = self.g;
+    /// `end` で終わる要素の後ろに、続けて掲げる `keep_with_body` の要素（続く見出し、§4.1.6）と本文の行一行が
+    /// 入らないか（後ろに要素がなければ入る）。偶数ページの最後の段の末尾では、`keep_at_verso` なら入るとみなす。
+    fn leaves_no_body(&self, cx: &FlowCtx<'_>, next: Follow<'_>, end: Sp) -> bool {
+        let g = cx.g;
         let body = g.body_line();
-        let mut end = end;
-        let mut m = n + 1;
-        while let Some(p) = self.pieces.get(m).filter(|p| p.keep_with_body && p.break_before.is_none()) {
-            end = g.after(end, p) + p.extent;
-            m += 1;
-        }
-        m < self.pieces.len()
+        let end = next.chain.iter().fold(end, |end, p| g.after(end, p) + p.extent);
+        next.more
             && g.after(end, &body) + body.extent > g.capacity()
-            && !(self.keep_at_verso
-                && self.column + 1 == g.columns
-                && g.place(self.page).is_some_and(|p| !p.is_recto()))
+            && !(cx.keep_at_verso && self.column + 1 == g.columns && g.place(self.page).is_some_and(|p| !p.is_recto()))
     }
 
     fn page_is_empty(&self) -> bool {
@@ -691,53 +725,53 @@ impl Flow<'_, '_> {
     }
 
     /// 次の段（最後の段なら次のページ）へ移る。`align` なら、今の段の末尾の揃えない要素を送る。
-    fn next_column(&mut self, n: usize, align: bool) {
+    fn next_column(&mut self, cx: &FlowCtx<'_>, align: bool, out: Option<&mut Paginated>) {
         if align {
-            self.align_end(n);
+            self.align_end(cx);
         }
-        if self.column + 1 < self.g.columns {
-            self.flush_foot();
-            (self.column, self.end, self.column_first) = (self.column + 1, None, n);
-            self.pull_carry();
+        if self.column + 1 < cx.g.columns {
+            self.flush_foot(cx, out);
+            (self.column, self.end, self.column_first) = (self.column + 1, None, self.band.len());
+            self.pull_carry(cx);
         } else {
-            self.new_page(n);
+            self.new_page(cx, out);
         }
     }
 
-    fn new_page(&mut self, n: usize) {
-        self.flush_foot();
+    fn new_page(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        self.flush_foot(cx, out.as_deref_mut());
+        self.flush_band(out);
         self.page += 1;
         (self.column, self.floor, self.end) = (0, None, None);
-        (self.band_first, self.column_first) = (n, n);
         self.band_broken = false;
-        self.pull_carry();
+        self.pull_carry(cx);
     }
 
     /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。
-    fn close_band_for_break(&mut self, n: usize) {
-        let notes = self.foot.of_piece.get(self.band_first..n).is_some_and(|v| v.iter().any(|f| !f.is_empty()));
-        if self.g.direction == Direction::Yoko && self.g.columns > 1 && self.band_first < n && !notes {
-            let band = self.balanced(self.band_first, n);
-            self.out.placed[self.band_first..n].copy_from_slice(&band);
+    fn close_band_for_break(&mut self, cx: &FlowCtx<'_>) {
+        if cx.g.direction == Direction::Yoko && cx.g.columns > 1 && !self.band.is_empty() && !self.band_notes {
+            let band = self.balanced(cx);
+            for (slot, p) in self.band.iter_mut().zip(band) {
+                slot.1 = p;
+            }
         }
     }
 
-    /// 帯の要素 `a..b`（今のページの、`floor` の後ろ）を、各段の末尾を揃えて置き直した場所：すべての段に入る
-    /// うちで、段の末尾が最も前になる行の位置まで詰める。半端は最後の段を空ける。揃えた置き方が見つからなければ
-    /// 今の場所。
-    fn balanced(&self, a: usize, b: usize) -> Vec<Placed> {
-        let g = self.g;
-        let current = self.out.placed[a..b].to_vec();
-        if g.columns == 1 || a == b || !g.balance || self.band_broken {
+    /// 帯の要素を、各段の末尾を揃えて置き直した場所：すべての段に入るうちで、段の末尾が最も前になる行の位置まで
+    /// 詰める。半端は最後の段を空ける。揃えた置き方が見つからなければ今の場所。
+    fn balanced(&self, cx: &FlowCtx<'_>) -> Vec<Placed> {
+        let g = cx.g;
+        let current: Vec<Placed> = self.band.iter().map(|(_, p)| *p).collect();
+        if g.columns == 1 || self.band.is_empty() || !g.balance || self.band_broken {
             return current;
         }
         let floor = self.floor;
         let lowest = floor.unwrap_or(Sp::ZERO);
         // 段の末尾 `limit` までに収まるように、先頭から詰める。
         let fill = |limit: Sp| -> Option<Vec<Placed>> {
-            let mut out = Vec::with_capacity(b - a);
+            let mut out = Vec::with_capacity(self.band.len());
             let (mut column, mut end) = (0, None::<Sp>);
-            for piece in &self.pieces[a..b] {
+            for (piece, _) in &self.band {
                 let mut start = end.or(floor).map_or(Sp::ZERO, |e| g.after(e, piece));
                 if start + piece.extent > limit {
                     // 空の段に入らない要素は、どの段にも入らない。
@@ -761,16 +795,17 @@ impl Flow<'_, '_> {
     }
 
     /// 今の段の末尾にある揃えない要素の並びを、段の末尾に接するまで送る（前に揃える要素がなければ送らない）。
-    fn align_end(&mut self, n: usize) {
-        let (a, capacity) = (self.column_first, self.g.capacity() - self.reserve(self.col_lines.len()));
-        let pieces = &self.pieces[a..n];
-        let Some(last) = pieces.iter().rposition(|p| p.on_grid) else { return };
-        let (Some(tail), Some(end)) = (self.out.placed[a..n].last(), pieces.last()) else { return };
+    fn align_end(&mut self, cx: &FlowCtx<'_>) {
+        let a = self.column_first;
+        let capacity = cx.g.capacity() - self.reserve(cx, self.col_lines.len());
+        let column = &mut self.band[a..];
+        let Some(last) = column.iter().rposition(|(p, _)| p.on_grid) else { return };
+        let Some((end, tail)) = column.last() else { return };
         let shift = capacity - (tail.start + end.extent);
-        if last + 1 == pieces.len() || shift <= Sp::ZERO {
+        if last + 1 == column.len() || shift <= Sp::ZERO {
             return;
         }
-        for p in &mut self.out.placed[a + last + 1..n] {
+        for (_, p) in &mut column[last + 1..] {
             p.start += shift;
         }
     }
