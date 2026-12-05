@@ -723,7 +723,7 @@ impl Engine {
                                 let gap = Sp(c.size.0 / 4);
                                 let total = Sp(c.size.0 * n) + Sp(gap.0 * (n - 1));
                                 for (k, hs) in c.sets.iter().enumerate() {
-                                    let off = (geometry.block_extent(c.take) - total).half()
+                                    let off = (geometry.block_extent(c.take) - total).max(Sp::ZERO).half()
                                         + c.size.half()
                                         + Sp((c.size.0 + gap.0) * k as i64);
                                     let (o, ctr) = geometry.line_origin(page_no, column, start + off);
@@ -1108,7 +1108,7 @@ fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
     }
     let width = Sp(((widest.0 + body.0 - 1) / body.0).max(1) * body.0);
     let sets = line::set_lines(&para, &ends, width);
-    let take = (h.lines.max(1) as usize).max(ends.len());
+    let take = h.lines.max(1) as usize;
     CutIn { paragraph, para, sets, size: cx.ja_size, body, width, take }
 }
 

@@ -1318,6 +1318,25 @@ fn cut_in_heading() {
         // 4 行目からは行頭から：最後の字の行（5 行目）は行頭から組まれている。
         let fin = pos("終");
         assert!(near(fin.1 - hon.1, 4.0 * 17.5), "{direction:?}: {fin:?}");
+
+        // 行取り 1 行に 2 行の見出し：行取りは増やさず（2 行目から行頭）、見出しは行取りの始めにそろえる。
+        let mut h = match head("見出しの文字列が長い") {
+            Block::Heading(h) => h,
+            _ => unreachable!(),
+        };
+        h.lines = 1;
+        let doc = Document {
+            settings: s.clone(),
+            blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text(&body)]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let pos = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { (g.1, g.2) } else { (g.2, Sp(-g.1.0)) }
+        };
+        let (mi2, hon2, fin2) = (pos("見"), pos("本"), pos("終"));
+        assert!(near(hon2.1 - mi2.1, 0.0), "{direction:?}: {mi2:?} {hon2:?}");
+        assert!(near(fin2.1 - hon2.1, 3.0 * 17.5), "{direction:?}: {fin2:?}");
     }
 }
 

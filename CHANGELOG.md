@@ -24,7 +24,7 @@
   ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
 - 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
 - 窓見出し（JLReq §4.1.10）：`HeadingForm::CutIn`。後ろの段落の先頭に本文の字の大きさの二分下げて置き、本文を
-  回り込ませる。取る行数は `Heading::lines`。見出しの行数は `Heading::cut_in_lines`（texlike の `textlines`）、
+  回り込ませる。取る行数は `Heading::lines`（見出しの行が収まらなければ、行取りの始めにそろえて本文に重ねる）。見出しの行数は `Heading::cut_in_lines`（texlike の `textlines`）、
   なければ字数で決める（6 字まで 1 行、20 字まで 2 行、それより多ければ 3 行）。領域の幅は本文の字の大きさの
   整数倍、本文との間は全角。
 - テスト用の記法：システムのフォントの一覧をファイルに書いて読む `SystemFonts::write_index`・`read_index`（フォントの
