@@ -511,13 +511,9 @@ impl Engine {
                 Kind::Subtitle(_) => unreachable!("副題は見出しと一緒に置く"),
                 Kind::Heading(h) => {
                     let sub = h.subtitle.is_some().then(|| (i + 1, set_lines_of(i + 1, &mut diagnostics)));
-                    let (_, extent) = heading_stack(s, h, set_lines.len(), sub.as_ref().map(|(_, l)| l.len()));
                     let after_heading = matches!(rows.last(), Some(Row::Heading { .. }));
                     let lines = if after_heading { h.lines_after_heading.unwrap_or(h.lines) } else { h.lines };
-                    let mut slots = lines.max(1) as usize;
-                    while geometry.block_extent(slots) < extent {
-                        slots += 1;
-                    }
+                    let slots = lines.max(1) as usize;
                     rows.push(Row::Heading { para: i, lines: set_lines, sub });
                     pieces.push(Piece {
                         extent: geometry.block_extent(slots),
@@ -747,10 +743,11 @@ impl Engine {
                         level: h.level,
                         text: HeadingMark::text_of(&h.paragraph),
                     });
-                    // 行取りの領域の中央に、見出しの行（と副題の行）の全体の中央を合わせる。
-                    let (origin, mid) = geometry.line_origin(page_no, column, start + piece.extent.half());
-                    let sign = if s.direction == Direction::Tate { -1 } else { 1 };
+                    // 行取りの領域の中央に、見出しの行（と副題の行）の全体の中央を合わせる。収まらなければ、行取りの
+                    // 始めにそろえ、後ろに重ねる（行取りは指定どおり）。
                     let (centers, extent) = heading_stack(s, h, lines.len(), sub.as_ref().map(|(_, l)| l.len()));
+                    let (origin, mid) = geometry.line_origin(page_no, column, start + piece.extent.max(extent).half());
+                    let sign = if s.direction == Direction::Tate { -1 } else { 1 };
                     let all =
                         lines.iter().map(|l| (*pi, l)).chain(sub.iter().flat_map(|(si, l)| l.iter().map(|l| (*si, l))));
                     for ((p, set), (c, size)) in all.zip(centers) {

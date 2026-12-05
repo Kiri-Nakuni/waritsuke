@@ -1389,7 +1389,8 @@ fn heading_lines() {
     ]);
     let (y0, yh, y1) = (glyph_of(&l, "前").2, glyph_of(&l, "見").2, glyph_of(&l, "後").2);
     assert_eq!((yh.0 - y0.0, y1.0 - y0.0), (2 * pitch, 4 * pitch));
-    // 本文の二倍の字の二行（間は二分）：20 + 10 + 20 = 50 pt に要る四行取りに増やす。
+    // 本文の二倍の字の二行（間は二分）：20 + 10 + 20 = 50 pt は 1 行取りに収まらないが、行取りは増やさず
+    // （続く本文は次の行）、見出しは行取りの始めにそろえて後ろに重ねる。
     let mut h = para_of(vec![text("見"), inline(InlineKind::LineBreak), text("出")]);
     h.style.align = crate::Align::Start;
     let l = layout(vec![
@@ -1405,7 +1406,7 @@ fn heading_lines() {
     ]);
     let (a, b) = (glyph_of(&l, "見"), glyph_of(&l, "出"));
     assert_eq!((a.3, b.2.0 - a.2.0), (Sp(20 * 65536), 30 * 65536));
-    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 5 * pitch);
+    assert_eq!(glyph_of(&l, "後").2.0 - glyph_of(&l, "前").2.0, 2 * pitch);
 
     // 続けて掲げる見出し（§4.1.6）：すぐ前が見出しなら `lines_after_heading` の行取り。
     let mut second = match heading_of("中", 3, Scaled::ONE) {
