@@ -539,6 +539,8 @@ pub struct InlineStyle {
     /// 行送りの方向に動かす量（横組は上、縦組は右が正。TeX のロゴの E を下げる、など）。`zw`・`em` は、この
     /// 要素の字の大きさで解決する。
     pub raise: Length,
+    /// 中で改行しない（TeX の `\mbox`）。続く要素がどれもこれなら、その間でも改行しない。強制改行は効く。
+    pub no_break: bool,
 }
 
 impl Default for InlineStyle {
@@ -550,6 +552,7 @@ impl Default for InlineStyle {
             shape: crate::FontShape::Upright,
             size: Scaled::ONE,
             raise: Length::Abs(crate::Sp::ZERO),
+            no_break: false,
         }
     }
 }

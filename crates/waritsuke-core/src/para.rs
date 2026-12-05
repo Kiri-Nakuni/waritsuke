@@ -492,6 +492,14 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     let cx = &b.base;
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
     let mut para = b.finish(first_indent, p.style.align);
+    // 改行しない要素（`InlineStyle::no_break`）の中の字間。
+    for (k, seam) in para.seams.iter_mut().enumerate() {
+        let inside = |u: &Unit| p.inlines[u.inline as usize].style.no_break;
+        if !seam.forced && inside(&para.units[k]) && inside(&para.units[k + 1]) {
+            seam.breakable = false;
+            seam.hyphen = false;
+        }
+    }
     for (idx, inline) in p.inlines.iter().enumerate() {
         let InlineKind::Object(o) = &inline.kind else { continue };
         if o.wrap != crate::ObjectWrap::RunAround || o.lines <= 1 {

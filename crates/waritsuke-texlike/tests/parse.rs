@@ -958,3 +958,13 @@ fn furiwake() {
     assert!(!body_err(r"\furiwake{甲|\kenten{乙}}").is_empty());
     assert!(!body_err(r"\furiwake[open=ab]{甲|乙}").is_empty());
 }
+
+/// `\mbox`：中身は本文と同じに読み、改行しない指定を付ける（書体の命令と重ねられる）。
+#[test]
+fn mbox() {
+    let d = doc(&format!("{FRONT}前\\mbox{{い\\textbf{{う}}}}後"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let flags: Vec<bool> = p.inlines.iter().map(|i| i.style.no_break).collect();
+    assert_eq!(flags, vec![false, true, true, false]);
+    assert_eq!(p.inlines[2].style.weight.0, 700);
+}

@@ -472,6 +472,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.inline_style = outer;
             Ok(())
         }
+        "mbox" => {
+            // 中身は本文と同じに読み、中で改行しない。
+            let style = b.inline_style.then(&StyleDelta::no_break()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
         "furiwake" => {
             let options = read_option(sc)?;
             // `|` で項目、`/` で項目の中の行を分ける。

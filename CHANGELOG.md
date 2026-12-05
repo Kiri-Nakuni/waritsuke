@@ -29,6 +29,7 @@
   括弧（`Bracket`：字か外部オブジェクト、`BracketKind`）は側ごとに付けるかを決め、全体の長さまで伸ばし、幅は
   比で指定する。半角の括弧は欧文のフォントで組み、縦組では回す。
 - 字形の縦の倍率 `GlyphRun::y_scale`（振分けの括弧を伸ばすのに使う）。SVG と Qt の描画も対応。
+- 改行しない要素：`InlineStyle::no_break`（テスト用の記法は `\mbox{…}`）。
 - テスト用の記法：命令の `[…]` の `"…"` の中に `]`・`{` を書ける。
 - テスト用の記法：`face` のファミリーの `rm` を主のファミリーとして読む（主のファミリーの太字・斜体を足せる）。
 - 窓見出し（JLReq §4.1.10）：`HeadingForm::CutIn`。後ろの段落の先頭に本文の字の大きさの二分下げて置き、本文を
@@ -56,7 +57,7 @@
   （`waritsuke_texlike::Lang`）で読む。
 - 罫の型 `Rule` を除き、`DisplayItem::Rule(Rect)` にした。
 - 名前を変えた：`Scripts` → `ScriptedBase`、`Notes` → `NoteSettings`、`TitlePage::all_paragraphs` → `paragraphs`。
-- `GlyphRun` にフィールド `y_scale` を、`InlineKind` に `Furiwake` を足した。
+- `InlineStyle` にフィールド `no_break` を、`GlyphRun` にフィールド `y_scale` を、`InlineKind` に `Furiwake` を足した。
 - `Page::fingerprint` をフィールドからメソッドにした（ページの中身から求める。領域も含める）。
 - `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
 

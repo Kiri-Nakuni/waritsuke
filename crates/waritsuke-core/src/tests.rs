@@ -3189,3 +3189,24 @@ fn furiwake_latin_bracket() {
         assert_eq!(inline("後") - inline("本"), Sp(25 * pt), "{direction:?}");
     }
 }
+
+/// 改行しない要素（`InlineStyle::no_break`、`\mbox`）：中では改行せず、行の末尾に収まらなければ全体を次の行へ送る。
+#[test]
+fn no_break_inline() {
+    let Some(f) = fonts() else { return };
+    let layout = |no_break: bool| {
+        let mut kept = text("いうえお");
+        kept.style.no_break = no_break;
+        let doc = Document {
+            settings: settings(f.clone(), Direction::Yoko, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![text(&"あ".repeat(17)), kept, text("か")]))],
+        };
+        Engine::new().layout(&doc, Mode::Preview { focus: None })
+    };
+    let line = |l: &crate::Layout, t: &str| glyph_of(l, t).2;
+    let free = layout(false);
+    assert_ne!(line(&free, "い"), line(&free, "お"), "改行しない指定がなければ、中で改行する");
+    let kept = layout(true);
+    assert_eq!(line(&kept, "い"), line(&kept, "お"));
+    assert_ne!(line(&kept, "あ"), line(&kept, "い"));
+}
