@@ -281,6 +281,8 @@ pub struct PlacedObject {
     pub rect: Rect,
     /// 重なりの順（[`Page::all_items`]）。本文の層は 0、本文の下に重ねるものは負、上に重ねるものは正。
     pub depth: i32,
+    /// 描く範囲を、この矩形の中に限る（途中で断つリーダーの画像、[`crate::Leader::Image`]）。`None` は `rect` の全体。
+    pub clip: Option<Rect>,
 }
 
 /// 矩形。位置はページの左上からの左上の角。
@@ -350,6 +352,8 @@ pub enum RunRole {
     NoteMark,
     /// 欧文の語の中で改行したとき、行末に足したハイフン（原稿にない字）。
     Hyphen,
+    /// タブのリーダーの字（[`crate::Leader::Char`]、原稿にない字）。
+    Leader,
 }
 
 /// 字形の向き。

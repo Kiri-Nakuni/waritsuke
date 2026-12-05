@@ -71,6 +71,8 @@ pub(crate) struct Seam {
     pub hyphen: bool,
     /// 強制改行（必ずここで改行する。`breakable` も真）。
     pub forced: bool,
+    /// この字間にあるタブ記号の数（[`Tabs`]）。
+    pub tabs: u16,
 }
 
 /// 箱の中の字形一つ。位置は箱の始まりと行の中心線からの距離。
@@ -192,6 +194,42 @@ pub(crate) struct Para {
     pub run_around: Option<(usize, Sp)>,
     /// 振分け（要素ごと）。
     pub furiwake: Vec<FuriwakeBox>,
+    /// タブ処理（タブ記号のある段落だけ）。
+    pub tabs: Option<Tabs>,
+}
+
+/// 段落のタブ処理（JLReq §3.6）の値。タブ記号は字間（[`Seam::tabs`]）と段落の両端に数える。
+#[derive(Debug)]
+pub(crate) struct Tabs {
+    pub stops: Vec<Stop>,
+    /// 最初の箱の前・最後の箱の後ろのタブ記号の数。
+    pub lead: u16,
+    pub trail: u16,
+}
+
+/// 長さにしたタブ位置。
+#[derive(Debug)]
+pub(crate) struct Stop {
+    /// 行の始まり（字下げの後ろ）からの距離。
+    pub position: Sp,
+    pub align: crate::TabAlign,
+    pub leader: Option<LeaderFill>,
+}
+
+/// 長さにしたリーダー。
+#[derive(Debug)]
+pub(crate) enum LeaderFill {
+    /// 字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）と、その送り幅（一単位）。
+    Glyphs {
+        glyphs: Range<u32>,
+        advance: Sp,
+        inline: u32,
+    },
+    Image {
+        object: crate::Object,
+        length: Sp,
+        cut: Option<Sp>,
+    },
 }
 
 /// 組んだ振分け一つの、行送りと表示リストに要る値。
@@ -430,6 +468,8 @@ enum Piece {
     Space,
     /// 強制改行。
     Break,
+    /// タブ記号。
+    Tab,
 }
 
 /// 段落の中間表現を作る。
@@ -453,6 +493,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         extents: Vec::new(),
         furiwake: Vec::new(),
     };
+    let mut tab_inline = None;
     for (idx, inline) in p.inlines.iter().enumerate() {
         let idx = idx as u32;
         let first_glyph = b.glyphs.len();
@@ -464,6 +505,14 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
+            InlineKind::Tab if p.tabs.is_empty() => {
+                b.pieces.push(Piece::Kern(cx.ja_size));
+                b.problems.push((idx, "タブ位置がない段落のタブ記号は全角アキにする".into()));
+            }
+            InlineKind::Tab => {
+                b.pieces.push(Piece::Tab);
+                tab_inline.get_or_insert(idx);
+            }
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.space(),
             InlineKind::LineBreak => {
@@ -489,9 +538,10 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             b.cx = b.base;
         }
     }
+    let stops = tab_inline.map(|idx| b.tab_stops(&p.tabs, p.style.start_indent, idx));
     let cx = &b.base;
     let first_indent = cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent));
-    let mut para = b.finish(first_indent, p.style.align);
+    let mut para = b.finish(first_indent, p.style.align, stops);
     // 改行しない要素（`InlineStyle::no_break`）の中の字間。
     for (k, seam) in para.seams.iter_mut().enumerate() {
         let inside = |u: &Unit| p.inlines[u.inline as usize].style.no_break;
@@ -1755,7 +1805,7 @@ impl Builder<'_> {
         let j = k.checked_add_signed(step)?;
         match self.pieces.get(j)? {
             Piece::Atom(a) => Some((j, a)),
-            Piece::Kern(_) | Piece::Space | Piece::Break => None,
+            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab => None,
         }
     }
 
@@ -1887,7 +1937,41 @@ impl Builder<'_> {
         out
     }
 
-    fn finish(mut self, first_indent: Sp, align: Align) -> Para {
+    /// タブ位置を長さにし、リーダーの字を組む（字の書体と大きさは、最初のタブ記号の要素 `idx` のもの）。
+    fn tab_stops(&mut self, tabs: &[crate::TabStop], start_indent: Length, idx: u32) -> Vec<Stop> {
+        let cx = self.cx;
+        let indent = cx.resolve(start_indent);
+        tabs.iter()
+            .map(|t| {
+                let leader = t.leader.as_ref().map(|l| match l {
+                    crate::Leader::Char(c) => {
+                        let text = c.to_string();
+                        let src = self.source(&text, RunRole::Leader);
+                        let (glyphs, advance) = if c.is_ascii() {
+                            let how = match cx.direction {
+                                Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
+                                Direction::Tate => Placement::Rotated,
+                            };
+                            let shaped = cx.fonts.shape(&text, Flow::Horizontal, false, cx.fonts.latin_sel());
+                            self.place(&shaped, cx.latin_size, (Sp::ZERO, Sp::ZERO), how, src)
+                        } else {
+                            let shaped = cx.fonts.shape(&text, self.flow_ja(), false, cx.fonts.ja_sel());
+                            self.place_ja(&shaped, cx.ja_size, Sp::ZERO, Sp::ZERO, src)
+                        };
+                        LeaderFill::Glyphs { glyphs, advance, inline: idx }
+                    }
+                    crate::Leader::Image { object, length, cut } => LeaderFill::Image {
+                        object: object.clone(),
+                        length: cx.resolve(*length),
+                        cut: cut.map(|c| cx.resolve(c)),
+                    },
+                });
+                Stop { position: cx.resolve(t.position) - indent, align: t.align, leader }
+            })
+            .collect()
+    }
+
+    fn finish(mut self, first_indent: Sp, align: Align, stops: Option<Vec<Stop>>) -> Para {
         let cx = self.cx;
         let mut placed = self.place_rubies();
         placed.append(&mut self.group_edges);
@@ -1911,11 +1995,13 @@ impl Builder<'_> {
             let mut kern = Sp::ZERO;
             let mut spaces = 0;
             let mut forced = false;
+            let mut tabs = 0;
             for p in &self.pieces[k + 1..k2] {
                 match p {
                     Piece::Kern(s) => kern += *s,
                     Piece::Space => spaces += 1,
                     Piece::Break => forced = true,
+                    Piece::Tab => tabs += 1,
                     Piece::Atom(_) => unreachable!(),
                 }
             }
@@ -1937,6 +2023,17 @@ impl Builder<'_> {
                 seam.breakable = true;
                 seam.forced = true;
                 seam.hyphen = false;
+            }
+            if tabs > 0 {
+                // タブの前後は、行の調整をしない決まった位置（`line::tab_lines`）。字間の空きは数えない。
+                let zero = Gap { glue: 0, kern: Sp::ZERO };
+                seam.mid = zero;
+                seam.before_end = zero;
+                seam.end = zero;
+                seam.head = zero;
+                seam.breakable = true;
+                seam.hyphen = false;
+                seam.tabs = tabs;
             }
             if in_warichu {
                 // 割注の中の字間：一行の中の量を記録し、行分割には半分（二行で分け合う）を数える。
@@ -2019,6 +2116,11 @@ impl Builder<'_> {
             });
         }
         self.fit_jidori(&atoms, &mut units, &mut seams, &mut glues);
+        let tabs = stops.map(|stops| {
+            let count = |r: &[Piece]| r.iter().filter(|p| matches!(p, Piece::Tab)).count() as u16;
+            let (first, last) = (atoms.first().map_or(self.pieces.len(), |a| a.0), atoms.last().map_or(0, |a| a.0 + 1));
+            Tabs { stops, lead: count(&self.pieces[..first]), trail: count(&self.pieces[last.max(first)..]) }
+        });
         // ハイフンの字形（ハイフネーションの位置があるときだけ）。
         let hyphen_glyphs = if seams.iter().any(|s| s.hyphen) {
             let how = match cx.direction {
@@ -2035,6 +2137,7 @@ impl Builder<'_> {
         let widow = Sp(cx.ja_size.0 * i64::from(cx.rules.widow));
         let glyph_text = glyph_texts(&self.sources, &self.glyphs);
         let text = std::mem::take(&mut self.text);
+
         Para {
             units,
             seams,
@@ -2055,6 +2158,7 @@ impl Builder<'_> {
             glyph_text,
             run_around: None,
             furiwake: self.furiwake,
+            tabs,
         }
     }
 
@@ -2137,6 +2241,7 @@ impl Builder<'_> {
                 breakable: true,
                 hyphen: true,
                 forced: false,
+                tabs: 0,
             };
         }
         let method = cx.rules.reduction;
@@ -2234,6 +2339,7 @@ impl Builder<'_> {
             breakable,
             hyphen: false,
             forced: false,
+            tabs: 0,
         }
     }
 }

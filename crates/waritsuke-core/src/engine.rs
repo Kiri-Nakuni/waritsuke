@@ -688,6 +688,7 @@ impl Engine {
                         alt: o.object.alt.clone(),
                         rect,
                         depth: 0,
+                        clip: None,
                     }));
                 }
                 Row::Line(pi, _) | Row::Lines(pi, _) => {
@@ -930,6 +931,7 @@ impl Engine {
                     alt: o.object.alt.clone(),
                     rect,
                     depth: 0,
+                    clip: None,
                 }));
             }
             // 重なりの順：文書のもの、飾りのものの順に並べて深さを決める。
@@ -1053,7 +1055,8 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
                 inlines.extend(p.inlines.iter().cloned());
             }
             style.first_indent = Some(Length::Abs(c.body.half()));
-            out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
+            let tabs = next.map_or_else(Vec::new, |p| p.tabs.clone());
+            out.insert(bi, (Paragraph { inlines, style, tabs }, next.is_some()));
             continue;
         }
         if h.form != HeadingForm::RunIn {
@@ -1070,6 +1073,7 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
                 i
             })
             .collect();
+        let tabs = next.map_or_else(|| h.paragraph.tabs.clone(), |p| p.tabs.clone());
         let style = match next {
             Some(p) => {
                 let end = inlines
@@ -1081,7 +1085,7 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
             }
             None => h.paragraph.style,
         };
-        out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
+        out.insert(bi, (Paragraph { inlines, style, tabs }, next.is_some()));
     }
     out
 }
@@ -1261,6 +1265,91 @@ impl Emit<'_> {
         }
     }
 
+    /// タブのリーダー（[`crate::Leader`]）を置く。一単位の位置は、行頭からの一単位の倍数にそろえる。
+    fn leaders(
+        &self,
+        para: &Para,
+        p: &Paragraph,
+        set: &SetLine,
+        (origin, center): (Sp, Sp),
+        ja_size: Sp,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let Some(tabs) = &para.tabs else { return };
+        let at = |inline: Sp, block: Sp| match self.direction {
+            Direction::Yoko => (inline, block),
+            Direction::Tate => (block, inline),
+        };
+        for fill in &set.fills {
+            let Some(leader) = &tabs.stops[fill.stop].leader else { continue };
+            let unit = match leader {
+                para::LeaderFill::Glyphs { advance, .. } => *advance,
+                para::LeaderFill::Image { length, .. } => *length,
+            };
+            if unit <= Sp::ZERO {
+                continue;
+            }
+            let mut k = Sp((fill.from.0 + unit.0 - 1).div_euclid(unit.0) * unit.0);
+            match leader {
+                para::LeaderFill::Glyphs { glyphs, inline, .. } => {
+                    let Some(g0) = glyphs.clone().next().map(|gi| &para.glyphs[gi as usize]) else { continue };
+                    let mut run = GlyphRun {
+                        font: self.fonts.id(g0.face),
+                        size: g0.size,
+                        rotation: if g0.rotated { Rotation::Clockwise90 } else { Rotation::Upright },
+                        x_scale: g0.x_scale,
+                        y_scale: g0.y_scale,
+                        glyphs: Vec::new(),
+                        text: String::new(),
+                        role: RunRole::Leader,
+                        source: p.inlines[*inline as usize].source,
+                    };
+                    while k + unit <= fill.to {
+                        for gi in glyphs.clone() {
+                            let g = &para.glyphs[gi as usize];
+                            let (a, b) = para.glyph_text[gi as usize];
+                            let (x, y) = at(origin + k + g.inline, center + g.block);
+                            let cluster = run.text.len() as u32;
+                            run.text.push_str(&para.text[a as usize..b as usize]);
+                            run.glyphs.push(PositionedGlyph { id: g.gid, x, y, cluster });
+                        }
+                        k += unit;
+                    }
+                    if !run.glyphs.is_empty() {
+                        items.push(DisplayItem::Glyphs(run));
+                    }
+                }
+                para::LeaderFill::Image { object, cut, .. } => {
+                    let rect = |from: Sp, len: Sp| {
+                        let (x, y) = at(origin + from, center - ja_size.half());
+                        match self.direction {
+                            Direction::Yoko => Rect { x, y, width: len, height: ja_size },
+                            Direction::Tate => Rect { x, y, width: ja_size, height: len },
+                        }
+                    };
+                    let mut put = |from: Sp, clip: Option<Sp>| {
+                        items.push(DisplayItem::Object(crate::PlacedObject {
+                            key: object.key.clone(),
+                            alt: object.alt.clone(),
+                            rect: rect(from, unit),
+                            depth: 0,
+                            clip: clip.map(|c| rect(from, c)),
+                        }))
+                    };
+                    while k + unit <= fill.to {
+                        put(k, None);
+                        k += unit;
+                    }
+                    let rest = fill.to - k;
+                    let c = cut.unwrap_or(rest);
+                    if rest > Sp::ZERO && c > Sp::ZERO && rest >= c {
+                        put(k, Some(c));
+                    }
+                }
+            }
+        }
+    }
+
     /// 確定した行一つの字形と罫、インラインの外部オブジェクトを足し、置いた外部オブジェクト（インライン要素の
     /// 番号と矩形）を返す。`origin` は行頭の行の方向の位置、`center` は行の中心線、`ja_size` はその段落の和文の
     /// 字の大きさ（割注の組み直しと、外部オブジェクトの揃えに使う）。
@@ -1389,6 +1478,7 @@ impl Emit<'_> {
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
         items.extend(rules.into_iter().map(DisplayItem::Rule));
         self.text_lines(para, p, set, (origin, center), ja_size, items);
+        self.leaders(para, p, set, (origin, center), ja_size, items);
         // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、
         // 回り込ませるものは後ろの行の側へ取る。
         let mut placed = Vec::new();
@@ -1412,6 +1502,7 @@ impl Emit<'_> {
                 alt: o.object.alt.clone(),
                 rect,
                 depth: 0,
+                clip: None,
             }));
             placed.push((u.inline, rect));
         }
@@ -1430,6 +1521,7 @@ impl Emit<'_> {
                     alt: object.alt.clone(),
                     rect,
                     depth: 0,
+                    clip: None,
                 }));
             }
         }

@@ -1012,3 +1012,24 @@ fn text_lines() {
     assert_eq!(lines, vec![(s, None), (w, None), (None, s), (None, w), (None, None)]);
     assert!(!body_err("\\textstyle{strike=double}{a}").is_empty());
 }
+
+#[test]
+fn tab_stops() {
+    use waritsuke_core::{Leader, TabAlign};
+    assert_eq!(body("あ\\tab い"), vec![vec![t("あ"), InlineKind::Tab, t("い")]]);
+    let d = doc(&format!(
+        "{FRONT}\\tabstop{{at=5zw}}\\tabstop{{at=15zw, align=end, leader=・}}\\tabstop{{at=20zw, char=., leaderimage=d.png, leaderlength=1zw, leadercut=0.5zw}}あ\\tab い\n\n次"
+    ));
+    let ps: Vec<&waritsuke_core::Paragraph> = d.blocks.iter().filter_map(paragraph).collect();
+    let tabs = &ps[0].tabs;
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0].align, &tabs[0].leader), (TabAlign::Start, &None));
+    assert_eq!((tabs[1].align, &tabs[1].leader), (TabAlign::End, &Some(Leader::Char('・'))));
+    assert_eq!(tabs[2].align, TabAlign::Char('.'));
+    assert!(matches!(&tabs[2].leader, Some(Leader::Image { object, cut: Some(_), .. }) if object.key == "d.png"));
+    assert!(ps[1].tabs.is_empty(), "タブ位置は段落ごと");
+    for bad in ["\\tabstop{align=end}", "\\tabstop{at=1zw, align=end, char=.}", "\\tabstop{at=1zw, leaderimage=a.png}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}あ")).is_err(), "{bad}");
+    }
+}

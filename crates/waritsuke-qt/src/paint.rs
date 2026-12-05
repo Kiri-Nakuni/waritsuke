@@ -37,6 +37,11 @@ pub mod ffi {
         width: f64,
         height: f64,
         path: String,
+        /// 描く範囲を限る矩形（px）。`clip_width` が負なら限らない。
+        clip_x: f64,
+        clip_y: f64,
+        clip_width: f64,
+        clip_height: f64,
     }
 
     /// ページの領域一つ（確認用の表示）。矩形は px。
@@ -201,8 +206,18 @@ pub fn page_objects(page: &Page, scale: f64, base: &Path) -> (Vec<PaintObject>, 
     for item in page.all_items() {
         let DisplayItem::Object(o) = item else { continue };
         let path = base.join(&o.key).to_string_lossy().into_owned();
-        let p =
-            PaintObject { x: px(o.rect.x), y: px(o.rect.y), width: px(o.rect.width), height: px(o.rect.height), path };
+        let clip = o.clip.map_or((0.0, 0.0, -1.0, -1.0), |c| (px(c.x), px(c.y), px(c.width), px(c.height)));
+        let p = PaintObject {
+            x: px(o.rect.x),
+            y: px(o.rect.y),
+            width: px(o.rect.width),
+            height: px(o.rect.height),
+            path,
+            clip_x: clip.0,
+            clip_y: clip.1,
+            clip_width: clip.2,
+            clip_height: clip.3,
+        };
         if o.depth < 0 { under.push(p) } else { over.push(p) }
     }
     (under, over)

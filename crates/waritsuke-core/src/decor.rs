@@ -257,6 +257,7 @@ impl<'a> Canvas<'a> {
             alt: object.alt.clone(),
             rect,
             depth: 0,
+            clip: None,
         }));
     }
 
@@ -296,6 +297,7 @@ impl<'a> Canvas<'a> {
                 source: SourceSpan::default(),
                 style: Default::default(),
             }],
+            tabs: Vec::new(),
             style: ParagraphStyle {
                 align: Align::Start,
                 first_indent: Some(Length::Abs(Sp::ZERO)),

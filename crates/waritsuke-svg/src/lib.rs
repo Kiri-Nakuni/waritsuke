@@ -69,11 +69,26 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             // 外部オブジェクト：鍵を画像の参照にし、箱の枠を破線で描く（画像がなくても場所が分かるように）。
             let (x, y, rw, rh) = (pt(o.rect.x), pt(o.rect.y), pt(o.rect.width), pt(o.rect.height));
             let (key, alt) = (escape(&o.key), escape(&o.alt));
-            writeln!(
-                s,
-                r#"<image x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" href="{key}" preserveAspectRatio="xMidYMid meet"><title>{alt}</title></image>"#
-            )
-            .unwrap();
+            let image = |x: f64, y: f64| {
+                format!(
+                    r#"<image x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" href="{key}" preserveAspectRatio="xMidYMid meet"><title>{alt}</title></image>"#
+                )
+            };
+            match o.clip {
+                // 途中で断つもの：入れ子の svg の枠で切る。
+                Some(c) => {
+                    let (cx, cy) = (pt(c.x), pt(c.y));
+                    writeln!(
+                        s,
+                        r#"<svg x="{cx:.3}" y="{cy:.3}" width="{:.3}" height="{:.3}" overflow="hidden">{}</svg>"#,
+                        pt(c.width),
+                        pt(c.height),
+                        image(x - cx, y - cy)
+                    )
+                    .unwrap();
+                }
+                None => writeln!(s, "{}", image(x, y)).unwrap(),
+            }
             writeln!(
                 s,
                 r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" fill="none" stroke="gray" stroke-width="0.3" stroke-dasharray="2 1"/>"#

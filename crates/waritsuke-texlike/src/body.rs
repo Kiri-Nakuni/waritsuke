@@ -26,9 +26,9 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan,
-    Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Block, Heading, Inline, InlineKind, InlineStyle, Leader, Length, Note, NoteKind, Object, PageBreak,
+    Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, ScriptedBase,
+    SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -362,6 +362,16 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "newline" => {
             b.push_inline(InlineKind::LineBreak, span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "tab" => {
+            b.push_inline(InlineKind::Tab, span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "tabstop" => {
+            let arg = read_arg(sc, false)?.pieces.concat();
+            let stop = tab_stop(&arg, span(at, sc.pos)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.tabs.push(stop);
             Ok(())
         }
         "noindent" => {
@@ -761,6 +771,66 @@ pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<Paragra
     Ok(style)
 }
 
+/// `\tabstop{at=…, align=…, char=…, leader=…, leaderimage=…, leaderlength=…, leadercut=…}` の引数を読む。
+fn tab_stop(arg: &str, source: SourceSpan) -> Result<TabStop, String> {
+    let mut at = None;
+    let mut align = TabAlign::Start;
+    let (mut leader, mut image, mut length, mut cut) = (None, None, None, None);
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        let one_char = |what: &str| {
+            let mut cs = value.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => Ok(c),
+                _ => Err(format!("`{what}` は一字：`{value}`")),
+            }
+        };
+        match key {
+            "at" => at = Some(parse_length(value)?),
+            "align" => {
+                align = match value {
+                    "start" => TabAlign::Start,
+                    "end" => TabAlign::End,
+                    "center" => TabAlign::Center,
+                    _ => return Err(format!("`align` は `start`・`end`・`center` のどれか：`{value}`")),
+                }
+            }
+            "char" => align = TabAlign::Char(one_char("char")?),
+            "leader" => leader = Some(one_char("leader")?),
+            "leaderimage" => image = Some(value.to_string()),
+            "leaderlength" => length = Some(parse_length(value)?),
+            "leadercut" => cut = Some(parse_length(value)?),
+            _ => return Err(format!("`\\tabstop` の知らないキー：`{key}`")),
+        }
+    }
+    if seen.contains(&"char") && seen.contains(&"align") {
+        return Err("`\\tabstop` に `align` と `char` は一緒に書けない".into());
+    }
+    let at = at.ok_or("`\\tabstop` に `at`（タブ位置）がない")?;
+    let leader = match (leader, image) {
+        (Some(_), Some(_)) => return Err("`leader` と `leaderimage` は一緒に書けない".into()),
+        (Some(c), None) => Some(Leader::Char(c)),
+        (None, Some(key)) => Some(Leader::Image {
+            object: Object { key, source, ..Object::default() },
+            length: length.ok_or("`leaderimage` には `leaderlength`（一単位の長さ）が要る")?,
+            cut,
+        }),
+        (None, None) if length.is_some() || cut.is_some() => {
+            return Err("`leaderlength`・`leadercut` は `leaderimage` と一緒に書く".into());
+        }
+        (None, None) => None,
+    };
+    Ok(TabStop { position: at, align, leader })
+}
+
 /// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
 fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     Ok(parts_arg(sc, "縦中横", false)?.pop().map(|(p, _)| p).unwrap_or_default())
@@ -989,6 +1059,8 @@ struct Builder {
     base_face: Option<InlineStyle>,
     /// `\noindent`（先頭行の字下げを 0 にする）。
     noindent: bool,
+    /// `\tabstop` で足したタブ位置（書いた順）。
+    tabs: Vec<TabStop>,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
     /// 書きかけの扉（`\begin{titlepage}`）。
@@ -1110,7 +1182,7 @@ impl Builder {
             i.style = d.apply(&face);
         }
         if !inlines.is_empty() {
-            let paragraph = Paragraph { inlines, style };
+            let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs) };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
                 return;

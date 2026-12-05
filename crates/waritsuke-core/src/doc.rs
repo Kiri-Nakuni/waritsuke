@@ -435,6 +435,50 @@ pub struct Subtitle {
 pub struct Paragraph {
     pub inlines: Vec<Inline>,
     pub style: ParagraphStyle,
+    /// タブ位置（JLReq §3.6）。段落の中のタブ記号（[`InlineKind::Tab`]）の直後の文字列を、行頭から順に対応させて
+    /// そろえる。並びはタブ位置の順（位置の小さい順）にする。
+    pub tabs: Vec<TabStop>,
+}
+
+/// タブ位置とタブ種（JLReq §3.6.2）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TabStop {
+    /// 行頭（字下げ [`ParagraphStyle::start_indent`] の前の、行の始まり）からの距離。
+    pub position: Length,
+    pub align: TabAlign,
+    /// タブ位置の前の空きを埋めるリーダー。`None` は空けるだけ。
+    pub leader: Option<Leader>,
+}
+
+/// タブ種：タブ処理の対象の文字列のどこをタブ位置に合わせるか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TabAlign {
+    /// 左（上）そろえ：先頭を合わせる。
+    #[default]
+    Start,
+    /// 右（下）そろえ：末尾を合わせる。
+    End,
+    /// 中央そろえ。
+    Center,
+    /// 指定文字そろえ：文字列の中の最初のこの字の先頭を合わせる。字がなければ右（下）そろえ。
+    Char(char),
+}
+
+/// リーダー：タブで空いたところを埋める繰り返し。繰り返しの位置は行頭からの一単位の倍数にそろえる（上下の
+/// 行で点がそろう）。空きの両端に一単位が収まらない分は置かない（画像の末尾は [`Leader::Image::cut`] による）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Leader {
+    /// 字を繰り返す（字の送り幅が一単位）。字の書体と大きさは、タブ記号の位置の書体と大きさ。
+    Char(char),
+    /// 外部オブジェクトを繰り返す。一単位の字詰め方向の長さは `length`、行送り方向は和文の字の大きさ。
+    Image {
+        object: Object,
+        length: Length,
+        /// 空きの末尾で一単位が収まらないときに、途中で断つ位置（一単位の始まりからの距離）。`Some(c)` なら、
+        /// 残りが `c` 以上のとき始まりから `c` までを描き（[`crate::PlacedObject::clip`]）、`c` 未満なら描かない。
+        /// `None` なら残りの長さで断つ。
+        cut: Option<Length>,
+    },
 }
 
 /// 段落の整形（JLReq §3.5）。
@@ -588,6 +632,9 @@ pub enum InlineKind {
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
     Ruby(Ruby),
+    /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある
+    /// 段落は、先頭から順に詰めて行に分け、行を伸ばさない（ベタで組む）。タブ位置がなければ全角アキ一つ。
+    Tab,
     /// 明示的な空き。行の調整では伸び縮みしない。
     Kern(Length),
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。

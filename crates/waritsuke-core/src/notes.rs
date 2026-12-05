@@ -294,6 +294,7 @@ fn note_block(
             };
             paragraphs.push(Paragraph {
                 inlines,
+                tabs: Vec::new(),
                 style: ParagraphStyle {
                     start_indent: Length::Abs(hang),
                     end_indent: Length::Abs(Sp::ZERO),

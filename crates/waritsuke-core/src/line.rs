@@ -5,8 +5,9 @@
 //! そうでなければ後ろの字間の `end`）の和。
 
 use crate::doc::Align;
+use crate::doc::TabAlign;
 use crate::length::Sp;
-use crate::para::{DISCRETE_SHRINK, Gap, GlueSpec, Para, SHRINK_STAGES, STRETCH_STAGES};
+use crate::para::{DISCRETE_SHRINK, Gap, GlueSpec, Para, SHRINK_STAGES, STRETCH_STAGES, Tabs};
 
 /// 行分割の方式。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -265,6 +266,9 @@ pub(crate) fn break_lines(p: &Para, measure: Sp, method: Method) -> Vec<usize> {
     if n == 0 {
         return vec![];
     }
+    if let Some(tabs) = &p.tabs {
+        return tab_lines(p, tabs, measure).iter().map(|l| l.last).collect();
+    }
     let pre = Prefix::new(p);
     match method {
         Method::Greedy => greedy(p, &pre, measure),
@@ -274,6 +278,11 @@ pub(crate) fn break_lines(p: &Para, measure: Sp, method: Method) -> Vec<usize> {
 
 /// 改行の位置 `ends` の行を確定する（行 `j` は [`Para::line_indent`] だけ下げる）。
 pub(crate) fn set_lines(p: &Para, ends: &[usize], measure: Sp) -> Vec<SetLine> {
+    if let Some(tabs) = &p.tabs {
+        let lines = tab_lines(p, tabs, measure);
+        debug_assert!(lines.iter().map(|l| l.last).eq(ends.iter().copied()), "タブの段落の行分けは一通り");
+        return lines;
+    }
     let mut start = 0;
     let mut out = Vec::with_capacity(ends.len());
     for (j, &last) in ends.iter().enumerate() {
@@ -508,6 +517,129 @@ pub(crate) struct SetLine {
     pub positions: Vec<Sp>,
     /// 行長を超えた量（はみ出し）。0 なら収まっている。
     pub overflow: Sp,
+    /// タブのリーダーで埋める範囲（行頭からの位置）。
+    pub fills: Vec<Fill>,
+}
+
+/// タブのリーダーで埋める範囲：行頭からの `from..to` を、タブ位置 `stop`（[`Tabs::stops`] の番号）のリーダーで
+/// 埋める。
+#[derive(Debug)]
+pub(crate) struct Fill {
+    pub from: Sp,
+    pub to: Sp,
+    pub stop: usize,
+}
+
+/// タブ処理の対象の文字列：箱 `a..b`（空もある）と、前のタブ記号の有無と、前の強制改行の有無。
+struct Segment {
+    a: usize,
+    b: usize,
+    tabbed: bool,
+    newline: bool,
+}
+
+/// タブ記号のある段落を、行頭から順に詰めて組む（JLReq §3.6.3）。字間はベタ（字間の空きの自然の幅）で、行を
+/// 伸ばさない。
+///
+/// - タブ記号の後ろの文字列を、まだ使っていないタブ位置のうち、行頭からの位置がそこまで組んだ末尾以降の最初の
+///   ものに合わせる（はみ出した文字列の後ろは、その末尾以降の最初のタブ位置）。
+/// - 合わせた結果が前の文字列と重なるなら、前の文字列の末尾に続ける。
+/// - 合わせるタブ位置が残っていなければ、次の行の最初のタブ位置から合わせる。
+/// - 文字列が行長を超えるなら、文字列の中の改行できる字間で次の行へ送る（次の行は行頭から）。
+fn tab_lines(p: &Para, tabs: &Tabs, measure: Sp) -> Vec<SetLine> {
+    let n = p.units.len();
+    if n == 0 {
+        return vec![];
+    }
+    let mut segments = Vec::new();
+    let push = |segments: &mut Vec<Segment>, tabs: u16, a: usize, b: usize, newline: bool| {
+        for t in 1..tabs {
+            segments.push(Segment { a, b: a, tabbed: true, newline: newline && t == 1 });
+        }
+        segments.push(Segment { a, b, tabbed: tabs > 0, newline: newline && tabs <= 1 });
+    };
+    let (mut before, mut newline, mut a) = (tabs.lead, false, 0);
+    for k in 0..n {
+        let seam = p.seams.get(k);
+        if k + 1 == n || seam.is_some_and(|s| s.tabs > 0 || s.forced) {
+            push(&mut segments, before, a, k + 1, newline);
+            if let Some(s) = seam {
+                (before, newline, a) = (s.tabs, s.forced, k + 1);
+            }
+        }
+    }
+    for _ in 0..tabs.trail {
+        segments.push(Segment { a: n, b: n, tabbed: true, newline: false });
+    }
+    let gap = |k: usize| {
+        let g = p.seams[k].mid;
+        p.glue(g).natural + g.kern
+    };
+    let mut lines = Vec::new();
+    let mut line = SetLine { start: 0, last: 0, positions: Vec::new(), overflow: Sp::ZERO, fills: Vec::new() };
+    let mut pen = p.glue(p.start).natural + p.start.kern;
+    let mut next = 0;
+    let end_line = |line: &mut SetLine, lines: &mut Vec<SetLine>, pen: Sp, last: usize| {
+        let mut done = std::mem::replace(
+            line,
+            SetLine { start: last + 1, last: 0, positions: Vec::new(), overflow: Sp::ZERO, fills: Vec::new() },
+        );
+        done.last = last;
+        done.overflow = (pen - measure).max(Sp::ZERO);
+        lines.push(done);
+    };
+    for seg in segments {
+        if seg.newline && !line.positions.is_empty() {
+            end_line(&mut line, &mut lines, pen, seg.a - 1);
+            (pen, next) = (Sp::ZERO, 0);
+        }
+        // 文字列の中の各箱の、文字列の始まりからの位置。
+        let mut rel = Vec::with_capacity(seg.b - seg.a);
+        let mut w = Sp::ZERO;
+        for (k, u) in p.units[seg.a..seg.b].iter().enumerate() {
+            if k > 0 {
+                w += gap(seg.a + k - 1);
+            }
+            rel.push(w);
+            w += u.width;
+        }
+        if seg.tabbed {
+            let anchor = |stop: &crate::para::Stop| match stop.align {
+                TabAlign::Start => Sp::ZERO,
+                TabAlign::End => w,
+                TabAlign::Center => w.half(),
+                TabAlign::Char(c) => char_offset(p, seg.a..seg.b, &rel, c).unwrap_or(w),
+            };
+            let mut found = tabs.stops.iter().enumerate().skip(next).find(|(_, s)| s.position >= pen);
+            if found.is_none() && !line.positions.is_empty() {
+                end_line(&mut line, &mut lines, pen, seg.a - 1);
+                pen = Sp::ZERO;
+                found = tabs.stops.iter().enumerate().next();
+            }
+            if let Some((j, stop)) = found {
+                let x = (stop.position - anchor(stop)).max(pen);
+                if stop.leader.is_some() && x > pen {
+                    line.fills.push(Fill { from: pen, to: x, stop: j });
+                }
+                (pen, next) = (x, j + 1);
+            }
+        }
+        let mut base = pen;
+        for k in seg.a..seg.b {
+            let mut at = base + rel[k - seg.a];
+            if k > seg.a && at + p.units[k].width > measure && !line.positions.is_empty() && p.seams[k - 1].breakable {
+                // 次の行は行頭から。
+                end_line(&mut line, &mut lines, pen, k - 1);
+                next = 0;
+                base = -rel[k - seg.a];
+                at = Sp::ZERO;
+            }
+            line.positions.push(at);
+            pen = at + p.units[k].width;
+        }
+    }
+    end_line(&mut line, &mut lines, pen, n - 1);
+    lines
 }
 
 /// 行 `start..=last` の字間に調整量を配り、箱の位置を決める。
@@ -585,7 +717,18 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
         positions.push(pen);
         pen += u.width + widths[k + 1];
     }
-    SetLine { start, last, positions, overflow: (-rest).max(Sp::ZERO) }
+    SetLine { start, last, positions, overflow: (-rest).max(Sp::ZERO), fills: Vec::new() }
+}
+
+/// 箱 `units` の中の最初の字 `c` の、文字列の始まりからの位置（`rel` は箱の位置）。
+fn char_offset(p: &Para, units: std::ops::Range<usize>, rel: &[Sp], c: char) -> Option<Sp> {
+    let first = units.start;
+    units.into_iter().find_map(|k| {
+        p.units[k].glyphs.clone().find_map(|gi| {
+            let (a, b) = p.glyph_text[gi as usize];
+            p.text[a as usize..b as usize].contains(c).then(|| rel[k - first] + p.glyphs[gi as usize].inline)
+        })
+    })
 }
 
 /// `amount` を `caps` に比例して `widths` に配る（端数は最後の字間へ）。

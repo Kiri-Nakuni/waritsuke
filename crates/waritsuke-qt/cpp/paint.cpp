@@ -151,11 +151,16 @@ void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bo
             it = images.insert(path, QImage(path));
         }
         if (!it->isNull()) {
+            painter->save();
+            if (o.clip_width >= 0) {
+                painter->setClipRect(QRectF(o.clip_x, o.clip_y, o.clip_width, o.clip_height), Qt::IntersectClip);
+            }
             QSizeF size = it->size();
             size.scale(rect.size(), Qt::KeepAspectRatio);
             QRectF target(QPointF(), size);
             target.moveCenter(rect.center());
             painter->drawImage(target, *it);
+            painter->restore();
         }
         if (!frames) {
             continue;

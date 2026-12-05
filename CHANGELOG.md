@@ -16,11 +16,15 @@
 - 傍線（下線）と打ち消し線：`InlineStyle::side_line`・`strike`（`LineStyle`：直線・波線）。直線は `DisplayItem::Rule`、
   波線は新しい `DisplayItem::Wave`（`Wave`、点の列は `Wave::centerline`）。傍線は横組で字の下、縦組で字の右（回した
   欧文は左）。テスト用の記法の `\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`。SVG と Qt で描く。
+- タブ処理（JLReq §3.6）：`InlineKind::Tab` と `Paragraph::tabs`（`TabStop`、タブ種 `TabAlign`、リーダー `Leader`：字の
+  繰り返しと、途中で断てる画像の繰り返し）。画像を断つ範囲は `PlacedObject::clip`、リーダーの字は `RunRole::Leader`。
+  テスト用の記法の `\tab`・`\tabstop`。SVG と Qt で断った画像を描く。
 
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を足した。
 
 ### 変更（組版の結果が変わる）
 

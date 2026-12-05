@@ -3412,3 +3412,83 @@ fn no_break_inline() {
     assert_eq!(line(&kept, "い"), line(&kept, "お"));
     assert_ne!(line(&kept, "あ"), line(&kept, "い"));
 }
+
+/// タブ処理（JLReq §3.6）：タブ種ごとのそろえ、はみ出した後ろのタブ位置、タブ位置が残っていないときの次行、
+/// リーダー（字・途中で断つ画像）。
+#[test]
+fn tab_settings() {
+    use crate::display::{DisplayItem, RunRole};
+    use crate::{Leader, ParagraphStyle, TabAlign, TabStop};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    let tab = || Inline { kind: InlineKind::Tab, source: SourceSpan::default(), style: Default::default() };
+    let stop = |n: i32, align, leader| TabStop { position: Length::Zw(Scaled(n * 65536)), align, leader };
+    let image = Leader::Image {
+        object: crate::Object { key: "dots.png".into(), ..Default::default() },
+        length: Length::Zw(Scaled(3 * 65536)),
+        cut: Some(Length::Zw(Scaled::ONE)),
+    };
+    let para = |inlines, tabs| Paragraph {
+        inlines,
+        style: ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+        tabs,
+    };
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 30),
+        blocks: vec![
+            Block::Paragraph(para(
+                vec![text("あ"), tab(), text("一二"), tab(), text("三四"), tab(), text("1.5")],
+                vec![
+                    stop(5, TabAlign::Start, None),
+                    stop(15, TabAlign::End, Some(Leader::Char('・'))),
+                    stop(18, TabAlign::Char('.'), None),
+                ],
+            )),
+            // 「甲」は 5 字目から 16 字目まではみ出す。次の「乙」は 15 字目を飛ばし 20 字目に、タブ位置の残って
+            // いない「丙」は次の行の 5 字目に。
+            Block::Paragraph(para(
+                vec![text("い"), tab(), text("甲二三四五六七八九十一"), tab(), text("乙"), tab(), text("丙")],
+                vec![
+                    stop(5, TabAlign::Start, None),
+                    stop(15, TabAlign::Start, None),
+                    stop(20, TabAlign::Start, Some(image)),
+                ],
+            )),
+        ],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, x0, y0, ..) = glyph_of(&l, "あ");
+    let at = |t| {
+        let (_, x, y, ..) = glyph_of(&l, t);
+        (x - x0, y)
+    };
+    assert_eq!(at("一").0, zw(5));
+    assert_eq!(at("三").0, zw(13), "右そろえ：末尾を 15 字目に");
+    let (dot, _) = at(".");
+    assert_eq!(dot, zw(18), "指定文字そろえ");
+    // 字のリーダー：7 字目から 13 字目までの 6 字。
+    let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+    let leaders: usize = items
+        .iter()
+        .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+        .filter(|r| r.role == RunRole::Leader)
+        .map(|r| r.glyphs.len())
+        .sum();
+    assert_eq!(leaders, 6);
+    // はみ出し・次の行。
+    let (_, x1, y1, ..) = glyph_of(&l, "い");
+    assert_eq!(glyph_of(&l, "乙").1 - x1, zw(20));
+    let (_, hx, hy, ..) = glyph_of(&l, "丙");
+    assert_eq!(hx - x1, zw(5));
+    assert!(hy > y1);
+    // 画像のリーダー：「乙」の前の 16 字目から 20 字目。単位（3 字）の位置は 3 字の倍数なので 18 字目から。
+    // 残りの 2 字に単位は収まらず、断つ位置の 1 字までを描く。
+    let objects: Vec<&crate::PlacedObject> =
+        items.iter().filter_map(|i| if let DisplayItem::Object(o) = i { Some(o) } else { None }).collect();
+    assert_eq!(objects.len(), 1, "{objects:?}");
+    let o = objects[0];
+    assert_eq!((o.rect.x - x1, o.rect.width), (zw(18), zw(3)));
+    assert_eq!(o.clip.map(|c| (c.x, c.width)), Some((o.rect.x, zw(1))));
+    let _ = y0;
+}
