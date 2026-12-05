@@ -820,7 +820,10 @@ impl Builder<'_> {
     }
 
     fn latin_word(&mut self, word: &str, idx: u32) {
-        let shaped = self.cx.fonts.shape(word, Flow::Horizontal, false, self.cx.fonts.latin_sel());
+        // 任意のハイフン（U+00AD）：字形を置かず、その位置だけをハイフネーションの位置にする。
+        const SHY: char = '\u{AD}';
+        let mut shaped = self.cx.fonts.shape(word, Flow::Horizontal, false, self.cx.fonts.latin_sel());
+        shaped.retain(|g| !word[g.cluster as usize..].starts_with(SHY));
         self.report_missing(&shaped, word, idx, "欧文");
         let src = self.source(word, RunRole::Text);
         let how = match self.cx.direction {
@@ -831,8 +834,20 @@ impl Builder<'_> {
         let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
         let size = self.cx.latin_size;
         // ハイフネーションの位置で、字形の並びを箱に分ける（合字の中では分けない）。
-        let mut cuts: Vec<usize> = if self.cx.rules.hyphenate { hyphenation_points(word) } else { Vec::new() };
-        cuts.retain(|&b| shaped.iter().any(|g| g.cluster as usize == b));
+        // 任意のハイフンのある語は、パターンを使わずにその位置だけで分ける（`hyphenate` によらない）。
+        let manual: Vec<usize> = word.match_indices(SHY).map(|(i, _)| i).collect();
+        let mut cuts: Vec<usize> = if !manual.is_empty() {
+            manual.clone()
+        } else if self.cx.rules.hyphenate {
+            hyphenation_points(word)
+        } else {
+            Vec::new()
+        };
+        let after = |b: usize| if manual.contains(&b) { b + SHY.len_utf8() } else { b };
+        cuts.retain(|&b| {
+            let a = after(b);
+            shaped.iter().any(|g| g.cluster as usize == a) && shaped.iter().any(|g| (g.cluster as usize) < b)
+        });
         let mut from = 0;
         let mut text_from = 0;
         for (k, end) in cuts.iter().copied().chain([word.len()]).enumerate() {
@@ -852,7 +867,7 @@ impl Builder<'_> {
                 a.hyphen_after = k < cuts.len();
             }
             from = to;
-            text_from = end;
+            text_from = after(end).min(word.len());
         }
     }
 

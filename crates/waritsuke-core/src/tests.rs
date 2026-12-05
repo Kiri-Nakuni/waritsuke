@@ -915,6 +915,42 @@ fn hyphenation() {
     assert_eq!(glyphs, 6 + 11 + 1);
 }
 
+/// 任意のハイフン（U+00AD）：字形を置かず、書いた位置だけで分ける（パターンは使わない。`hyphenate` によらない）。
+#[test]
+fn soft_hyphen() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 9);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    for hyphenate in [true, false] {
+        s.rules.hyphenate = hyphenate;
+        let para = build(&s, &para_of(vec![text("type\u{AD}setting")]));
+        assert_eq!(para.units.len(), 2, "書いた位置だけで分ける");
+        assert!(para.seams.iter().all(|s| s.hyphen && s.breakable));
+        let plain = build(&s, &para_of(vec![text("typesetting")]));
+        let sum: Sp = para.units.iter().map(|u| u.width).sum();
+        let plain_sum: Sp = plain.units.iter().map(|u| u.width).sum();
+        assert_eq!(sum, plain_sum, "任意のハイフンは幅を持たない");
+    }
+    // 語の端の任意のハイフンは分けない。
+    s.rules.hyphenate = false;
+    assert_eq!(build(&s, &para_of(vec![text("\u{AD}type\u{AD}")])).units.len(), 1);
+    // 狭い行では書いた位置で改行し、ハイフンを描く。任意のハイフンの字形は描かない。
+    let glyphs = |t: &str| {
+        let doc = Document { settings: s.clone(), blocks: vec![Block::Paragraph(para_of(vec![text(t)]))] };
+        let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        layout.pages[0]
+            .items
+            .iter()
+            .map(|i| match i {
+                crate::display::DisplayItem::Glyphs(r) => r.glyphs.len(),
+                _ => 0,
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(glyphs("あいうえおか type\u{AD}setting"), 6 + 11 + 1);
+    assert_eq!(glyphs("type\u{AD}set"), 7);
+}
+
 /// 強制改行：必ずそこで改行し、前の行は空けない。段落の先頭・末尾と、続けて書いた二つ目以降は無視する。
 #[test]
 fn forced_line_break() {

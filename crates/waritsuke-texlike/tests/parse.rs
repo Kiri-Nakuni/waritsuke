@@ -131,7 +131,8 @@ fn escapes_and_space() {
     assert_eq!(body(r"\{\}\|\/\\ a|b/c"), vec![vec![t(r"{}|/\ a|b/c")]]);
     assert_eq!(body(r"日本語\ English"), vec![vec![t("日本語"), InlineKind::Space, t("English")]]);
     assert_eq!(body(r"a \kern{0.25zw} b"), vec![vec![t("a"), InlineKind::Kern(Length::Zw(Scaled(16384))), t("b")]]);
-    assert_eq!(body(r"\kern{-1pt}"), vec![vec![InlineKind::Kern(Length::Abs(Sp(-65536)))]]);
+    assert_eq!(body(r"\kern{-1pt}"), vec![vec![InlineKind::Kern(Length::Abs(Sp(-65536)))]]); // 任意のハイフン。
+    assert_eq!(body(r"type\-setting"), vec![vec![t("type\u{AD}setting")]]);
 }
 
 #[test]
