@@ -196,6 +196,8 @@ pub(crate) struct Para {
     pub run_around: Option<(usize, Sp)>,
     /// 振分け（要素ごと）。
     pub furiwake: Vec<FuriwakeBox>,
+    /// アンカー（インライン要素の番号と、名前を付けた箱の番号）。
+    pub anchors: Vec<(u32, usize)>,
     /// タブ処理（タブ記号のある段落だけ）。
     pub tabs: Option<Tabs>,
 }
@@ -496,6 +498,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         interlinear_marks: Vec::new(),
         extents: Vec::new(),
         furiwake: Vec::new(),
+        anchors: Vec::new(),
     };
     let mut tab_inline = None;
     // 箇条書きのラベル：（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）。
@@ -511,6 +514,11 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
+            InlineKind::Anchor(_) => {
+                let next = b.atoms() as usize;
+                b.anchors.push((idx, next));
+            }
+            InlineKind::PageRef(r) => b.page_ref(r, idx),
             InlineKind::ListLabel(_) if idx > 0 => {
                 b.problems.push((idx, "箇条書きのラベルは段落の先頭に置く（無視した）".into()));
             }
@@ -596,6 +604,8 @@ struct Builder<'b> {
     /// [`Para::extents`]。
     extents: Vec<(u32, Sp, Sp)>,
     furiwake: Vec<FuriwakeBox>,
+    /// アンカー（インライン要素の番号と、その後ろの最初の箱の番号）。
+    anchors: Vec<(u32, usize)>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -1957,6 +1967,52 @@ impl Builder<'_> {
         out
     }
 
+    /// ページ参照（[`crate::PageRef`]）の箱：幅の決まった箱に番号の字を入れ、長ければ字幅を縮める。
+    fn page_ref(&mut self, r: &crate::PageRef, idx: u32) {
+        let cx = self.cx;
+        let text = r.text.clone().unwrap_or_default();
+        if r.tcy && cx.direction == Direction::Tate {
+            let shown = if text.is_empty() { "\u{3000}".to_string() } else { text };
+            self.tcy(&[TcyPart::Text(shown)], idx);
+            return;
+        }
+        let width = cx.resolve(r.width).max(Sp::ZERO);
+        let first = self.glyphs.len() as u32;
+        let (range, adv) = if text.is_empty() {
+            (first..first, Sp::ZERO)
+        } else if text.is_ascii() {
+            let how = match cx.direction {
+                Direction::Yoko => Placement::Horizontal { baseline_size: cx.ja_size },
+                Direction::Tate => Placement::Rotated,
+            };
+            let shaped = cx.fonts.shape(&text, Flow::Horizontal, false, cx.fonts.latin_sel());
+            let src = self.source(&text, RunRole::Text);
+            self.place(&shaped, cx.latin_size, (Sp::ZERO, Sp::ZERO), how, src)
+        } else {
+            let shaped = cx.fonts.shape(&text, self.flow_ja(), false, cx.fonts.ja_sel());
+            let src = self.source(&text, RunRole::Text);
+            self.place_ja(&shaped, cx.ja_size, Sp::ZERO, Sp::ZERO, src)
+        };
+        let scale = if adv > width && adv > Sp::ZERO {
+            Scaled((i64::from(Scaled::ONE.0) * width.0 / adv.0) as i32)
+        } else {
+            Scaled::ONE
+        };
+        let used = adv.scale(scale);
+        let offset = match r.align {
+            crate::LabelAlign::Start => Sp::ZERO,
+            crate::LabelAlign::Center => (width - used).half(),
+            crate::LabelAlign::End => width - used,
+        };
+        for g in &mut self.glyphs[range.start as usize..range.end as usize] {
+            g.inline = offset + g.inline.scale(scale);
+            g.x_scale = scale;
+        }
+        let unit = Unit { width, glyphs: range, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+        let class = Class::IDEOGRAPHIC;
+        self.push_atom(unit, class, class, cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
+    }
+
     /// 箇条書きのラベルを組み、（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）を返す。
     fn label(&mut self, l: &crate::ListLabel, idx: u32) -> (Sp, usize) {
         let cx = self.cx;
@@ -2015,6 +2071,7 @@ impl Builder<'_> {
         };
         let pre = match l.align {
             crate::LabelAlign::End => (width - w).max(Sp::ZERO),
+            crate::LabelAlign::Center => (width - w).max(Sp::ZERO).half(),
             crate::LabelAlign::Start => Sp::ZERO,
         };
         // ラベルの箱の後ろから本文まで（ラベルの後ろの空き `trail` は `w` に含めて測ってある）。
@@ -2226,6 +2283,7 @@ impl Builder<'_> {
             0..0
         };
         let problems = std::mem::take(&mut self.problems);
+        let units_len = units.len();
         let widow = Sp(cx.ja_size.0 * i64::from(cx.rules.widow));
         let glyph_text = glyph_texts(&self.sources, &self.glyphs);
         let text = std::mem::take(&mut self.text);
@@ -2250,6 +2308,10 @@ impl Builder<'_> {
             glyph_text,
             run_around: None,
             furiwake: self.furiwake,
+            anchors: {
+                let last = units_len.saturating_sub(1);
+                self.anchors.iter().filter(|_| units_len > 0).map(|&(i, u)| (i, u.min(last))).collect()
+            },
             tabs,
         }
     }

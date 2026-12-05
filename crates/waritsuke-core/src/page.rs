@@ -81,6 +81,9 @@ pub(crate) struct Piece {
     pub figure: bool,
     /// この要素の前で、置き待ちの浮動体をすべて置く（[`crate::Block::FloatBarrier`]）。
     pub flush_floats: bool,
+    /// 行長を決め直せる本文の行（文書全体最適化の対象の段落の行）。決め直せない要素は、回り込む浮動体の占める行を
+    /// 飛ばして置く。
+    pub adjustable: bool,
 }
 
 /// 浮動体の要素の置き方。
@@ -473,6 +476,7 @@ impl<'a> Geometry<'a> {
             float: None,
             figure: false,
             flush_floats: false,
+            adjustable: false,
         }
     }
 }
@@ -900,10 +904,23 @@ impl PageState {
     fn start_of(&self, cx: &FlowCtx<'_>, piece: &Piece) -> Sp {
         let g = cx.g;
         let mut start = self.end.or(self.floor).map_or(Sp::ZERO, |e| g.after(e, piece));
-        if piece.on_grid && !self.wraps.is_empty() {
-            let pitch = g.block_extent(2) - g.block_extent(1);
-            while self.cut_at((start.0 / pitch.0.max(1)) as usize).2 && start < g.capacity() {
+        if self.wraps.is_empty() {
+            return start;
+        }
+        let pitch = g.block_extent(2) - g.block_extent(1);
+        let slot = |at: Sp| (at.0 / pitch.0.max(1)) as usize;
+        if piece.adjustable {
+            // 本文を置かない行を飛ばす。
+            while self.cut_at(slot(start)).2 && start < g.capacity() {
                 start += pitch;
+            }
+        } else {
+            // 行長を決め直せない要素は、回り込む浮動体の占める行を飛ばす。
+            while let Some(w) = self.wraps.iter().find(|w| {
+                let (a, b) = (slot(start), slot(start + piece.extent - Sp(1)));
+                a < w.end && w.first <= b
+            }) {
+                start = g.after(Sp(pitch.0 * w.end as i64) - g.leading(), piece);
             }
         }
         start

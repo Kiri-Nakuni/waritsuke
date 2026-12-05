@@ -1078,3 +1078,23 @@ fn lists() {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn label_and_pageref() {
+    use waritsuke_core::{LabelAlign, PageRef};
+    assert_eq!(body("あ\\label{x}い"), vec![vec![t("あ"), InlineKind::Anchor("x".into()), t("い")]]);
+    let b = body("\\pageref[width=2zw, align=end]{x}");
+    assert_eq!(
+        b[0][0],
+        InlineKind::PageRef(PageRef {
+            name: "x".into(),
+            width: Length::Zw(Scaled(2 * 65536)),
+            align: LabelAlign::End,
+            tcy: false,
+            text: None,
+        })
+    );
+    for bad in ["\\label{}", "\\pageref{}", "\\pageref[align=left]{x}", "\\pageref[foo=1]{x}"] {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}

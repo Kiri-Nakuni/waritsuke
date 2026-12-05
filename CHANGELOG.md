@@ -40,6 +40,11 @@
   置いたページの行の行長を短くする。回り込む浮動体のある文書は、プレビューも行と割り付けを一緒に決める。テスト用の
   記法の `\blockobject[float=page|top|bottom|topbottom, window=…, wrap=left|right|foreedge|gutter]`。
 - 浮動体の強制排出 `Block::FloatBarrier`（テスト用の記法の `\floatbarrier`）。
+- アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
+  組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
+  `\pageref`。
+- 回り込む浮動体の横には、行長を決め直せない要素（見出し・引用・タブのある段落など）を置かず、浮動体の占める行の
+  後ろから置く。
 - 図版の前後に本文が数行だけ挟まるときの罰 `Rules::figure_lines`（`FigureLines`、文書全体最適化。テスト用の記法の
   `figurelines`・`figurelinespenalty`）。
 
@@ -47,7 +52,7 @@
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
-  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を、`Rules` にフィールド `figure_lines` を、`Block` に `FloatBarrier` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を、`Rules` にフィールド `figure_lines` を、`Block` に `FloatBarrier` を、`InlineKind` に `Anchor`・`PageRef` を、`Layout` に `anchors` を、`LabelAlign` に `Center` を足した。
 
 ### 変更（組版の結果が変わる）
 

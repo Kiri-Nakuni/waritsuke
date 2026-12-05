@@ -15,6 +15,19 @@ pub struct Layout {
     /// 参照するフォントは、すべてこの中にある。
     pub fonts: Vec<FontData>,
     pub diagnostics: Vec<Diagnostic>,
+    /// アンカー（[`crate::InlineKind::Anchor`]）と名前の付いた外部オブジェクトの、置かれたページ（文書の順。同じ名前は
+    /// 最初のもの）。
+    pub anchors: Vec<AnchorPlace>,
+}
+
+/// アンカーの置かれたページ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct AnchorPlace {
+    pub name: String,
+    /// ページの番号（0 始まり）と、そのページのノンブル（ページなしのモードでは `None`）。
+    pub page: usize,
+    pub folio: Option<Folio>,
 }
 
 impl Layout {

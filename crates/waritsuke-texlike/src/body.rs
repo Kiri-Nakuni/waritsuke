@@ -26,9 +26,9 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Heading, Inline, InlineKind, InlineStyle, LabelPart, Leader, Length, Note, NoteKind, Object,
-    PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn,
-    ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Block, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note, NoteKind,
+    Object, PageBreak, PageRef, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled,
+    ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -395,6 +395,21 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let label = level.label(opts, span(at, sc.pos));
             b.end_paragraph();
             b.pending_label = Some(label);
+            Ok(())
+        }
+        "label" => {
+            let name = read_arg(sc, false)?.pieces.concat();
+            if name.trim().is_empty() {
+                return Err(ParseError::new(at, sc.pos, "`\\label` の名前が空"));
+            }
+            b.push_inline(InlineKind::Anchor(name.trim().into()), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "pageref" => {
+            let opts = read_option(sc)?;
+            let name = read_arg(sc, false)?.pieces.concat();
+            let r = page_ref(name.trim(), opts.as_deref().unwrap_or("")).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.push_inline(InlineKind::PageRef(r), span(at, sc.pos), Some('0'), Some('0'));
             Ok(())
         }
         "tab" => {
@@ -864,6 +879,51 @@ pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<Paragra
         }
     }
     Ok(style)
+}
+
+/// `\pageref[width=3zw, align=center, tcy=false]{名前}` を読む。
+fn page_ref(name: &str, opts: &str) -> Result<PageRef, String> {
+    if name.is_empty() {
+        return Err("`\\pageref` の名前が空".into());
+    }
+    let mut r = PageRef {
+        name: name.into(),
+        width: Length::Zw(Scaled(3 * 65536)),
+        align: LabelAlign::Center,
+        tcy: false,
+        text: None,
+    };
+    let mut seen = Vec::new();
+    for item in opts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "width" => r.width = parse_length(value)?,
+            "align" => {
+                r.align = match value {
+                    "start" => LabelAlign::Start,
+                    "center" => LabelAlign::Center,
+                    "end" => LabelAlign::End,
+                    _ => return Err(format!("`align` は `start`・`center`・`end` のどれか：`{value}`")),
+                }
+            }
+            "tcy" => {
+                r.tcy = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`tcy` は `true`・`false` のどちらか：`{value}`")),
+                }
+            }
+            _ => return Err(format!("`\\pageref` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(r)
 }
 
 /// `\tabstop{at=…, align=…, char=…, leader=…, leaderimage=…, leaderlength=…, leadercut=…}` の引数を読む。

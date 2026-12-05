@@ -86,7 +86,40 @@ impl Engine {
     }
 
     /// 文書を組み、ページありのモードでは、各ページに組み込みのノンブルと `decorate` の飾り（柱など）を描く。
+    ///
+    /// ページ参照（[`crate::PageRef`]）のある文書は二度組む：一度目でアンカーのページを求め、二度目に番号の字を
+    /// 入れる。参照の箱の幅は番号によらないので、二度目の組み方は一度目と同じ。
     pub fn layout_with(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
+        if !has_unresolved_refs(doc) {
+            return self.layout_once(doc, mode, decorate);
+        }
+        let first = self.layout_once(doc, mode, decorate);
+        let mut resolved = doc.clone();
+        let mut missing = Vec::new();
+        visit_inlines(&mut resolved, &mut |k| {
+            if let InlineKind::PageRef(r) = k {
+                r.text = Some(match first.anchors.iter().find(|a| a.name == r.name) {
+                    Some(a) => a.folio.map_or_else(|| (a.page + 1).to_string(), |f| f.label()),
+                    None => {
+                        missing.push(r.name.clone());
+                        "??".into()
+                    }
+                });
+            }
+        });
+        let mut layout = self.layout_once(&resolved, mode, decorate);
+        missing.dedup();
+        for name in missing {
+            layout.diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::Input,
+                source: SourceSpan::default(),
+                message: format!("ページ参照の参照先 `{name}` がない"),
+            });
+        }
+        layout
+    }
+
+    fn layout_once(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
         self.generation += 1;
         let s = &doc.settings;
         let mut diagnostics = Vec::new();
@@ -119,7 +152,7 @@ impl Engine {
         // この文書で使わないフォントを捨てる。
         self.faces.retain(|id, _| fonts.iter().any(|f| f.id() == *id));
         if !diagnostics.is_empty() {
-            return Layout { pages: vec![], fonts, diagnostics };
+            return Layout { pages: vec![], fonts, diagnostics, anchors: Vec::new() };
         }
         let faces = Fonts::new(&s.fonts, &self.faces);
         let latin = faces.latin();
@@ -362,6 +395,7 @@ impl Engine {
             float: None,
             figure: false,
             flush_floats: false,
+            adjustable: false,
         };
         // 文書全体最適化で決めた、段落（番号）の改行の位置。
         let overrides: std::cell::RefCell<HashMap<usize, Vec<crate::compile::LineEnd>>> = Default::default();
@@ -609,10 +643,12 @@ impl Engine {
                             pieces.push(Piece { extent: geometry.block_extent(n), ..body });
                             rows.push(Row::Lines(i, group));
                         }
+                        let adjustable = adjustable(para, in_title);
                         for set in set_lines {
                             piece_notes.push(notes_of(&set));
                             pieces.push(Piece {
                                 extent: geometry.block_extent(line_lines(para, p, &set, &geometry).0 as usize),
+                                adjustable,
                                 ..body
                             });
                             rows.push(Row::Line(i, set));
@@ -719,6 +755,43 @@ impl Engine {
         let foot = footnotes(&piece_notes, &foot_lines, &tight_lines, (foot_size, foot_leading), s.direction);
         let paginated = geometry.paginate(&pieces, keep_at_verso, &foot);
         let placed = &paginated.placed;
+        // アンカーと名前の付いたブロックの外部オブジェクトの置かれたページ（同じ名前は最初のもの）。
+        let mut anchors: Vec<crate::AnchorPlace> = Vec::new();
+        {
+            let mut add = |name: &str, page: usize| {
+                if !anchors.iter().any(|a| a.name == name) {
+                    anchors.push(crate::AnchorPlace { name: name.into(), page, folio: geometry.folio(page) });
+                }
+            };
+            let in_lines = |i: usize, sets: &[&SetLine], page: usize, add: &mut dyn FnMut(&str, usize)| {
+                let para = &self.paras[&keys[i].0].value;
+                for &(idx, u) in &para.anchors {
+                    if sets.iter().any(|set| (set.start..=set.last).contains(&u))
+                        && let InlineKind::Anchor(name) = &paragraphs[i].0.inlines[idx as usize].kind
+                    {
+                        add(name, page);
+                    }
+                }
+            };
+            for (row, at) in rows.iter().zip(placed) {
+                match row {
+                    Row::Line(i, set) => in_lines(*i, &[set], at.page, &mut add),
+                    Row::Lines(i, sets) => in_lines(*i, &sets.iter().collect::<Vec<_>>(), at.page, &mut add),
+                    Row::Heading { para, lines, sub } => {
+                        in_lines(*para, &lines.iter().collect::<Vec<_>>(), at.page, &mut add);
+                        if let Some((j, sub_lines)) = sub {
+                            in_lines(*j, &sub_lines.iter().collect::<Vec<_>>(), at.page, &mut add);
+                        }
+                    }
+                    Row::Object(o) => {
+                        if let Some(name) = &o.object.name {
+                            add(name, at.page);
+                        }
+                    }
+                    Row::Blank => {}
+                }
+            }
+        }
         // 並列注（§4.2.7）：種類ごとに、ページごとの合印の行の位置に揃えて置く。
         let parallel_lines: Vec<(NoteKind, crate::parallel::Line, Sp)> = parallel_kinds
             .iter()
@@ -1083,7 +1156,7 @@ impl Engine {
             }
             pages.push(Page { width, height, items, decorations, place, folio, regions });
         }
-        Layout { pages, fonts, diagnostics }
+        Layout { pages, fonts, diagnostics, anchors }
     }
 }
 
@@ -1156,6 +1229,74 @@ impl Kind<'_> {
     }
 }
 
+/// 本文の段落の行が、文書全体最適化で行分割と行長を決め直せるか（回り込ませる行・タブのある段落・中扉の中の段落
+/// でない）。決め直せない行は、回り込む浮動体の横に置かない（[`crate::page::Piece::adjustable`]）。
+fn adjustable(para: &Para, in_title: bool) -> bool {
+    para.run_around.is_none() && para.tabs.is_none() && !para.units.is_empty() && !in_title
+}
+
+/// 解決していないページ参照があるか（[`visit_inlines`] と同じ範囲を、書き換えずに調べる）。
+fn has_unresolved_refs(doc: &Document) -> bool {
+    fn para(p: &Paragraph) -> bool {
+        p.inlines.iter().any(|i| match &i.kind {
+            InlineKind::PageRef(r) => r.text.is_none(),
+            InlineKind::Note(n) => n.body.iter().any(para),
+            _ => false,
+        })
+    }
+    fn heading(h: &Heading) -> bool {
+        para(&h.paragraph) || h.subtitle.as_ref().is_some_and(|s| para(&s.paragraph))
+    }
+    doc.blocks.iter().any(|b| match b {
+        Block::Paragraph(p) => para(p),
+        Block::Heading(h) => heading(h),
+        Block::Quote(q) => q.paragraphs.iter().any(para),
+        Block::TitlePage(t) => t.content.iter().any(|item| match item {
+            crate::TitleItem::Heading(h) => heading(h),
+            crate::TitleItem::Paragraph(p) => para(p),
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
+/// 文書のすべてのインライン要素（見出し・副題・引用・扉・注の本文の中も）を `f` に渡す。
+fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind)) {
+    fn para(p: &mut Paragraph, f: &mut dyn FnMut(&mut InlineKind)) {
+        for i in &mut p.inlines {
+            if let InlineKind::Note(n) = &mut i.kind {
+                for q in &mut n.body {
+                    para(q, f);
+                }
+            }
+            f(&mut i.kind);
+        }
+    }
+    fn heading(h: &mut Heading, f: &mut dyn FnMut(&mut InlineKind)) {
+        para(&mut h.paragraph, f);
+        if let Some(sub) = &mut h.subtitle {
+            para(&mut sub.paragraph, f);
+        }
+    }
+    for b in &mut doc.blocks {
+        match b {
+            Block::Paragraph(p) => para(p, f),
+            Block::Heading(h) => heading(h, f),
+            Block::Quote(q) => q.paragraphs.iter_mut().for_each(|p| para(p, f)),
+            Block::TitlePage(t) => {
+                for item in &mut t.content {
+                    match item {
+                        crate::TitleItem::Heading(h) => heading(h, f),
+                        crate::TitleItem::Paragraph(p) => para(p, f),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 脚注の領域（[`crate::page::Footnotes`]）。`size` は脚注の字の大きさと行間。
 fn footnotes<'a>(
     of_piece: &'a [Vec<usize>],
@@ -1207,12 +1348,7 @@ impl Engine {
         let cx = crate::page::FlowCtx { g: inp.geometry, foot: &foot, keep_at_verso: inp.keep_at_verso, figure_lines };
         let para_of = |i: usize| &self.paras[&inp.keys[i].0].value;
         let eligible = |i: usize| {
-            let para = para_of(i);
-            matches!(inp.paragraphs[i].1, Kind::Body)
-                && para.run_around.is_none()
-                && para.tabs.is_none()
-                && !para.units.is_empty()
-                && !inp.title_paras.contains(&i)
+            matches!(inp.paragraphs[i].1, Kind::Body) && adjustable(para_of(i), inp.title_paras.contains(&i))
         };
         let mut elems: Vec<crate::compile::Elem<'_>> = Vec::new();
         let mut para_index: Vec<usize> = Vec::new();
@@ -1242,7 +1378,7 @@ impl Engine {
                     .zip(&para.note_units)
                     .filter_map(|(id, &u)| id.filter(|_| (start..=last).contains(&(u as usize))))
                     .collect();
-                (Piece { extent, ..body }, notes)
+                (Piece { extent, adjustable: true, ..body }, notes)
             };
             elems.push(crate::compile::Elem::Para(crate::compile::ParaElem {
                 para,

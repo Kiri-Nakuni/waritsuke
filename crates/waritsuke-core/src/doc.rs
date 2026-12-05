@@ -499,6 +499,21 @@ impl Paragraph {
     }
 }
 
+/// ページ参照：アンカー（[`InlineKind::Anchor`]、名前の付いた外部オブジェクト）の置かれたページのノンブルを、幅
+/// `width` の箱に入れる。箱の幅は番号によらず決まっているので、番号は行分割・ページ分割に影響しない（研究の D5：
+/// ページ番号を印字する文言は幅を固定する）。番号の字はノンブルと同じ数字の種類で、箱より長ければ字幅を縮める。
+/// 縦組では欧文と同じく回して組み、`tcy` なら縦中横（一字分の箱、`width` は使わない）。参照先がなければ「??」
+/// （診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageRef {
+    pub name: String,
+    pub width: Length,
+    pub align: LabelAlign,
+    pub tcy: bool,
+    /// 入れる番号の字。組版のエンジンが参照を解決して入れる（入力では `None`）。
+    pub text: Option<String>,
+}
+
 /// 箇条書きのラベル（「・」「1.」「(a)」、画像など）。段落の全行を、字下げ（[`ParagraphStyle::start_indent`]）に
 /// 加えて `width + gap` だけ下げ、1 行目の前の、幅 `width` の欄にラベルを置く。ラベルが欄より長ければ、ラベルの
 /// 後ろに `gap` を空けて 1 行目の本文を後ろへ送る（2 行目以降は変えない）。ラベルの中では改行せず、ラベルだけを
@@ -546,6 +561,8 @@ pub enum LabelAlign {
     /// 欄の始め（行頭の側）にそろえる。
     #[default]
     Start,
+    /// 欄の中央にそろえる。
+    Center,
     /// 欄の終わりにそろえる（「9.」と「10.」の点がそろう）。
     End,
 }
@@ -742,6 +759,11 @@ pub enum InlineKind {
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
     Ruby(Ruby),
+    /// アンカー：直後の字（なければ段落の最後の字）の位置に名前を付ける。組版では何も置かない。組んだ後、名前の
+    /// ページは [`crate::Layout::anchors`] で分かる。
+    Anchor(String),
+    /// ページ参照（[`PageRef`]）。
+    PageRef(PageRef),
     /// 箇条書きのラベル（[`ListLabel`]）。段落の先頭に置く（ほかの位置では無視して診断を返す）。
     ListLabel(ListLabel),
     /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある
