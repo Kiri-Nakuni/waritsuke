@@ -43,6 +43,9 @@ pub enum Block {
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
+    /// 浮動体の強制排出：ここまでに参照された浮動体（天地・回り込み・全面）を、後ろのブロックより前にすべて置く。
+    /// 置き待ちの浮動体があれば、なくなるまで段・ページを進める（改ページそのものはしない）。
+    FloatBarrier,
     /// 後注（[`NoteKind::Endnote`]）をここに置く。前の `Endnotes`（なければ文書の先頭）からの後注をまとめる。
     /// 後注がなければ何も置かない。最後の `Endnotes` の後ろに残った後注は、文書の末尾に置く。
     Endnotes,
@@ -123,12 +126,26 @@ pub struct Float {
     pub area: FloatArea,
     /// 参照の位置の見開きから何見開き後まで置いてよいか（研究の宣言 D8 の窓）。
     pub window: u8,
+    /// 本文を回り込ませる（JLReq §4.3.3・§4.3.4）。横組では、天地の何行かを占める浮動体を行のこの側に寄せ、横の行を
+    /// 短くする。縦組の天地の浮動体は常に回り込みで、これはどの行（右・左・小口・のど）に寄せるか（`None` は小口）。
+    /// 浮動体の字詰め方向の長さは [`BlockObject::length`]（`None` は行長の半分）、本文との空きは本文の字の大きさの
+    /// 全角。回り込む行の行長が行長の 1/4 か 9 字より短くなるなら、その行には本文を置かない（JLReq §4.3.3）。
+    pub wrap: Option<WrapSide>,
 }
 
 impl Default for Float {
     fn default() -> Float {
-        Float { area: FloatArea::TopOrBottom, window: 1 }
+        Float { area: FloatArea::TopOrBottom, window: 1, wrap: None }
     }
+}
+
+/// 回り込む浮動体を寄せる側。小口・のどは、置いたページの左右で決まる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WrapSide {
+    Left,
+    Right,
+    ForeEdge,
+    Gutter,
 }
 
 /// 浮動体を置く場所。

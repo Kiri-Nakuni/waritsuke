@@ -41,16 +41,17 @@ pub use doc::{
     LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay,
     PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
     ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage,
-    TitlePageKind,
+    TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
-    Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FolioMark, FolioOrder,
-    FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap,
-    HeadingRules, JukugoMethod, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset,
-    NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes,
-    RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
+    Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
+    FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,
+    HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
+    NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize,
+    ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
+    SidenoteSide, StyledFont, TcyFit,
 };

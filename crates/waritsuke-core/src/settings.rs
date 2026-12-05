@@ -225,6 +225,9 @@ pub struct Rules {
     /// これより短くなる改行を避ける。0 なら処理しない（既定。JLReq は、最終行が一字だけになるのを許容する
     /// 例が多いとする）。
     pub widow: u32,
+    /// 文書全体最適化で、図版（その場に置くブロックの外部オブジェクトと、天地の浮動体）と、段の天地や別の図版との
+    /// 間に、本文が数行だけ挟まるのを避ける罰（JLReq §4.3.3・§4.3.4 は一行だけを避けるとする）。`None` は課さない。
+    pub figure_lines: Option<FigureLines>,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
     /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
@@ -403,6 +406,7 @@ impl Default for Rules {
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
             widow: 0,
+            figure_lines: None,
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
@@ -778,6 +782,13 @@ pub enum LineSpacing {
     Pitch(Length),
     /// 行間（隣り合う行の、字面の外側の間の距離。行送り＝和文の字の大きさ＋行間）。
     Leading(Length),
+}
+
+/// 図版の前後に挟まる本文の行が `lines` 行以下のときの罰（[`Rules::figure_lines`]）。罰は行の費用と同じ尺度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FigureLines {
+    pub lines: u32,
+    pub penalty: u32,
 }
 
 /// 文書全体最適化（[`crate::Mode::Compile`]）の罰。エンジンを作るときに決め（[`crate::Engine::with_penalties`]）、

@@ -30,16 +30,39 @@ pub(crate) enum Elem<'a> {
 pub(crate) struct ParaElem<'a> {
     pub para: &'a Para,
     pub measure: Sp,
-    /// 行 `start..=last` の要素（最初の行の改ページの指定は含めない）と、合印のある脚注。
-    pub line: Box<dyn Fn(usize, usize) -> (Piece, Vec<usize>) + 'a>,
+    /// 行 `start..=last` を行長 `measure` で組んだ要素（最初の行の改ページの指定は含めない）と、合印のある脚注。
+    pub line: Box<dyn Fn(usize, usize, Sp) -> LinePiece + 'a>,
     /// 最初の行の要素の改ページの指定。
     pub first: Piece,
+    /// 段落最適化の改行の位置（[`Choices::Preview`] で、行長が変わらない行に使う）。
+    pub optimal: Vec<usize>,
+}
+
+/// 組んだ行の要素と、合印のある脚注。
+pub(crate) type LinePiece = (Piece, Vec<usize>);
+
+/// 調べる選択肢。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choices {
+    /// すべて（コンパイルの方式）。
+    All,
+    /// 一通りだけ（行長を変える浮動体のある文書のプレビュー）：行長が段落の行長のままの行は段落最適化の改行、
+    /// 回り込む浮動体の横の行は追い込み優先で最も長い行。送りの指定は使わない。
+    Preview,
+}
+
+/// 決めた行：行の最後の箱、行頭の下げ、行長（回り込む浮動体の横では、段落の行長より短い）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineEnd {
+    pub last: usize,
+    pub indent: Sp,
+    pub measure: Sp,
 }
 
 /// 動的計画法の結果：行分割を決めた段落（要素の番号ごと）の改行の位置と、要素の並び（段落は行ごと）の
 /// 「次の段へ送る」指定。
 pub(crate) struct Plan {
-    pub ends: HashMap<usize, Vec<usize>>,
+    pub ends: HashMap<usize, Vec<LineEnd>>,
     pub push: Vec<bool>,
 }
 
@@ -48,7 +71,7 @@ pub(crate) struct Plan {
 enum Action {
     Start,
     Fixed { push: bool },
-    Line { last: usize, push: bool },
+    Line { line: LineEnd, push: bool },
 }
 
 struct Node {
@@ -70,7 +93,14 @@ struct Bucket {
 }
 
 /// 文書全体最適化を解く。`elems` は文書の順の要素。
-pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::CompilePenalties) -> Plan {
+pub(crate) fn solve(
+    cx: &FlowCtx<'_>,
+    elems: &[Elem<'_>],
+    penalties: &crate::CompilePenalties,
+    figure_penalty: u32,
+    choices: Choices,
+) -> Plan {
+    let penalties = &Penalties { fixed: *penalties, figure: figure_penalty };
     // 要素 `k` の後ろの先読み（続けて掲げる見出しの並びと、その後ろの有無）。
     let follows: Vec<(Vec<Piece>, bool)> = (0..elems.len())
         .map(|k| {
@@ -87,7 +117,7 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
         })
         .collect();
     let mut prefixes: HashMap<usize, line::Prefix> = HashMap::new();
-    let mut lines: HashMap<(usize, usize, usize), (Piece, Vec<usize>)> = HashMap::new();
+    let mut lines: HashMap<(usize, usize, usize, Sp), LinePiece> = HashMap::new();
     let mut nodes: Vec<Node> = vec![Node {
         cost: 0,
         parent: usize::MAX,
@@ -106,6 +136,13 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
                 (n.cost, n.state.take().expect("展開していない"), n.prev, n.line_no)
             };
             let Some(elem) = elems.get(k) else {
+                // 文書の終わり：置き待ちの浮動体を置き、参照からの距離の罰を足す。
+                let mut st = state;
+                st.finish(cx, None);
+                let cost = cost
+                    + u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)
+                    + u64::from(st.take_figure_lines()) * u64::from(penalties.figure);
+                nodes[id].cost = cost;
                 if best.is_none_or(|b| cost < nodes[b].cost) {
                     best = Some(id);
                 }
@@ -135,8 +172,9 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
             match elem {
                 Elem::Fixed { piece, notes } => {
                     // 天地の浮動体は、今の段の地に置くか、次の段の天へ送るかを選ぶ。
-                    let choices: &[bool] = if piece.float.is_some() { &[false, true] } else { &[false] };
-                    for &push in choices {
+                    let pushes: &[bool] =
+                        if piece.float.is_some() && choices == Choices::All { &[false, true] } else { &[false] };
+                    for &push in pushes {
                         let mut st = state.clone();
                         let piece = Piece { push, ..*piece };
                         let extra = step(cx, &mut st, &piece, notes, follow(true), (false, false), penalties);
@@ -154,22 +192,46 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
                 Elem::Para(pe) => {
                     let n = pe.para.units.len();
                     let pre = prefixes.entry(k).or_insert_with(|| line::Prefix::new(pe.para));
-                    for c in line::candidates(pe.para, pre, b, pe.measure) {
+                    // 行を置く位置で、回り込む浮動体に削られる長さ。
+                    let mut template = pe.first;
+                    if b > 0 {
+                        (template.break_before, template.column_breaks) = (None, 0);
+                    }
+                    let (indent, reduce) = state.line_cut(cx, &template);
+                    let measure = pe.measure - indent - reduce;
+                    let mut candidates = line::candidates(pe.para, pre, b, measure);
+                    if choices == Choices::Preview {
+                        let optimal = (measure == pe.measure)
+                            .then(|| {
+                                let i = pe.optimal.iter().position(|&e| e + 1 == b).map_or(0, |i| i + 1);
+                                (b == 0 || i > 0).then(|| pe.optimal.get(i).copied()).flatten()
+                            })
+                            .flatten();
+                        let pick = optimal
+                            .and_then(|e| candidates.iter().find(|c| c.last == e).copied())
+                            .or_else(|| candidates.iter().rev().find(|c| c.demerits != OVERFULL).copied())
+                            .unwrap_or(candidates[0]);
+                        candidates = vec![pick];
+                    }
+                    for c in candidates {
                         let final_line = c.last + 1 == n;
                         let demerits = if c.demerits == OVERFULL {
                             OVERFULL
                         } else {
                             c.demerits + line::transition(prev, c.state, final_line)
                         };
-                        let (mut piece, notes) =
-                            lines.entry((k, b, c.last)).or_insert_with(|| (pe.line)(b, c.last)).clone();
+                        let (mut piece, notes) = lines
+                            .entry((k, b, c.last, measure))
+                            .or_insert_with(|| (pe.line)(b, c.last, measure))
+                            .clone();
                         if b == 0 {
                             (piece.break_before, piece.column_breaks) = (pe.first.break_before, pe.first.column_breaks);
                         }
                         let to = if final_line { (k + 1, 0) } else { (k, c.last + 1) };
                         // 送るのは、段の残りが本文三行分より少ないときだけ（それより前で送ると空き行の罰が大きく、
                         // 選ばれない）。
-                        let can_push = piece.break_before.is_none()
+                        let can_push = choices == Choices::All
+                            && piece.break_before.is_none()
                             && state.room(cx).is_some_and(|r| r < cx.g.block_extent(3) + cx.g.leading());
                         for push in [false, true] {
                             if push && !can_push {
@@ -182,7 +244,7 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
                             let node = Node {
                                 cost: cost.saturating_add(demerits).saturating_add(extra),
                                 parent: id,
-                                action: Action::Line { last: c.last, push },
+                                action: Action::Line { line: LineEnd { last: c.last, indent, measure }, push },
                                 state: Some(st),
                                 prev: if final_line { line::FIRST_STATE } else { c.state },
                                 line_no: if final_line { 0 } else { (line_no + 1).min(2) },
@@ -211,11 +273,11 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
                 plan.push.push(push);
                 k += 1;
             }
-            Action::Line { last, push } => {
+            Action::Line { line, push } => {
                 plan.push.push(push);
-                plan.ends.entry(k).or_default().push(last);
+                plan.ends.entry(k).or_default().push(line);
                 if let Elem::Para(pe) = &elems[k]
-                    && last + 1 == pe.para.units.len()
+                    && line.last + 1 == pe.para.units.len()
                 {
                     k += 1;
                 }
@@ -223,6 +285,12 @@ pub(crate) fn solve(cx: &FlowCtx<'_>, elems: &[Elem<'_>], penalties: &crate::Com
         }
     }
     plan
+}
+
+/// 罰：エンジンの罰と、文書の設定の図版の前後の行の罰。
+struct Penalties {
+    fixed: crate::CompilePenalties,
+    figure: u32,
 }
 
 /// 要素を置き、置いたことで生じる罰を返す。`tail` は（段落の最終行で、前に行があるか、段落の 2 行目か）。
@@ -233,13 +301,14 @@ fn step(
     notes: &[usize],
     follow: Follow<'_>,
     (last_line, second_line): (bool, bool),
-    penalties: &crate::CompilePenalties,
+    penalties: &Penalties,
 ) -> u64 {
     let before = st.spot();
     let room = st.room(cx);
     st.place(cx, 0, piece, notes, follow, None);
     st.forget(cx);
-    let away = u64::from(st.take_float_distance()) * u64::from(penalties.float_away);
+    let away = u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)
+        + u64::from(st.take_figure_lines()) * u64::from(penalties.figure);
     let Some(room) = room else { return away };
     if st.spot() == before || piece.break_before.is_some() {
         return away;
@@ -247,12 +316,12 @@ fn step(
     // 段を移った：残した空き行と孤立行。
     let pitch = cx.g.block_extent(2) - cx.g.block_extent(1);
     let empty = if pitch > Sp::ZERO { (room.0 / pitch.0).max(0) as u64 } else { 0 };
-    let mut cost = away + u64::from(penalties.empty_line) * empty;
+    let mut cost = away + u64::from(penalties.fixed.empty_line) * empty;
     if last_line {
-        cost += u64::from(penalties.lone_last);
+        cost += u64::from(penalties.fixed.lone_last);
     }
     if second_line {
-        cost += u64::from(penalties.lone_first);
+        cost += u64::from(penalties.fixed.lone_first);
     }
     cost
 }

@@ -488,6 +488,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.blocks.push(Block::NoFolio);
             Ok(())
         }
+        "floatbarrier" => {
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\floatbarrier` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::FloatBarrier);
+            Ok(())
+        }
         "endnotes" => {
             if b.quote.is_some() || b.in_note {
                 return Err(ParseError::new(at, sc.pos, "後注は引用・注の中に置けない"));

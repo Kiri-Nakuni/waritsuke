@@ -3725,3 +3725,148 @@ fn top_bottom_floats() {
         assert!(!ys.is_empty() && ys.iter().all(|&y| y > rb.y + rb.height), "{mode:?}: {rb:?} {ys:?}");
     }
 }
+
+/// 回り込む浮動体（JLReq §4.3.3・§4.3.4）：横組の天の右寄せの図版の横の行は行末が短くなり、地の左寄せの図版の
+/// 横の行は行頭が下がる。縦組の天地の浮動体は回り込む。プレビューとコンパイルの方式のどちらも。
+#[test]
+fn wrapping_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea, WrapSide};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), dir, 20);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(300 * 65536), height: Sp(300 * 65536) },
+            lines_per_page: 10,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(dir),
+            columns: crate::Columns::default(),
+        };
+        let figure = |key: &str, area, wrap| {
+            Block::Object(BlockObject {
+                object: crate::Object { key: key.into(), ..Default::default() },
+                lines: 3,
+                length: Some(Length::Zw(Scaled(6 * 65536))),
+                align: Align::Center,
+                float: Some(Float { area, window: 1, wrap: Some(wrap) }),
+            })
+        };
+        let blocks = vec![
+            figure("a.png", FloatArea::Top, WrapSide::Right),
+            Block::Paragraph(para_of(vec![text(&"あ".repeat(120))])),
+        ];
+        for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+            let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+            assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+            let page = &l.pages[0];
+            let o = page
+                .all_items()
+                .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.clone()) } else { None })
+                .unwrap_or_else(|| panic!("{dir:?} {mode:?}: 図版が 1 ページ目にない（{} ページ）", l.pages.len()));
+            // 本文の字の、行ごとの行の方向の広がり（横組は x、縦組は y）。
+            let mut lines: std::collections::BTreeMap<i64, (Sp, Sp)> = Default::default();
+            for r in page.all_items().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None }) {
+                for g in &r.glyphs {
+                    let (along, across) = if dir == Direction::Yoko { (g.x, g.y) } else { (g.y, g.x) };
+                    let e = lines.entry(across.0).or_insert((along, along));
+                    e.0 = e.0.min(along);
+                    e.1 = e.1.max(along);
+                }
+            }
+            let lens: Vec<Sp> = lines.values().map(|(a, b)| *b - *a).collect();
+            let (short, long) = (lens.iter().min().copied(), lens.iter().max().copied());
+            // 横の行は 7 字分（図版 6 字と全角の空き）短い。
+            let (short, long) = (short.expect("行"), long.expect("行"));
+            assert!(long - short >= zw(6), "{dir:?} {mode:?}: {lens:?}");
+            // 段落の最終行（短い）を除いて、図版の横の 3 行。
+            let body = &lens[..lens.len() - 1];
+            assert_eq!(body.iter().filter(|&&l| l < long - zw(3)).count(), 3, "{dir:?} {mode:?}: {lens:?} {o:?}");
+        }
+    }
+}
+
+/// 図版の前後に本文が数行だけ挟まるときの罰（`Rules::figure_lines`）：図版の後ろ、段の地までに本文が 2 行だけ
+/// 残るとき、罰を課せばコンパイルの方式はその 2 行を次のページへ送り、課さなければ送らない。
+#[test]
+fn figure_lines_penalty() {
+    use crate::{Align, BlockObject, FigureLines};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 6,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let para = |t: &str| {
+        Block::Paragraph(Paragraph {
+            inlines: vec![text(t)],
+            style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+            tabs: Vec::new(),
+        })
+    };
+    let blocks = vec![
+        para(&"あ".repeat(30)),
+        Block::Object(BlockObject {
+            object: crate::Object { key: "fig.png".into(), ..Default::default() },
+            lines: 1,
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+        para(&format!("い{}", "う".repeat(19))),
+    ];
+    let page_of_i = |s: &Settings| {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, Mode::Compile);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        glyph_of(&l, "い").0
+    };
+    assert_eq!(page_of_i(&s), 0);
+    s.rules.figure_lines = Some(FigureLines { lines: 2, penalty: 3000 });
+    assert_eq!(page_of_i(&s), 1);
+}
+
+/// 浮動体の強制排出（`Block::FloatBarrier`）：次の段の天へ送られた図版を、後ろの本文より前に置く。
+#[test]
+fn float_barrier() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = Block::Object(BlockObject {
+        object: crate::Object { key: "fig.png".into(), ..Default::default() },
+        lines: 3,
+        length: None,
+        align: Align::Center,
+        float: Some(Float { area: FloatArea::Top, ..Float::default() }),
+    });
+    let layout = |barrier: bool| {
+        let mut blocks = vec![Block::Paragraph(para_of(vec![text("前")])), figure.clone()];
+        if barrier {
+            blocks.push(Block::FloatBarrier);
+        }
+        blocks.push(Block::Paragraph(para_of(vec![text("後")])));
+        Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None })
+    };
+    let fig_page = |l: &crate::Layout| {
+        l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(_)))).expect("図版")
+    };
+    // 排出しなければ「後」は 1 ページ目のまま、図版は 2 ページ目の天。
+    let l = layout(false);
+    assert_eq!((glyph_of(&l, "後").0, fig_page(&l)), (0, 1));
+    // 排出すれば「後」は図版の後ろ（2 ページ目の図版の下）。
+    let l = layout(true);
+    assert_eq!((glyph_of(&l, "後").0, fig_page(&l)), (1, 1));
+}

@@ -125,6 +125,7 @@ pub(crate) fn prepare(
             Block::BlankLines(_)
             | Block::PageBreak(_)
             | Block::NoFolio
+            | Block::FloatBarrier
             | Block::Overlay(_)
             | Block::OverlayEnd(_)
             | Block::Object(_) => {

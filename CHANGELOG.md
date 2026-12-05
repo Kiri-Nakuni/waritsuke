@@ -35,14 +35,19 @@
 
 - 浮動体（JLReq §4.3）：`BlockObject::float`（`Float`、置き場所 `FloatArea`）。全面の浮動体は、参照の位置のページの
   次のページを一枚使う。横組の天地の浮動体は、今の段の地に入れば地に、入らなければ次の段・ページの天に置く
-  （文書全体最適化では地か次の天かを選び、参照の見開きより後ろに置く罰 `CompilePenalties::float_away`）。テスト用の
-  記法の `\blockobject[float=page|top|bottom|topbottom, window=…]`。
+  （文書全体最適化では地か次の天かを選び、参照の見開きより後ろに置く罰 `CompilePenalties::float_away`）。回り込む
+  浮動体（`Float::wrap`、`WrapSide`：横組は天地の図版を行の左右・小口・のどに寄せ、縦組の天地は常に回り込み）は、
+  置いたページの行の行長を短くする。回り込む浮動体のある文書は、プレビューも行と割り付けを一緒に決める。テスト用の
+  記法の `\blockobject[float=page|top|bottom|topbottom, window=…, wrap=left|right|foreedge|gutter]`。
+- 浮動体の強制排出 `Block::FloatBarrier`（テスト用の記法の `\floatbarrier`）。
+- 図版の前後に本文が数行だけ挟まるときの罰 `Rules::figure_lines`（`FigureLines`、文書全体最適化。テスト用の記法の
+  `figurelines`・`figurelinespenalty`）。
 
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
   フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
-  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を、`Rules` にフィールド `figure_lines` を、`Block` に `FloatBarrier` を足した。
 
 ### 変更（組版の結果が変わる）
 

@@ -5,7 +5,7 @@
 
 use waritsuke_core::{
     Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, Furiwake, InlineObject, Layer, Length,
-    NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
+    NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side, WrapSide,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -23,7 +23,7 @@ impl ObjectCommand {
     fn keys(self) -> &'static [&'static str] {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
-            ObjectCommand::Block => &["alt", "name", "lines", "length", "align", "float", "window"],
+            ObjectCommand::Block => &["alt", "name", "lines", "length", "align", "float", "window", "wrap"],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
                 "above", "below", "repeat",
@@ -54,6 +54,7 @@ pub(crate) struct ObjectOptions {
     repeat: bool,
     float: Option<Float>,
     window: Option<u8>,
+    side: Option<WrapSide>,
 }
 
 impl ObjectOptions {
@@ -90,6 +91,17 @@ impl ObjectOptions {
                     _ => return Err(format!("`lines` は 1 以上の整数：`{value}`")),
                 },
                 "length" => o.length = Some(parse_length(value)?),
+                "wrap" if command == ObjectCommand::Block => {
+                    o.side = Some(match value {
+                        "left" => WrapSide::Left,
+                        "right" => WrapSide::Right,
+                        "foreedge" => WrapSide::ForeEdge,
+                        "gutter" => WrapSide::Gutter,
+                        _ => {
+                            return Err(format!("`wrap` は `left`・`right`・`foreedge`・`gutter` のどれか：`{value}`"));
+                        }
+                    })
+                }
                 "wrap" => {
                     o.wrap = match value {
                         "expand" => ObjectWrap::Expand,
@@ -156,6 +168,11 @@ impl ObjectOptions {
         match (&mut o.float, o.window) {
             (Some(f), Some(w)) => f.window = w,
             (None, Some(_)) => return Err("`window` は `float` と一緒に書く".into()),
+            _ => {}
+        }
+        match (&mut o.float, o.side) {
+            (Some(f), Some(side)) if f.area != FloatArea::Page => f.wrap = Some(side),
+            (_, Some(_)) => return Err("`wrap` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()),
             _ => {}
         }
         Ok(o)

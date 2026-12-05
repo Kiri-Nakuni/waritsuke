@@ -126,6 +126,8 @@ struct Raw {
     jukugo: Option<JukugoMethod>,
     tcy: Option<TcyFit>,
     widow: Option<u32>,
+    figure_lines: Option<u32>,
+    figure_lines_penalty: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
@@ -389,6 +391,11 @@ impl Raw {
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
+            "figurelines" | "figurelinespenalty" => put(
+                if key == "figurelines" { &mut self.figure_lines } else { &mut self.figure_lines_penalty },
+                value.parse::<u32>().map_err(|_| err(format!("`{key}` は 0 以上の整数：`{value}`")))?,
+                dup,
+            ),
             "widow" => put(
                 &mut self.widow,
                 value.parse::<u32>().map_err(|_| err(format!("`widow` は 0 以上の整数：`{value}`")))?,
@@ -638,6 +645,10 @@ impl Raw {
                 },
                 tatechuyoko: self.tcy.unwrap_or_default(),
                 widow: self.widow.unwrap_or(0),
+                figure_lines: self.figure_lines.filter(|&n| n > 0).map(|lines| waritsuke_core::FigureLines {
+                    lines,
+                    penalty: self.figure_lines_penalty.unwrap_or(3000),
+                }),
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
                 connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),

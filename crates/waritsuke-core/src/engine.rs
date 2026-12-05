@@ -238,6 +238,7 @@ impl Engine {
                 Block::BlankLines(n) => order.push(Slot::Blank(*n)),
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
+                Block::FloatBarrier => order.push(Slot::FloatBarrier),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
                 Block::Object(o) => order.push(Slot::Object(o)),
@@ -359,9 +360,11 @@ impl Engine {
             span: false,
             push: false,
             float: None,
+            figure: false,
+            flush_floats: false,
         };
         // 文書全体最適化で決めた、段落（番号）の改行の位置。
-        let overrides: std::cell::RefCell<HashMap<usize, Vec<usize>>> = Default::default();
+        let overrides: std::cell::RefCell<HashMap<usize, Vec<crate::compile::LineEnd>>> = Default::default();
         // 段落 `i` の行を確定する（診断を足す）。
         let set_lines_of = |i: usize, diagnostics: &mut Vec<Diagnostic>| {
             let (key, bkey) = &keys[i];
@@ -383,9 +386,24 @@ impl Engine {
                     });
                 }
             }
-            let overridden = overrides.borrow();
-            let ends = overridden.get(&i).map_or(&self.breaks[bkey].value[..], Vec::as_slice);
-            let set_lines = line::set_lines(para, ends, shapes[i].0);
+            // 文書全体最適化で決めた行は、行ごとの行長と行頭の下げで組む（回り込む浮動体の横の行）。
+            let set_lines = match overrides.borrow().get(&i) {
+                Some(lines) => {
+                    let mut start = 0;
+                    lines
+                        .iter()
+                        .map(|l| {
+                            let mut set = line::set_line(para, start, l.last, l.measure);
+                            for x in &mut set.positions {
+                                *x += l.indent;
+                            }
+                            start = l.last + 1;
+                            set
+                        })
+                        .collect()
+                }
+                None => line::set_lines(para, &self.breaks[bkey].value, shapes[i].0),
+            };
             for set in &set_lines {
                 if set.overflow > Sp::ZERO {
                     let inline = para.units[set.start].inline as usize;
@@ -453,7 +471,8 @@ impl Engine {
         let (foot_size, foot_leading) = note_metrics(area_kind);
         // 文書全体最適化（コンパイルの方式）：一度組んだ要素の並びから、本文の段落の行分割と段への送りを決め、
         // それで組み直す（二度目の組み方は、決めた行分割と送りを使う）。
-        let compile = matches!(mode, Mode::Compile) && matches!(s.page.mode, crate::PageMode::Paged { .. });
+        let paged = matches!(s.page.mode, crate::PageMode::Paged { .. });
+        let compile = matches!(mode, Mode::Compile) && paged;
         let keep_at_verso = s.direction == Direction::Tate && s.rules.heading.keep_at_even_page_end;
         let mut pushes: Option<Vec<bool>> = None;
         let diagnostics_mark = diagnostics.len();
@@ -470,6 +489,8 @@ impl Engine {
             // 中扉の中身の最初の要素の番号と、ノンブルを置かないページの最初の要素の番号。
             let mut title_start = 0;
             let mut no_folio: Vec<usize> = Vec::new();
+            // 浮動体の強制排出：その後ろの最初の要素の番号。
+            let mut barriers: Vec<usize> = Vec::new();
             // 重ねて描くものと、その後ろの最初の要素の番号（文書の順）。
             // 重ねて描くものと、その終わり（`Err` は名前）。次の要素の番号と。
             let mut overlays: Vec<(usize, Result<&crate::Overlay, &str>)> = Vec::new();
@@ -524,6 +545,10 @@ impl Engine {
                         no_folio.push(pieces.len());
                         continue;
                     }
+                    Slot::FloatBarrier => {
+                        barriers.push(pieces.len());
+                        continue;
+                    }
                     Slot::Overlay(o) => {
                         overlays.push((pieces.len(), Ok(o)));
                         continue;
@@ -536,7 +561,15 @@ impl Engine {
                         rows.push(Row::Object(o));
                         pieces.push(Piece {
                             extent: geometry.block_extent(o.lines.max(1) as usize),
-                            float: o.float.map(|f| f.area),
+                            figure: o.float.is_none(),
+                            float: o.float.map(|f| crate::page::FloatSpec {
+                                area: f.area,
+                                wrap: f.wrap,
+                                // 回り込むとき行から削る長さ：浮動体の長さ（既定は行長の半分）と全角の空き。
+                                cut: o.length.map_or(geometry.measure().half(), |l| {
+                                    para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex)
+                                }) + s.ja_font_size(),
+                            }),
                             ..body
                         });
                         continue;
@@ -637,6 +670,11 @@ impl Engine {
                     piece.break_before = Some(b);
                 }
             }
+            for &n in &barriers {
+                if let Some(piece) = pieces.get_mut(n) {
+                    piece.flush_floats = true;
+                }
+            }
             piece_notes.resize(pieces.len(), Vec::new());
             if let Some(push) = pushes.take() {
                 for (piece, push) in pieces.iter_mut().zip(push) {
@@ -644,9 +682,13 @@ impl Engine {
                 }
                 break (rows, pieces, piece_notes, no_folio, overlays);
             }
-            if !compile {
-                break (rows, pieces, piece_notes, no_folio, overlays);
-            }
+            // 行長を変える浮動体（回り込み）のある文書は、プレビューも行と割り付けを一緒に決める（選択肢は一通り）。
+            let wraps = paged && pieces.iter().any(|p| p.float.is_some_and(|f| f.wraps(s.direction)));
+            let choices = match (compile, wraps) {
+                (true, _) => crate::compile::Choices::All,
+                (false, true) => crate::compile::Choices::Preview,
+                (false, false) => break (rows, pieces, piece_notes, no_folio, overlays),
+            };
             let (ends, push) = self.compile_plan(&CompileInput {
                 geometry: &geometry,
                 keep_at_verso,
@@ -664,6 +706,8 @@ impl Engine {
                 title_paras: &title_paras,
                 notes: &notes,
                 body,
+                choices,
+                figure_lines: s.rules.figure_lines,
             });
             *overrides.borrow_mut() = ends;
             pushes = Some(push);
@@ -735,11 +779,14 @@ impl Engine {
                 Row::Object(o) => {
                     // 全面の浮動体は、段組でもすべての段にわたる。
                     let measure = match piece.float {
-                        Some(crate::FloatArea::Page) => geometry.span_measure(),
+                        Some(f) if f.area == crate::FloatArea::Page => geometry.span_measure(),
                         _ => geometry.measure(),
                     };
-                    let mut length =
-                        o.length.map_or(measure, |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex));
+                    let wrap = piece.float.filter(|f| f.wraps(s.direction));
+                    let default_length = if wrap.is_some() { measure.half() } else { measure };
+                    let mut length = o
+                        .length
+                        .map_or(default_length, |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex));
                     if length > measure {
                         diagnostics.push(Diagnostic {
                             kind: DiagnosticKind::Input,
@@ -748,9 +795,17 @@ impl Engine {
                         });
                         length = measure;
                     }
-                    let inline = match o.align {
-                        crate::Align::Center => (measure - length).half(),
-                        crate::Align::End => measure - length,
+                    let inline = match (wrap, o.align) {
+                        // 回り込む浮動体は、行頭か行末の側に寄せる。
+                        (Some(f), _) => {
+                            if geometry.wrap_sides(&f, page_no, start == Sp::ZERO).1 {
+                                Sp::ZERO
+                            } else {
+                                measure - length
+                            }
+                        }
+                        (None, crate::Align::Center) => (measure - length).half(),
+                        (None, crate::Align::End) => measure - length,
                         _ => Sp::ZERO,
                     };
                     let rect = geometry.area(page_no, column, start, piece.extent, inline, length);
@@ -1140,13 +1195,16 @@ struct CompileInput<'a, 'd> {
     title_paras: &'a [usize],
     notes: &'a crate::notes::Prepared,
     body: Piece,
+    choices: crate::compile::Choices,
+    figure_lines: Option<crate::FigureLines>,
 }
 
 impl Engine {
     /// 文書全体最適化：本文の段落（行分割を決め直せるもの）の改行の位置と、要素ごとの送りの指定を決める。
-    fn compile_plan(&self, inp: &CompileInput<'_, '_>) -> (HashMap<usize, Vec<usize>>, Vec<bool>) {
+    fn compile_plan(&self, inp: &CompileInput<'_, '_>) -> (HashMap<usize, Vec<crate::compile::LineEnd>>, Vec<bool>) {
         let foot = footnotes(&[], inp.foot_lines, inp.tight_lines, (inp.foot_size, inp.foot_leading), inp.direction);
-        let cx = crate::page::FlowCtx { g: inp.geometry, foot: &foot, keep_at_verso: inp.keep_at_verso };
+        let figure_lines = inp.figure_lines.map_or(0, |f| f.lines);
+        let cx = crate::page::FlowCtx { g: inp.geometry, foot: &foot, keep_at_verso: inp.keep_at_verso, figure_lines };
         let para_of = |i: usize| &self.paras[&inp.keys[i].0].value;
         let eligible = |i: usize| {
             let para = para_of(i);
@@ -1176,7 +1234,7 @@ impl Engine {
             let (para, p, measure) = (para_of(i), inp.paragraphs[i].0, inp.shapes[i].0);
             let ids = inp.paragraphs[i].2.map_or(&[][..], |k| inp.notes.footnote_ids(k));
             let (geometry, body) = (inp.geometry, inp.body);
-            let line = move |start: usize, last: usize| {
+            let line = move |start: usize, last: usize, measure: Sp| {
                 let set = line::set_line(para, start, last, measure);
                 let extent = geometry.block_extent(line_lines(para, p, &set, geometry).0 as usize);
                 let notes = ids
@@ -1191,10 +1249,12 @@ impl Engine {
                 measure,
                 line: Box::new(line),
                 first,
+                optimal: self.breaks[&inp.keys[i].1].value.clone(),
             }));
             para_index.push(i);
         }
-        let plan = crate::compile::solve(&cx, &elems, &self.penalties);
+        let figure_penalty = inp.figure_lines.map_or(0, |f| f.penalty);
+        let plan = crate::compile::solve(&cx, &elems, &self.penalties, figure_penalty, inp.choices);
         let ends = plan.ends.into_iter().map(|(k, ends)| (para_index[k], ends)).collect();
         (ends, plan.push)
     }
@@ -1735,6 +1795,8 @@ enum Slot<'a> {
     TitleEnd(&'a crate::TitlePage),
     /// 次の要素のページにノンブルを置かない。
     NoFolio,
+    /// 浮動体の強制排出（次の要素の前）。
+    FloatBarrier,
     /// 後ろの全ページに描く重ねて描くものの終わり（名前）。
     OverlayEnd(&'a str),
     /// 重ねて描くもの（次の要素のページ）。
