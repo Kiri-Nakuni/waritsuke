@@ -40,6 +40,11 @@
   置いたページの行の行長を短くする。回り込む浮動体のある文書は、プレビューも行と割り付けを一緒に決める。テスト用の
   記法の `\blockobject[float=page|top|bottom|topbottom, window=…, wrap=left|right|foreedge|gutter]`。
 - 浮動体の強制排出 `Block::FloatBarrier`（テスト用の記法の `\floatbarrier`）。
+- 長さで指定するブロックの外部オブジェクトの行取り：`BlockObject::lines` を `BlockLines`（`Lines`・`Length`）にした
+  （互換を壊す）。長さは収まる最小の行数に切り上げ、オブジェクトを行取りの中央に置く。テスト用の記法の
+  `\blockobject[height=…]`。
+- 分割禁止のまとまり（JLReq §4.5.3）：`Block::KeepStart`・`Block::KeepEnd`。間のブロックを段・ページで分けず、
+  今の段に入らなければ次の段から置く。テスト用の記法の `\begin{keep}`・`\end{keep}`。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

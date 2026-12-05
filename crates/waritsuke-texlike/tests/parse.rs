@@ -901,7 +901,13 @@ fn objects() {
         (o.object.key.as_str(), o.object.alt.as_str(), o.object.name.as_deref(), o.lines, o.length, o.wrap),
         ("fig/map.png", "図1, 地図", Some("map"), 3, Length::Zw(Scaled(2 * 65536)), ObjectWrap::RunAround)
     );
-    assert_eq!((b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align), ("t.svg", "表", 4, Align::Start));
+    let d2 = doc(&format!("{FRONT}\\blockobject[height=40mm]{{x.png}}"));
+    assert!(matches!(&d2.blocks[0], Block::Object(o) if matches!(o.lines, waritsuke_core::BlockLines::Length(_))));
+    assert!(parse(&format!("{FRONT}\\blockobject[height=40mm, lines=2]{{x.png}}")).is_err());
+    assert_eq!(
+        (b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align),
+        ("t.svg", "表", waritsuke_core::BlockLines::Lines(4), Align::Start)
+    );
     assert_eq!(
         (h.anchor.clone(), h.layer.plane, h.layer.level, h.repeat),
         (Anchor::Region(Region::TextBlock), Plane::Under, -1, true)
@@ -1100,6 +1106,18 @@ fn label_and_pageref() {
     for bad in
         ["\\label{}", "\\pageref{}", "\\pageref[align=left]{x}", "\\pageref[foo=1]{x}", "\\pageref[format=頁]{x}"]
     {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn keep_environment() {
+    let d = doc(&format!("{FRONT}前\n\n\\begin{{keep}}中\\end{{keep}}後"));
+    assert!(matches!(
+        d.blocks.as_slice(),
+        [Block::Paragraph(_), Block::KeepStart, Block::Paragraph(_), Block::KeepEnd, Block::Paragraph(_)]
+    ));
+    for bad in ["\\end{keep}", "\\begin{keep}\\begin{keep}", "\\begin{quote}\\begin{keep}"] {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }

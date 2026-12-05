@@ -2866,7 +2866,7 @@ fn block_objects() {
         |key: &str, name: Option<&str>| Object { key: key.into(), name: name.map(Into::into), ..Object::default() };
     let figure = Block::Object(BlockObject {
         object: obj("fig.png", Some("fig")),
-        lines: 2,
+        lines: crate::BlockLines::Lines(2),
         length: Some(Length::Zw(Scaled(3 * 65536))),
         align: Align::Center,
         float: None,
@@ -2893,7 +2893,7 @@ fn block_objects() {
                 }),
                 TitleItem::Object(BlockObject {
                     object: obj("logo", None),
-                    lines: 3,
+                    lines: crate::BlockLines::Lines(3),
                     length: None,
                     align: Align::Start,
                     float: None,
@@ -2930,6 +2930,90 @@ fn block_objects() {
     assert_eq!(title.iter().map(|o| (o.key.as_str(), o.depth)).collect::<Vec<_>>(), [("cover", -1), ("logo", 0)]);
     assert_eq!(title[0].rect, l.pages[2].region(Region::Paper).unwrap());
     assert_eq!(title[1].rect.y, b.y + Sp(pitch.0 * 2));
+}
+
+/// 分割禁止のまとまり：今のページに入らなければ次のページから置く（プレビュー・コンパイルとも）。段より長い
+/// まとまりは分けて置き、診断を返す。
+#[test]
+fn keep_groups() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let para = |t: String| Block::Paragraph(para_of(vec![text(&t)]));
+    // 6 行の段落の後ろに 3 行の段落（「終」で終わる）：まとめなければ 2 行がページに残る。
+    let blocks = |keep: bool, rest: usize| {
+        let mut v = vec![para("あ".repeat(60))];
+        if keep {
+            v.push(Block::KeepStart);
+        }
+        v.push(para(format!("{}終", "い".repeat(rest))));
+        if keep {
+            v.push(Block::KeepEnd);
+        }
+        v
+    };
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let layout =
+            |keep, rest| Engine::new().layout(&Document { settings: s.clone(), blocks: blocks(keep, rest) }, mode);
+        let l = layout(false, 29);
+        assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
+        let l = layout(true, 29);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!((glyph_of(&l, "い").0, glyph_of(&l, "終").0), (1, 1), "{mode:?}");
+        // 9 行のまとまりは 8 行の段に入らない：分けて置く。
+        let l = layout(true, 89);
+        assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
+        assert!(l.diagnostics.iter().any(|d| d.message.contains("分割禁止")), "{:?}", l.diagnostics);
+    }
+}
+
+/// 長さで指定したブロックの外部オブジェクト：収まる最小の行数の行取りに切り上げ、行取りの中央に置く。
+#[test]
+fn block_object_by_length() {
+    use crate::{Align, BlockLines, BlockObject, DisplayItem, Length, Object};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let (em, pitch) = (Sp(10 * 65536), Sp(10 * 65536 * 7 / 4));
+    // 30pt：1 行取りは 10pt、2 行取りは 27.5pt、3 行取りは 45pt なので 3 行取り。
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Object(BlockObject {
+            object: Object { key: "fig.png".into(), ..Object::default() },
+            lines: BlockLines::Length(Length::Zw(Scaled(3 * 65536))),
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    let fig = l.pages[0]
+        .all_items()
+        .find_map(|i| match i {
+            DisplayItem::Object(o) => Some(o.clone()),
+            _ => None,
+        })
+        .expect("図版");
+    let top = l.pages[0].region(crate::Region::TextBlock).unwrap().y + pitch;
+    assert_eq!(fig.rect.height, Sp(em.0 * 3));
+    assert_eq!(fig.rect.y, top + (Sp(pitch.0 * 2) + em - Sp(em.0 * 3)).half());
+    // 後 は 5 行目。
+    assert_eq!(glyph_of(&l, "後").2 - glyph_of(&l, "前").2, Sp(pitch.0 * 4));
 }
 
 /// インラインの外部オブジェクト：行の方向に指定の長さ、行送り方向に 2 行分。置いた行の行送りを広げ、箱の後ろの
@@ -3641,7 +3725,7 @@ fn full_page_floats() {
     let figure = |key: &str| {
         Block::Object(BlockObject {
             object: crate::Object { key: key.into(), ..Default::default() },
-            lines: 2,
+            lines: crate::BlockLines::Lines(2),
             length: None,
             align: Align::Center,
             float: Some(Float { area: FloatArea::Page, ..Float::default() }),
@@ -3686,7 +3770,7 @@ fn top_bottom_floats() {
     let figure = |key: &str, lines| {
         Block::Object(BlockObject {
             object: crate::Object { key: key.into(), ..Default::default() },
-            lines,
+            lines: crate::BlockLines::Lines(lines),
             length: None,
             align: Align::Center,
             float: Some(Float::default()),
@@ -3752,7 +3836,7 @@ fn wrapping_floats() {
         let figure = |key: &str, area, wrap| {
             Block::Object(BlockObject {
                 object: crate::Object { key: key.into(), ..Default::default() },
-                lines: 3,
+                lines: crate::BlockLines::Lines(3),
                 length: Some(Length::Zw(Scaled(6 * 65536))),
                 align: Align::Center,
                 float: Some(Float { area, window: 1, wrap: Some(wrap) }),
@@ -3818,7 +3902,7 @@ fn figure_lines_penalty() {
         para(&"あ".repeat(30)),
         Block::Object(BlockObject {
             object: crate::Object { key: "fig.png".into(), ..Default::default() },
-            lines: 1,
+            lines: crate::BlockLines::Lines(1),
             length: None,
             align: Align::Center,
             float: None,
@@ -3852,7 +3936,7 @@ fn float_barrier() {
     };
     let figure = Block::Object(BlockObject {
         object: crate::Object { key: "fig.png".into(), ..Default::default() },
-        lines: 3,
+        lines: crate::BlockLines::Lines(3),
         length: None,
         align: Align::Center,
         float: Some(Float { area: FloatArea::Top, ..Float::default() }),
@@ -3951,7 +4035,7 @@ fn wrapping_float_skips_fixed_pieces() {
     let blocks = vec![
         Block::Object(BlockObject {
             object: crate::Object { key: "a.png".into(), ..Default::default() },
-            lines: 3,
+            lines: crate::BlockLines::Lines(3),
             length: Some(Length::Zw(Scaled(6 * 65536))),
             align: Align::Center,
             float: Some(Float { area: FloatArea::Top, window: 1, wrap: Some(WrapSide::Right) }),

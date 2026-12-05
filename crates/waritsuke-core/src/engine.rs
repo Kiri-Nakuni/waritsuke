@@ -280,6 +280,8 @@ impl Engine {
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
                 Block::FloatBarrier => order.push(Slot::FloatBarrier),
+                Block::KeepStart => order.push(Slot::KeepStart),
+                Block::KeepEnd => order.push(Slot::KeepEnd),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
                 Block::Object(o) => order.push(Slot::Object(o)),
@@ -403,6 +405,7 @@ impl Engine {
             float: None,
             figure: false,
             flush_floats: false,
+            keep: Sp::ZERO,
             adjustable: false,
         };
         // 文書全体最適化で決めた、段落（番号）の改行の位置。
@@ -522,8 +525,12 @@ impl Engine {
             let mut rows: Vec<Row> = Vec::new();
             let mut pieces: Vec<Piece> = Vec::new();
             // 本文の段落の行の要素の範囲（段落の番号、最初の要素の番号）と、中扉の中の段落。
-            let mut title_paras: Vec<usize> = Vec::new();
+            let mut fixed_paras: Vec<usize> = Vec::new();
             let mut in_title = false;
+            // 分割禁止のまとまり：開いているものの最初の要素の番号と、閉じたものの範囲（最初の要素、終わりの次）。
+            let mut keep_open: Option<usize> = None;
+            let mut keep_depth = 0u32;
+            let mut keeps: Vec<(usize, usize)> = Vec::new();
             // 要素ごとの、合印のある脚注（脚注の領域に置くもの）。
             let mut piece_notes: Vec<Vec<usize>> = Vec::new();
             // 改ページ：その後ろの最初の要素の番号と始め方。
@@ -539,8 +546,8 @@ impl Engine {
             for slot in &order {
                 let i = match *slot {
                     Slot::Para(i) => {
-                        if in_title {
-                            title_paras.push(i);
+                        if in_title || keep_open.is_some() {
+                            fixed_paras.push(i);
                         }
                         i
                     }
@@ -591,6 +598,36 @@ impl Engine {
                         barriers.push(pieces.len());
                         continue;
                     }
+                    Slot::KeepStart => {
+                        keep_depth += 1;
+                        if keep_depth == 1 {
+                            keep_open = Some(pieces.len());
+                        } else {
+                            diagnostics.push(Diagnostic {
+                                kind: DiagnosticKind::Input,
+                                source: SourceSpan::default(),
+                                message: "分割禁止のまとまりは入れ子にできない（内側を無視する）".into(),
+                            });
+                        }
+                        continue;
+                    }
+                    Slot::KeepEnd => {
+                        if keep_depth == 0 {
+                            diagnostics.push(Diagnostic {
+                                kind: DiagnosticKind::Input,
+                                source: SourceSpan::default(),
+                                message: "分割禁止のまとまりの終わりに始まりがない".into(),
+                            });
+                            continue;
+                        }
+                        keep_depth -= 1;
+                        if keep_depth == 0
+                            && let Some(from) = keep_open.take()
+                        {
+                            keeps.push((from, pieces.len()));
+                        }
+                        continue;
+                    }
                     Slot::Overlay(o) => {
                         overlays.push((pieces.len(), Ok(o)));
                         continue;
@@ -601,8 +638,14 @@ impl Engine {
                     }
                     Slot::Object(o) => {
                         rows.push(Row::Object(o));
+                        let lines = match o.lines {
+                            crate::BlockLines::Lines(n) => n.max(1) as usize,
+                            crate::BlockLines::Length(l) => {
+                                geometry.lines_for(para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex))
+                            }
+                        };
                         pieces.push(Piece {
-                            extent: geometry.block_extent(o.lines.max(1) as usize),
+                            extent: geometry.block_extent(lines),
                             figure: o.float.is_none(),
                             float: o.float.map(|f| crate::page::FloatSpec {
                                 area: f.area,
@@ -651,7 +694,7 @@ impl Engine {
                             pieces.push(Piece { extent: geometry.block_extent(n), ..body });
                             rows.push(Row::Lines(i, group));
                         }
-                        let adjustable = adjustable(para, in_title);
+                        let adjustable = adjustable(para, in_title || keep_open.is_some());
                         for set in set_lines {
                             piece_notes.push(notes_of(&set));
                             pieces.push(Piece {
@@ -714,6 +757,26 @@ impl Engine {
                     piece.break_before = Some(b);
                 }
             }
+            if keep_open.is_some() {
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Input,
+                    source: SourceSpan::default(),
+                    message: "分割禁止のまとまりの終わりがない（無視する）".into(),
+                });
+            }
+            for &(from, to) in &keeps {
+                let extent = geometry.run_extent(&pieces[from..to]);
+                if extent > geometry.capacity() {
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Input,
+                        source: SourceSpan::default(),
+                        message: "分割禁止のまとまりが段より長い（分けて置く）".into(),
+                    });
+                }
+                if let Some(first) = pieces.get_mut(from) {
+                    first.keep = extent.max(Sp(1));
+                }
+            }
             for &n in &barriers {
                 if let Some(piece) = pieces.get_mut(n) {
                     piece.flush_floats = true;
@@ -747,7 +810,7 @@ impl Engine {
                 paragraphs: &paragraphs,
                 keys: &keys,
                 shapes: &shapes,
-                title_paras: &title_paras,
+                fixed_paras: &fixed_paras,
                 notes: &notes,
                 body,
                 choices,
@@ -889,7 +952,15 @@ impl Engine {
                         (None, crate::Align::End) => measure - length,
                         _ => Sp::ZERO,
                     };
-                    let rect = geometry.area(page_no, column, start, piece.extent, inline, length);
+                    // 長さで指定した行取りは、オブジェクトを行取りの中央に置く。
+                    let (start, extent) = match o.lines {
+                        crate::BlockLines::Length(l) => {
+                            let h = para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+                            (start + (piece.extent - h).half(), h)
+                        }
+                        crate::BlockLines::Lines(_) => (start, piece.extent),
+                    };
+                    let rect = geometry.area(page_no, column, start, extent, inline, length);
                     if let Some(name) = &o.object.name {
                         named.entry(name.as_str()).or_insert((page_no, rect));
                     }
@@ -1341,7 +1412,7 @@ struct CompileInput<'a, 'd> {
     paragraphs: &'a [(&'d Paragraph, Kind<'d>, Option<usize>)],
     keys: &'a [(u128, u128)],
     shapes: &'a [(Sp, Sp)],
-    title_paras: &'a [usize],
+    fixed_paras: &'a [usize],
     notes: &'a crate::notes::Prepared,
     body: Piece,
     choices: crate::compile::Choices,
@@ -1356,7 +1427,7 @@ impl Engine {
         let cx = crate::page::FlowCtx { g: inp.geometry, foot: &foot, keep_at_verso: inp.keep_at_verso, figure_lines };
         let para_of = |i: usize| &self.paras[&inp.keys[i].0].value;
         let eligible = |i: usize| {
-            matches!(inp.paragraphs[i].1, Kind::Body) && adjustable(para_of(i), inp.title_paras.contains(&i))
+            matches!(inp.paragraphs[i].1, Kind::Body) && adjustable(para_of(i), inp.fixed_paras.contains(&i))
         };
         let mut elems: Vec<crate::compile::Elem<'_>> = Vec::new();
         let mut para_index: Vec<usize> = Vec::new();
@@ -1941,6 +2012,9 @@ enum Slot<'a> {
     NoFolio,
     /// 浮動体の強制排出（次の要素の前）。
     FloatBarrier,
+    /// 分割禁止のまとまりの始まりと終わり。
+    KeepStart,
+    KeepEnd,
     /// 後ろの全ページに描く重ねて描くものの終わり（名前）。
     OverlayEnd(&'a str),
     /// 重ねて描くもの（次の要素のページ）。

@@ -4,8 +4,8 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, Furiwake, InlineObject, Layer, Length,
-    NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side, WrapSide,
+    Align, Anchor, BlockLines, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, Furiwake, InlineObject,
+    Layer, Length, NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side, WrapSide,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -23,7 +23,7 @@ impl ObjectCommand {
     fn keys(self) -> &'static [&'static str] {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
-            ObjectCommand::Block => &["alt", "name", "lines", "length", "align", "float", "window", "wrap"],
+            ObjectCommand::Block => &["alt", "name", "lines", "height", "length", "align", "float", "window", "wrap"],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
                 "above", "below", "repeat",
@@ -45,6 +45,8 @@ impl ObjectCommand {
 pub(crate) struct ObjectOptions {
     object: Object,
     lines: Option<u32>,
+    /// ブロックの行送り方向の長さ（行取りに切り上げる）。
+    height: Option<Length>,
     length: Option<Length>,
     wrap: ObjectWrap,
     align: Align,
@@ -139,6 +141,7 @@ impl ObjectOptions {
                 "top" => o.place.top = Some(edge(value)?),
                 "bottom" => o.place.bottom = Some(edge(value)?),
                 "width" => o.place.width = Some(parse_length(value)?),
+                "height" if command == ObjectCommand::Block => o.height = Some(parse_length(value)?),
                 "height" => o.place.height = Some(parse_length(value)?),
                 "plane" => {
                     o.layer.plane = match value {
@@ -175,6 +178,9 @@ impl ObjectOptions {
             (_, Some(_)) => return Err("`wrap` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()),
             _ => {}
         }
+        if o.lines.is_some() && o.height.is_some() {
+            return Err("`lines` と `height` は一緒に書けない".into());
+        }
         Ok(o)
     }
 
@@ -192,7 +198,7 @@ impl ObjectOptions {
     pub fn block(self) -> BlockObject {
         BlockObject {
             object: self.object,
-            lines: self.lines.unwrap_or(1),
+            lines: self.height.map_or(BlockLines::Lines(self.lines.unwrap_or(1)), BlockLines::Length),
             length: self.length,
             align: self.align,
             float: self.float,

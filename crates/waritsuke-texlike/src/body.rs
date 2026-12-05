@@ -47,6 +47,10 @@ pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &m
         errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
         b.end_quote();
     }
+    if let Some((at, end)) = b.keep.take() {
+        errors.push(ParseError::new(at, end, "`\\begin{keep}` に対応する `\\end{keep}` がない"));
+        b.blocks.push(Block::KeepEnd);
+    }
     if let Some(t) = &b.title_page {
         errors.push(ParseError::new(t.at, t.end, "`\\begin{titlepage}` に対応する `\\end{titlepage}` がない"));
         if let Err(e) = b.end_title_page() {
@@ -242,8 +246,31 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 b.lists.push(level);
                 return Ok(());
             }
+            if env == "keep" {
+                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "分割禁止のまとまりは引用・注・扉の中に置けない"));
+                }
+                b.end_paragraph();
+                if name == "end" {
+                    if b.keep.take().is_none() {
+                        return Err(ParseError::new(at, sc.pos, "`\\end{keep}` に対応する `\\begin{keep}` がない"));
+                    }
+                    b.blocks.push(Block::KeepEnd);
+                } else {
+                    if b.keep.is_some() {
+                        return Err(ParseError::new(at, sc.pos, "分割禁止のまとまりの中にまとまりは書けない"));
+                    }
+                    b.keep = Some((at, sc.pos));
+                    b.blocks.push(Block::KeepStart);
+                }
+                return Ok(());
+            }
             if env != "quote" {
-                return Err(ParseError::new(at, sc.pos, format!("知らない環境：`{env}`（`quote`・`titlepage`）")));
+                return Err(ParseError::new(
+                    at,
+                    sc.pos,
+                    format!("知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`）"),
+                ));
             }
             if name == "end" {
                 if b.quote.is_none() {
@@ -1229,6 +1256,8 @@ struct Builder {
     pending_label: Option<Inline>,
     /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
     quote: Option<(Quote, usize, usize)>,
+    /// 開いている分割禁止のまとまり（`\begin{keep}` の範囲）。
+    keep: Option<(usize, usize)>,
     /// 書きかけの扉（`\begin{titlepage}`）。
     title_page: Option<OpenTitlePage>,
     /// 注の中身を読んでいる（入れ子の注と、段落でないブロックを禁じる）。

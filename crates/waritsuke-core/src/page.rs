@@ -81,6 +81,9 @@ pub(crate) struct Piece {
     pub figure: bool,
     /// この要素の前で、置き待ちの浮動体をすべて置く（[`crate::Block::FloatBarrier`]）。
     pub flush_floats: bool,
+    /// 分割禁止のまとまり（[`crate::Block::KeepStart`]）の最初の要素なら、まとまり全体の行送り方向の大きさ（段の
+    /// 始まりに置いたとき）。今の段に入らなければ次の段から置く。0 はまとまりの始まりでない。
+    pub keep: Sp,
     /// 行長を決め直せる本文の行（文書全体最適化の対象の段落の行）。決め直せない要素は、回り込む浮動体の占める行を
     /// 飛ばして置く。
     pub adjustable: bool,
@@ -236,6 +239,12 @@ impl<'a> Geometry<'a> {
     /// 基本版面の `n` 行分の行送り方向の大きさ（行取りの領域）。
     pub fn block_extent(&self, n: usize) -> Sp {
         Sp(self.pitch.0 * (n.max(1) as i64 - 1)) + self.ja_size
+    }
+
+    /// 行送り方向の長さ `extent` が収まる最小の行取りの行数（[`Self::block_extent`] の逆。1 以上）。
+    pub fn lines_for(&self, extent: Sp) -> usize {
+        let rest = (extent - self.ja_size).0.max(0);
+        1 + (rest + self.pitch.0 - 1) as usize / self.pitch.0.max(1) as usize
     }
 
     /// 版面の行数（ページなしのモードでは区画の行数）。
@@ -462,6 +471,16 @@ impl<'a> Geometry<'a> {
         if piece.on_grid { Sp((s.0 + self.pitch.0 - 1).div_euclid(self.pitch.0.max(1)) * self.pitch.0) } else { s }
     }
 
+    /// 要素の並びを段の始まりから続けて置いたときの、行送り方向の大きさ（浮動体は流れの外なので数えない）。
+    pub fn run_extent(&self, pieces: &[Piece]) -> Sp {
+        let mut end: Option<Sp> = None;
+        for p in pieces.iter().filter(|p| p.float.is_none()) {
+            let start = end.map_or(Sp::ZERO, |e| self.after(e, p));
+            end = Some(start + p.extent);
+        }
+        end.unwrap_or(Sp::ZERO)
+    }
+
     /// 本文の一行の要素。
     fn body_line(&self) -> Piece {
         Piece {
@@ -476,6 +495,7 @@ impl<'a> Geometry<'a> {
             float: None,
             figure: false,
             flush_floats: false,
+            keep: Sp::ZERO,
             adjustable: false,
         }
     }
@@ -642,6 +662,13 @@ impl PageState {
         }
         if piece.push && self.end.is_some() {
             self.next_column(cx, !piece.keep_with_body, out.as_deref_mut());
+        }
+        // 分割禁止のまとまり：今の段に入らなければ次の段から（段より長ければ送らない）。
+        if piece.keep > Sp::ZERO && self.end.is_some() && piece.keep <= capacity {
+            let start = self.start_of(cx, &piece);
+            if start + piece.keep > capacity - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx) {
+                self.next_column(cx, true, out.as_deref_mut());
+            }
         }
         let all: Vec<(usize, usize)> =
             notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))).collect();

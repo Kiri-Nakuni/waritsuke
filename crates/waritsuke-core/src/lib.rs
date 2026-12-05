@@ -37,8 +37,8 @@ pub use display::{
     PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole, Wave,
 };
 pub use doc::{
-    Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Float, FloatArea, Furiwake, Heading,
-    HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign,
+    Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Document, Edge, Float, FloatArea, Furiwake,
+    Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign,
     LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay,
     PageBreak, PageRef, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
     ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage,
