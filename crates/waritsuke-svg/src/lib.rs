@@ -124,6 +124,9 @@ pub fn regions_svg(pages: &[&Page]) -> String {
                 Region::TextBlock => "textblock".to_string(),
                 Region::Column(n) => format!("column{}", n + 1),
                 Region::Folio(n) => format!("folio{}", n + 1),
+                Region::Notes(n) => format!("notes{}", n + 1),
+                Region::Parallel(k) => format!("{k:?}").to_lowercase() + "s",
+                Region::Named(n) => n.clone(),
                 _ => format!("{region:?}"),
             };
             let color = ["#888", "#d33", "#36c", "#393", "#c6c"][k % 5];

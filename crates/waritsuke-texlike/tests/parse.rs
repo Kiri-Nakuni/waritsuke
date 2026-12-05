@@ -915,7 +915,14 @@ fn objects() {
         }
     );
     assert!(t("\\overlay[left=paper.left, right=paper.right, width=3mm]{a.png}").is_err());
-    assert!(t("\\overlay[left=map.left]{a.png}").is_err());
+    // 領域の名前でなければ、飾りが公開した領域。注の領域。
+    let d = doc(&format!(
+        "{FRONT}\\overlay[left=map.left, width=1zw, anchor=notes1]{{a.png}}\\overlay[anchor=sidenotes]{{b.png}}本文"
+    ));
+    let [Block::Overlay(a), Block::Overlay(b), ..] = &d.blocks[..] else { panic!("{:?}", d.blocks) };
+    assert_eq!(a.place.left.as_ref().map(|e| &e.region), Some(&Region::Named("map".into())));
+    assert_eq!(a.anchor, Anchor::Region(Region::Notes(0)));
+    assert_eq!(b.anchor, Anchor::Region(Region::Parallel(waritsuke_core::NoteKind::Sidenote)));
     assert!(t("\\overlay[left=paper.middle]{a.png}").is_err());
 }
 

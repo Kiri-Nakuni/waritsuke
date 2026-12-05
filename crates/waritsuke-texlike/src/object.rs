@@ -4,8 +4,8 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Furiwake, InlineObject, Layer, Length, Object, ObjectWrap,
-    Overlay, Placement, Plane, Region, Scaled, Side,
+    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Furiwake, InlineObject, Layer, Length, NoteKind, Object,
+    ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -159,7 +159,8 @@ impl ObjectOptions {
     }
 }
 
-/// `anchor` の値：`paper`・`textblock`・`column<n>`・`folio<n>`（1 始まり）か、外部オブジェクトの名前。
+/// `anchor` の値：`paper`・`textblock`・`column<n>`・`folio<n>`・`notes<n>`（1 始まり）・`headnotes`・`sidenotes`・
+/// `footnotes`（並列注の領域）か、外部オブジェクトの名前（その名前のオブジェクトがなければ、飾りが公開した領域）。
 fn anchor(value: &str) -> Result<Anchor, String> {
     let numbered = |prefix: &str| -> Option<Result<u32, String>> {
         let n = value.strip_prefix(prefix)?;
@@ -172,11 +173,16 @@ fn anchor(value: &str) -> Result<Anchor, String> {
         "" => return Err("`anchor` が空".into()),
         "paper" => Region::Paper,
         "textblock" => Region::TextBlock,
+        "headnotes" => Region::Parallel(NoteKind::Headnote),
+        "sidenotes" => Region::Parallel(NoteKind::Sidenote),
+        "footnotes" => Region::Parallel(NoteKind::Footnote),
         _ => {
             if let Some(n) = numbered("column") {
                 Region::Column(n?)
             } else if let Some(n) = numbered("folio") {
                 Region::Folio(n?)
+            } else if let Some(n) = numbered("notes") {
+                Region::Notes(n?)
             } else {
                 return Ok(Anchor::Object(value.into()));
             }
@@ -189,8 +195,11 @@ fn edge(value: &str) -> Result<Edge, String> {
     let bad =
         || format!("位置は `領域.辺` か `領域.辺±長さ`（辺は `left`・`right`・`top`・`bottom`・`center`）：`{value}`");
     let (region, rest) = value.split_once('.').ok_or_else(bad)?;
-    let Anchor::Region(region) = anchor(region)? else {
-        return Err(format!("位置の基準は領域（`paper`・`textblock`・`column<n>`・`folio<n>`）：`{value}`"));
+    // 領域の名前でなければ、飾りが公開した領域（オブジェクトの辺は指せない）。
+    let region = match anchor(region)? {
+        Anchor::Region(r) => r,
+        Anchor::Object(name) => Region::Named(name),
+        _ => return Err(format!("位置の基準は領域：`{value}`")),
     };
     let cut = rest.find(['+', '-']).unwrap_or(rest.len());
     let side = match &rest[..cut] {

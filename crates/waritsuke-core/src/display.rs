@@ -130,7 +130,7 @@ impl Page {
 }
 
 /// ページの領域。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum Region {
@@ -142,6 +142,14 @@ pub enum Region {
     Column(u32),
     /// 組み込みのノンブル（[`crate::Pagination::folio_marks`] の何番目か）の字の枠。置かないページにはない。
     Folio(u32),
+    /// 段（0 始まり）の末尾の注の領域（横組の脚注、縦組の傍注。区切りの罫から段の末尾まで）。注を置いた段にだけ
+    /// ある。
+    Notes(u32),
+    /// 本文と並ぶ並列注の領域（縦組の頭注・脚注、横組の傍注。[`crate::NoteSettings`] の領域の設定から決まる）。
+    /// 領域を設けた注の種類だけある。
+    Parallel(crate::NoteKind),
+    /// 飾りが名前を付けて公開した領域（柱など。[`crate::Canvas::region`]）。
+    Named(String),
 }
 
 /// ページの本の中の位置。

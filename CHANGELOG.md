@@ -41,8 +41,11 @@
 - `Engine::clear_caches`。エンジンは組版のたびに、使わなかったフォントも捨てる（今までは段落と行分割だけ）。
 - `Settings::new(fonts, direction, page)`（既定のない値だけを受け取る）、`TcyPart::text`・`Ruby::base_text`、`Length` の
   符号の反転（`-length`）。
-- ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
-- テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
+- ページの領域 `Region`（紙、基本版面、段、ノンブル、段の末尾の注の領域 `Notes`、並列注の領域 `Parallel`、飾りが
+  `Canvas::region` で公開した領域 `Named`）と `Page::region`・`PageInfo::region`。`Anchor::Object` の名前のオブジェクトが
+  なければ、その名前の公開した領域に重ねて描く。
+- テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。領域の名前は
+  `paper`・`textblock`・`column<n>`・`folio<n>`・`notes<n>`・`headnotes`・`sidenotes`・`footnotes`、ほかは公開した領域。
 - Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前、外部オブジェクトの箱の枠を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。
 - SVG の出力：外部オブジェクトを `<image>` で描く。ページの領域の確認用の図 `regions_svg` と `waritsuke-render --regions`。
 

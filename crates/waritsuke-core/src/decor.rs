@@ -210,6 +210,9 @@ impl Text {
     }
 }
 
+/// 飾りが置いた外部オブジェクトの、`items` の中の番号と名前と重なりの指定。
+pub(crate) type PlacedObject = (usize, Option<String>, Layer);
+
 /// ページの飾りを描く先（[`crate::Page::decorations`]）。座標はページの座標（左上が原点、単位 sp）。
 pub struct Canvas<'a> {
     s: &'a Settings,
@@ -217,7 +220,9 @@ pub struct Canvas<'a> {
     latin_ex: Sp,
     items: &'a mut Vec<DisplayItem>,
     /// 置いた外部オブジェクトの、`items` の中の番号と名前と重なりの指定（深さは後で決める）。
-    layers: Vec<(usize, Option<String>, Layer)>,
+    layers: Vec<PlacedObject>,
+    /// 名前を付けて公開した領域（[`Canvas::region`]）。
+    regions: Vec<(String, Rect)>,
 }
 
 impl<'a> Canvas<'a> {
@@ -227,12 +232,20 @@ impl<'a> Canvas<'a> {
         latin_ex: Sp,
         items: &'a mut Vec<DisplayItem>,
     ) -> Canvas<'a> {
-        Canvas { s, fonts, latin_ex, items, layers: Vec::new() }
+        Canvas { s, fonts, latin_ex, items, layers: Vec::new(), regions: Vec::new() }
     }
 
-    /// 置いた外部オブジェクトの、番号と名前と重なりの指定。
-    pub(crate) fn into_layers(self) -> Vec<(usize, Option<String>, Layer)> {
-        self.layers
+    /// 置いた外部オブジェクトの、番号と名前と重なりの指定と、公開した領域。
+    pub(crate) fn finish(self) -> (Vec<PlacedObject>, Vec<(String, Rect)>) {
+        (self.layers, self.regions)
+    }
+
+    /// このページの領域 `rect` を、名前 `name` で公開する（柱を置いた場所など）。[`Region::Named`] として
+    /// [`crate::Page::regions`] に入り、文書の重ねて描くもの（[`crate::Anchor`]・[`crate::Edge`]）から指せる。
+    /// 同じ名前を二度公開すれば、後のもの。
+    pub fn region(&mut self, name: &str, rect: Rect) {
+        self.regions.retain(|(n, _)| n != name);
+        self.regions.push((name.to_owned(), rect));
     }
 
     /// 外部オブジェクト（柱の画像など）を `rect` に置く。重なりの順は、そのページの文書の重ねて描くものの

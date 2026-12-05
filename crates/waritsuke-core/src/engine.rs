@@ -10,7 +10,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::decor::{Canvas, Decorate, HeadingMark, PageInfo};
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rect, Rotation, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rect, Region, Rotation, RunRole,
 };
 use crate::doc::{
     Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
@@ -764,7 +764,12 @@ impl Engine {
             }
         }
         // 脚注の区切りの罫（行長の 1/3、段の行頭に揃える）と、脚注の行（本文の後ろ。文字の選択は表示リストの順）。
+        // 罫から段の末尾までを、段の末尾の注の領域（`Region::Notes`）として公開する。
+        let mut note_regions: Vec<Vec<(Region, Rect)>> = vec![Vec::new(); items_of.len()];
+        let capacity = geometry.block_extent(geometry.lines_per_page());
         for &Placed { page, column, start } in &paginated.foot_rules {
+            let area = geometry.area(page, column, start, capacity - start, Sp::ZERO, geometry.measure());
+            note_regions[page].push((Region::Notes(column as u32), area));
             let (x, y) = geometry.line_origin(page, column, start);
             let (len, thick) = (Sp(geometry.measure().0 / 3), foot.rule);
             let rect = match s.direction {
@@ -814,7 +819,8 @@ impl Engine {
                 }
             };
             let page = match &o.anchor {
-                crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(p, _)| p),
+                // その名前のオブジェクトがなければ、飾りが公開した領域（どのページにもあるとみなす）。
+                crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(p, _)| p).or_else(|| page_of(n)),
                 _ => page_of(n),
             };
             match page {
@@ -839,6 +845,7 @@ impl Engine {
             let (width, height) = geometry.page_size(used[page_no]);
             let (place, folio) = (geometry.place(page_no), geometry.folio(page_no));
             let mut regions = geometry.regions(page_no);
+            regions.append(&mut note_regions[page_no]);
             let mut layers: Vec<(bool, usize, Option<String>, crate::Layer)> = Vec::new();
             if let (Some(place), Some(text_block), Some((pw, ph, pagination))) =
                 (place, geometry.text_block(page_no), geometry.paper())
@@ -868,13 +875,17 @@ impl Engine {
                     headings: &headings,
                 };
                 decorate.decorate(&info, &mut canvas);
-                layers.extend(canvas.into_layers().into_iter().map(|(i, name, l)| (true, i, name, l)));
+                let (decor_layers, named_regions) = canvas.finish();
+                layers.extend(decor_layers.into_iter().map(|(i, name, l)| (true, i, name, l)));
+                regions.extend(named_regions.into_iter().map(|(n, r)| (Region::Named(n), r)));
             }
             // 文書の重ねて描くもの（本文の後ろに足す）。
             for o in &overlays_of[page_no] {
                 let rect = match &o.anchor {
                     crate::Anchor::Region(r) => regions.iter().find(|(k, _)| k == r).map(|(_, rect)| *rect),
-                    crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(_, rect)| rect),
+                    crate::Anchor::Object(name) => named.get(name.as_str()).map(|&(_, rect)| rect).or_else(|| {
+                        regions.iter().find(|(k, _)| matches!(k, Region::Named(n) if n == name)).map(|(_, r)| *r)
+                    }),
                 };
                 let Some(rect) = rect else {
                     diagnostics.push(Diagnostic {

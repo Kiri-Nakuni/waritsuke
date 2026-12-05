@@ -275,6 +275,14 @@ impl<'a> Geometry<'a> {
         for c in 0..self.columns {
             out.push((Region::Column(c as u32), self.area(page_no, c, Sp::ZERO, capacity, Sp::ZERO, self.measure)));
         }
+        for &(kind, len) in &self.parallel.areas {
+            let (a, b) = self.origin_at(page_no, self.parallel_offset(kind, page_no), Sp::ZERO);
+            let rect = match self.direction {
+                Direction::Yoko => Rect { x: a, y: b, width: len, height: capacity },
+                Direction::Tate => Rect { x: b - capacity, y: a, width: capacity, height: len },
+            };
+            out.push((Region::Parallel(kind), rect));
+        }
         out
     }
 
@@ -298,15 +306,19 @@ impl<'a> Geometry<'a> {
 
     /// 並列注の領域の行の、行頭と中心線の位置（[`Geometry::line_origin`] と同じ形）。
     pub fn parallel_origin(&self, kind: NoteKind, page_no: usize, center: Sp) -> (Sp, Sp) {
+        self.origin_at(page_no, self.parallel_offset(kind, page_no), center)
+    }
+
+    /// 並列注の領域の行頭の、版面の行頭からの距離。
+    fn parallel_offset(&self, kind: NoteKind, page_no: usize) -> Sp {
         let p = &self.parallel;
         let len = p.areas.iter().find(|a| a.0 == kind).map_or(Sp::ZERO, |a| a.1);
-        let offset = match (self.at_line_start(kind, page_no), p.area) {
+        match (self.at_line_start(kind, page_no), p.area) {
             (true, ParallelArea::TextBlock) => Sp::ZERO,
             (true, ParallelArea::Margin) => -(len + p.gap),
             (false, ParallelArea::TextBlock) => self.full_span - len,
             (false, ParallelArea::Margin) => self.full_span + p.gap,
-        };
-        self.origin_at(page_no, offset, center)
+        }
     }
 
     /// 並列注の領域が、ページ `page_no` の行頭の側（縦組の天、横組の左）にあるか。

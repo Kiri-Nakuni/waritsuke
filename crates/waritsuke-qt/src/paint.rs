@@ -199,6 +199,9 @@ pub fn page_regions(page: &Page, scale: f64) -> Vec<PaintRegion> {
                 Region::TextBlock => "textblock".to_string(),
                 Region::Column(n) => format!("column{}", n + 1),
                 Region::Folio(n) => format!("folio{}", n + 1),
+                Region::Notes(n) => format!("notes{}", n + 1),
+                Region::Parallel(k) => format!("{k:?}").to_lowercase() + "s",
+                Region::Named(n) => n.clone(),
                 _ => format!("{region:?}"),
             };
             let label = format!("{name}  ({:.1}, {:.1}) {:.1}×{:.1} mm", mm(r.x), mm(r.y), mm(r.width), mm(r.height));

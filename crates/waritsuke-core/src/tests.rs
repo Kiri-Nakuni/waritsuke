@@ -2235,6 +2235,11 @@ fn footnotes() {
     assert!(size_note < size_body && y_note > y_body + Sp(60 * pt), "版面の末尾に置く：{y_note:?}");
     assert_eq!(rules(&l, 0), 1);
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    // 罫から段の末尾までが注の領域。脚注はその中、本文はその外。
+    let notes = l.pages[0].region(crate::Region::Notes(0)).expect("注の領域");
+    let block = l.pages[0].region(crate::Region::TextBlock).unwrap();
+    assert_eq!((notes.x, notes.width, notes.y + notes.height), (block.x, block.width, block.y + block.height));
+    assert!(notes.y < y_note && y_body < notes.y, "{notes:?}");
 
     // 長い脚注（7 行）：入るだけ（6 行）を置き、残りを次のページに回す。
     let long = format!("乙{}終", "あ".repeat(64));
@@ -2384,6 +2389,10 @@ fn parallel_notes() {
     let (left, right) = body_span(&l, true);
     assert!(right - left > Sp(180 * pt), "{left:?} {right:?}");
     assert!(glyph_of(&l, "甲").1 > Sp(20 * pt + 200 * pt), "版面の外");
+    // 傍注の領域：版面の右の外、注の字はその中。
+    let area = l.pages[0].region(crate::Region::Parallel(NoteKind::Sidenote)).expect("傍注の領域");
+    let x = glyph_of(&l, "甲").1;
+    assert!(area.x <= x && x < area.x + area.width && (area.width - Sp(5 * 8 * pt)).0.abs() < pt, "{area:?} {x:?}");
 
     // 縦組：頭注は天（本文の上）、脚注は地（本文の下）。
     let mut s = settings(f, Direction::Tate, 20);
@@ -2403,6 +2412,12 @@ fn parallel_notes() {
     let (top_body, bottom_body) = body_span(&l, false);
     assert!(glyph_of(&l, "甲").2 < top_body, "頭注は本文の上");
     assert!(glyph_of(&l, "乙").2 > bottom_body, "脚注は本文の下");
+    // 頭注・脚注の領域：注の字（の上端）はその中。
+    for (kind, ch) in [(NoteKind::Headnote, "甲"), (NoteKind::Footnote, "乙")] {
+        let area = l.pages[0].region(crate::Region::Parallel(kind)).expect("並列注の領域");
+        let y = glyph_of(&l, ch).2;
+        assert!(area.y <= y && y < area.y + area.height, "{kind:?} {area:?} {y:?}");
+    }
 }
 
 /// 行間の合印が行頭より前へはみ出すなら、合印の先頭を行頭に揃える（JLReq §4.2.3）。
@@ -2608,11 +2623,13 @@ fn regions_and_overlays() {
         Block::Paragraph(para_of(vec![text("二")])),
     ];
     let doc = Document { settings: s, blocks };
-    // 飾り：ノンブルの枠に下に重ねる。
+    // 飾り：ノンブルの枠に下に重ねる。紙の左上の隅を `corner` として公開する。
+    let corner = Rect { x: Sp(0), y: Sp(0), width: Sp(5 * 65536), height: Sp(5 * 65536) };
     let deco = |page: &PageInfo<'_>, canvas: &mut Canvas<'_>| {
         if let Some(r) = page.region(Region::Folio(0)) {
             canvas.object(&obj("folio-bg", None), r, Layer { plane: Plane::Under, ..Layer::default() });
         }
+        canvas.region("corner", corner);
     };
     let l = Engine::new().layout_with(&doc, Mode::Preview { focus: None }, &deco);
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -2638,6 +2655,21 @@ fn regions_and_overlays() {
     assert_eq!(order, ["bg@-2", "folio-bg@-1", "二", "2", "frame@1", "top@2"], "{order:?}");
     // 1 ページ目には文書の重ねるものはない（飾りのものだけ）。
     assert_eq!(l.pages[0].all_items().filter(|i| matches!(i, DisplayItem::Object(_))).count(), 1);
+    assert_eq!(l.pages[0].region(Region::Named("corner".into())), Some(corner));
+
+    // オブジェクトの名前でなければ、飾りが公開した領域に重ねる。
+    let blocks = vec![
+        overlay("mark", None, Anchor::Object("corner".into()), Plane::Over, &[]),
+        Block::Paragraph(para_of(vec![text("一")])),
+    ];
+    let doc = Document { settings: doc.settings, blocks };
+    let l = Engine::new().layout_with(&doc, Mode::Preview { focus: None }, &deco);
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let mark = l.pages[0].all_items().find_map(|i| match i {
+        DisplayItem::Object(o) if o.key == "mark" => Some(o.rect),
+        _ => None,
+    });
+    assert_eq!(mark, Some(corner));
 }
 
 /// ブロックの外部オブジェクト：行取りの行数を占め、行長の中で揃える。名前の付いた箱に重ねて描ける。扉の中にも

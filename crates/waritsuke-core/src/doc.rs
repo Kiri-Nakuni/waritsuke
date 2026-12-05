@@ -186,7 +186,7 @@ impl Placement {
         len: impl Fn(Length) -> crate::Sp,
     ) -> Result<crate::Rect, crate::Region> {
         let at = |e: &Edge, horizontal: bool| -> Result<crate::Sp, crate::Region> {
-            let r = regions.iter().find(|(k, _)| *k == e.region).map(|(_, r)| *r).ok_or(e.region)?;
+            let r = regions.iter().find(|(k, _)| *k == e.region).map(|(_, r)| *r).ok_or_else(|| e.region.clone())?;
             let v = match (e.side, horizontal) {
                 (Side::Left, _) => r.x,
                 (Side::Right, _) => r.x + r.width,
@@ -697,6 +697,7 @@ pub struct Note {
 
 /// 注の種類（JLReq §4.2.1）。置き場所は組方向で決まる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum NoteKind {
     /// 脚注：横組はページ（段）の地側（§4.2.5）、縦組は版面の地側の注の領域（§4.2.7）。
     Footnote,
