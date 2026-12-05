@@ -36,6 +36,10 @@ pub enum Mode {
     /// コンパイル：文書全体最適化。本文の段落の行分割と、ページ・段への割り付けを一緒に決める（[`crate::compile`]
     /// の説明）。見出し・引用・注・中扉の中の段落・回り込ませる行・タブのある段落の行分割は段落最適化のまま。
     /// ページなしのモードでは段落最適化と同じ。
+    ///
+    /// プレビューよりずっと重い（文書の長さ・浮動体・参照の費用（[`crate::Reference`]）で時間とメモリが増える）。
+    /// 孤立行・空き行・浮動体の位置に余程こだわるのでなければ勧めない。位置に依存する文言だけなら、プレビューの
+    /// 組み直し（[`crate::Relayout`]、振動したら打ち切る `stop_on_cycle`）で足りることが多い。
     Compile,
 }
 
@@ -54,6 +58,7 @@ pub struct Engine {
     generation: u64,
     /// 文書全体最適化の罰（作るときに決める）。
     penalties: crate::CompilePenalties,
+    relayout: crate::Relayout,
 }
 
 struct Cached<T> {
@@ -70,6 +75,11 @@ impl Engine {
     /// 文書全体最適化の罰を `penalties` にしたエンジン。罰は作った後には変えられない。
     pub fn with_penalties(penalties: crate::CompilePenalties) -> Engine {
         Engine { penalties, ..Engine::default() }
+    }
+
+    /// ページ参照・位置に依存する文言の組み直しの打ち切り方を `relayout` にする（[`Engine::layout_with`]）。
+    pub fn set_relayout(&mut self, relayout: crate::Relayout) {
+        self.relayout = relayout;
     }
 
     /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
@@ -89,8 +99,9 @@ impl Engine {
     ///
     /// ページ参照（[`crate::PageRef`]）・位置に依存する文言（[`crate::PlaceRef`]）のある文書は、組んだ結果のアンカーの
     /// 位置から番号の字と文言を決めて組み直す。ページ参照の箱の幅は番号によらないので、組み方は変わらない。文言の
-    /// 幅が変われば組み方も変わりうるので、決め直した文言が前と同じになるまで、組み直すのは三度まで（文言を選び
-    /// 直すのは二度まで）。最後の結果から決めた文言が組んだ文言と違えば、診断を返す。
+    /// 幅が変われば組み方も変わりうるので、決め直した文言が前と同じになるまで組み直す。回数の上限と、振動（前に
+    /// 組んだ文言に戻る）したときに打ち切るかは [`crate::Relayout`]（既定は三度まで、打ち切らない）。最後の結果から
+    /// 決めた文言が組んだ文言と違えば、診断を返す。
     pub fn layout_with(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
         if !has_unresolved_refs(doc) {
             return self.layout_once(doc, mode, decorate);
@@ -98,14 +109,27 @@ impl Engine {
         let mut current = doc.clone();
         let mut layout = self.layout_once(&current, mode, decorate);
         let mut missing = Vec::new();
-        for _ in 0..3 {
+        // 振動を見つけるための、組んだ組版と、それを組んだ文言。
+        let mut history: Vec<(Vec<Option<String>>, Layout)> = Vec::new();
+        let mut cycled = false;
+        for _ in 0..self.relayout.passes {
             missing.clear();
+            let used = ref_texts(&mut current);
             if !resolve_refs(&mut current, &layout, &mut missing) {
                 break;
             }
+            if self.relayout.stop_on_cycle {
+                let chosen = ref_texts(&mut current);
+                history.push((used, layout));
+                if let Some(k) = history.iter().position(|(t, _)| *t == chosen) {
+                    layout = history.swap_remove(k).1;
+                    cycled = true;
+                    break;
+                }
+            }
             layout = self.layout_once(&current, mode, decorate);
         }
-        let unsettled = resolve_refs(&mut current.clone(), &layout, &mut Vec::new());
+        let unsettled = cycled || resolve_refs(&mut current.clone(), &layout, &mut Vec::new());
         missing.sort();
         missing.dedup();
         for (kind, name) in missing {
@@ -119,7 +143,12 @@ impl Engine {
             layout.diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Input,
                 source: SourceSpan::default(),
-                message: "位置に依存する文言が定まらない（選んだ文言で組むと、参照先の位置が変わる）".into(),
+                message: if cycled {
+                    "位置に依存する文言が振動するので、組み直しを打ち切った（選んだ文言で組むと、参照先の位置が変わる）"
+                } else {
+                    "位置に依存する文言が定まらない（選んだ文言で組むと、参照先の位置が変わる）"
+                }
+                .into(),
             });
         }
         layout
@@ -1462,6 +1491,17 @@ fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static
         }
     });
     changed
+}
+
+/// 文書のページ参照の番号の字と位置に依存する文言（[`visit_inlines`] の順）。
+fn ref_texts(doc: &mut Document) -> Vec<Option<String>> {
+    let mut texts = Vec::new();
+    visit_inlines(doc, &mut |k| match k {
+        InlineKind::PageRef(r) => texts.push(r.text.clone()),
+        InlineKind::PlaceRef(r) => texts.push(r.text.clone()),
+        _ => {}
+    });
+    texts
 }
 
 /// 解決していないページ参照があるか（[`visit_inlines`] と同じ範囲を、書き換えずに調べる）。

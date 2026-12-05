@@ -791,6 +791,23 @@ pub struct FigureLines {
     pub penalty: u32,
 }
 
+/// ページ参照・位置に依存する文言の組み直し（[`crate::Engine::layout_with`]）の打ち切り方。組み直しは文書の
+/// 設定によらないので、エンジンに持たせる（[`crate::Engine::set_relayout`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Relayout {
+    /// 組み直す回数の上限（最初の組版を除く）。既定は 3。
+    pub passes: u8,
+    /// 振動したら打ち切るか：決め直した文言が、前に組んだどれかの組版の文言と同じになったら、組み直さずにその
+    /// 組版を返す（文言は定まっていないので診断を足す）。`false` なら上限まで組み直す。既定は `false`。
+    pub stop_on_cycle: bool,
+}
+
+impl Default for Relayout {
+    fn default() -> Relayout {
+        Relayout { passes: 3, stop_on_cycle: false }
+    }
+}
+
 /// 文書全体最適化（[`crate::Mode::Compile`]）の罰。エンジンを作るときに決め（[`crate::Engine::with_penalties`]）、
 /// 文書の設定からは変えない。値は行の費用（段落最適化の demerits：調整のない行で 100、悪い行で 1 万程度）と同じ
 /// 尺度。既定は [`CompileStyle::Loose`]。

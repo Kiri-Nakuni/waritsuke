@@ -64,6 +64,10 @@
   外部オブジェクト）の見開きの差ごとの費用 `by_spread`（窓の外には置かない）と、参照先のページの偶奇の費用 `side`
   を課す。同時にぶら下がる参照の数は `CompilePenalties::dangling` まで（既定 2）。満たす組み方がなければ参照の
   費用を除いて組む。プレビューと、参照のない文書の組み方は変わらない。
+- 組み直しの打ち切り方 `Relayout`（`Engine::set_relayout`）：ページ参照・位置に依存する文言の組み直しの回数の上限
+  `passes`（既定 3、これまでと同じ）と、振動（決め直した文言が前に組んだ文言に戻る）したら打ち切ってその組版を
+  返す `stop_on_cycle`（既定 `false`）。打ち切ったときは診断を返す。`Mode::Compile` と `Reference` の説明に、
+  重いので余程こだわるのでなければ勧めない旨を書いた。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

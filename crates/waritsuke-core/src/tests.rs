@@ -4314,3 +4314,51 @@ fn reference_costs() {
     assert!(far(true) >= 4);
     assert_eq!(far(true), far(false));
 }
+
+/// 組み直しの打ち切り（[`crate::Relayout`]）：同じページなら長い文言、次のページなら短い文言を選ぶと、長い文言で
+/// 図が次のページへ出て、短い文言で戻るので振動する。`stop_on_cycle` なら振動を見つけて打ち切る。
+#[test]
+fn relayout_stops_on_cycle() {
+    use crate::{Align, BlockObject, PlaceRef, Relayout};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let r = PlaceRef {
+        name: "r".into(),
+        target: "fig".into(),
+        before: "上".into(),
+        after: "下".repeat(5),
+        spread_before: None,
+        spread_after: None,
+        earlier: None,
+        later: Some("次".into()),
+        text: None,
+    };
+    let place = Inline { kind: InlineKind::PlaceRef(r), source: SourceSpan::default(), style: Default::default() };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 6 + 7)), place])),
+        Block::Object(BlockObject {
+            object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+            lines: crate::BlockLines::Lines(1),
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+    ];
+    let doc = Document { settings: s, blocks };
+    let messages = |stop_on_cycle| {
+        let mut e = Engine::new();
+        e.set_relayout(Relayout { passes: 3, stop_on_cycle });
+        let l = e.layout(&doc, Mode::Preview { focus: None });
+        l.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n")
+    };
+    assert!(messages(false).contains("定まらない"), "{}", messages(false));
+    assert!(messages(true).contains("振動"), "{}", messages(true));
+}
