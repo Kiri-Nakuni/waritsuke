@@ -50,6 +50,9 @@
   テスト用の記法の `float=spread`。
 - 浮動体の窓 `Float::window` を守る：置き待ちの天地・回り込む浮動体が窓の最後の見開きまで来たら、本文より先に段を
   進めて置く（浮動体が混み合う文書の割り付けが変わる）。
+- 天地の浮動体の版面の辺からの位置 `Float::offset`（`FloatOffset`：天地の辺から・寄せた側の辺から。JLReq §4.3.5）。
+  負なら版面の外（裁ち切りの側）へずらし、本文の避ける範囲もずらした分だけ変わる。テスト用の記法の
+  `headoffset`・`sideoffset`。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

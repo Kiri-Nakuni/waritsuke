@@ -644,8 +644,9 @@ impl Engine {
                                 geometry.lines_for(para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex))
                             }
                         };
+                        let (head_off, side_off) = float_offset(o, s, latin_ex);
                         pieces.push(Piece {
-                            extent: geometry.block_extent(lines),
+                            extent: (geometry.block_extent(lines) + head_off).max(Sp::ZERO),
                             figure: o.float.is_none(),
                             float: o.float.map(|f| crate::page::FloatSpec {
                                 area: f.area,
@@ -654,7 +655,8 @@ impl Engine {
                                 // 回り込むとき行から削る長さ：浮動体の長さ（既定は行長の半分）と全角の空き。
                                 cut: o.length.map_or(geometry.measure().half(), |l| {
                                     para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex)
-                                }) + s.ja_font_size(),
+                                }) + s.ja_font_size()
+                                    + side_off,
                             }),
                             ..body
                         });
@@ -995,13 +997,19 @@ impl Engine {
                         });
                         length = measure;
                     }
+                    // 天地の浮動体の版面の辺からのずれ。要素（`piece.extent`）はずれの分を含むので、図版の行取りは
+                    // それを除いたもの。段の始まりの側にあるか（段の中央より前か）で、ずらす向きを決める。
+                    let (head_off, side_off) = float_offset(o, s, latin_ex);
+                    let cell = piece.extent - head_off;
+                    let at_start = start + piece.extent.half() <= geometry.capacity().half();
+                    let start = if at_start { start + head_off } else { start };
                     let inline = match (wrap, o.align) {
                         // 回り込む浮動体は、行頭か行末の側に寄せる。
                         (Some(f), _) => {
-                            if geometry.wrap_sides(&f, page_no, start == Sp::ZERO).1 {
-                                Sp::ZERO
+                            if geometry.wrap_sides(&f, page_no, at_start).1 {
+                                side_off
                             } else {
-                                measure - length
+                                measure - length - side_off
                             }
                         }
                         (None, crate::Align::Center) => (measure - length).half(),
@@ -1012,9 +1020,9 @@ impl Engine {
                     let (start, extent) = match o.lines {
                         crate::BlockLines::Length(l) => {
                             let h = para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
-                            (start + (piece.extent - h).half(), h)
+                            (start + (cell - h).half(), h)
                         }
-                        crate::BlockLines::Lines(_) => (start, piece.extent),
+                        crate::BlockLines::Lines(_) => (start, cell),
                     };
                     let rect = geometry.area(page_no, column, start, extent, inline, length);
                     if let Some(name) = &o.object.name {
@@ -1361,6 +1369,21 @@ impl Kind<'_> {
             Kind::Quote(q) => q.size,
         };
         if size.0 > 0 { size } else { Scaled::ONE }
+    }
+}
+
+/// ブロックの外部オブジェクトが天地の浮動体なら、版面の辺からのずれ（[`crate::FloatOffset`]）の行送り方向と行の
+/// 方向の長さ。縦組では天地が行の方向、寄せる側が行送り方向。
+fn float_offset(o: &crate::BlockObject, s: &crate::Settings, latin_ex: Sp) -> (Sp, Sp) {
+    use crate::FloatArea::{Bottom, Top, TopOrBottom};
+    let Some(f) = o.float.filter(|f| matches!(f.area, Top | Bottom | TopOrBottom)) else {
+        return (Sp::ZERO, Sp::ZERO);
+    };
+    let r = |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+    let (head, side) = (r(f.offset.head), r(f.offset.side));
+    match s.direction {
+        Direction::Yoko => (head, side),
+        Direction::Tate => (side, head),
     }
 }
 

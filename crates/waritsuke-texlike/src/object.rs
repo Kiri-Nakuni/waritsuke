@@ -4,8 +4,9 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockLines, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, Furiwake, InlineObject,
-    Layer, Length, NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side, WrapSide,
+    Align, Anchor, BlockLines, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, FloatOffset, Furiwake,
+    InlineObject, Layer, Length, NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
+    WrapSide,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -23,7 +24,19 @@ impl ObjectCommand {
     fn keys(self) -> &'static [&'static str] {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
-            ObjectCommand::Block => &["alt", "name", "lines", "height", "length", "align", "float", "window", "wrap"],
+            ObjectCommand::Block => &[
+                "alt",
+                "name",
+                "lines",
+                "height",
+                "length",
+                "align",
+                "float",
+                "window",
+                "wrap",
+                "headoffset",
+                "sideoffset",
+            ],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
                 "above", "below", "repeat",
@@ -57,6 +70,8 @@ pub(crate) struct ObjectOptions {
     float: Option<Float>,
     window: Option<u8>,
     side: Option<WrapSide>,
+    /// 天地の浮動体の版面の辺からのずれ。
+    offset: Option<FloatOffset>,
 }
 
 impl ObjectOptions {
@@ -119,6 +134,8 @@ impl ObjectOptions {
                         _ => return Err(format!("`align` は `start`・`center`・`end` のどれか：`{value}`")),
                     }
                 }
+                "headoffset" => o.offset.get_or_insert_default().head = parse_length(value)?,
+                "sideoffset" => o.offset.get_or_insert_default().side = parse_length(value)?,
                 "float" => {
                     let area = match value {
                         "page" => FloatArea::Page,
@@ -179,6 +196,15 @@ impl ObjectOptions {
         match (&mut o.float, o.side) {
             (Some(f), Some(side)) if !matches!(f.area, FloatArea::Page | FloatArea::Spread) => f.wrap = Some(side),
             (_, Some(_)) => return Err("`wrap` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()),
+            _ => {}
+        }
+        match (&mut o.float, o.offset) {
+            (Some(f), Some(off)) if !matches!(f.area, FloatArea::Page | FloatArea::Spread) => f.offset = off,
+            (_, Some(_)) => {
+                return Err(
+                    "`headoffset`・`sideoffset` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()
+                );
+            }
             _ => {}
         }
         if o.lines.is_some() && o.height.is_some() {

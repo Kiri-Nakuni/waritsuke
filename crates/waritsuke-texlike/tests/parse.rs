@@ -1128,7 +1128,16 @@ fn float_options() {
     let d = doc(&format!("{FRONT}\\blockobject[float=spread, window=2, height=50mm]{{s.png}}"));
     let [Block::Object(o)] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
     assert_eq!(o.float, Some(Float { area: FloatArea::Spread, window: 2, ..Float::default() }));
-    for bad in ["\\blockobject[float=spread, wrap=left]{s.png}", "\\blockobject[float=side]{s.png}"] {
+    let d = doc(&format!("{FRONT}\\blockobject[float=top, wrap=foreedge, headoffset=-3mm, sideoffset=1mm]{{s.png}}"));
+    let [Block::Object(o)] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
+    let off = o.float.expect("浮動体").offset;
+    assert!(matches!((off.head, off.side), (Length::Abs(h), Length::Abs(s)) if h.0 < 0 && s.0 > 0), "{off:?}");
+    for bad in [
+        "\\blockobject[float=spread, wrap=left]{s.png}",
+        "\\blockobject[float=side]{s.png}",
+        "\\blockobject[float=page, headoffset=1mm]{s.png}",
+        "\\blockobject[headoffset=1mm]{s.png}",
+    ] {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }

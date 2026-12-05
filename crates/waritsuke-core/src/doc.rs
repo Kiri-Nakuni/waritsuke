@@ -149,12 +149,25 @@ pub struct Float {
     /// 浮動体の字詰め方向の長さは [`BlockObject::length`]（`None` は行長の半分）、本文との空きは本文の字の大きさの
     /// 全角。回り込む行の行長が行長の 1/4 か 9 字より短くなるなら、その行には本文を置かない（JLReq §4.3.3）。
     pub wrap: Option<WrapSide>,
+    /// 天地の浮動体の、版面の辺からの位置（JLReq §4.3.5 の絶対位置指定）。全面・見開きの浮動体には効かない。
+    pub offset: FloatOffset,
 }
 
 impl Default for Float {
     fn default() -> Float {
-        Float { area: FloatArea::TopOrBottom, window: 1, wrap: None }
+        Float { area: FloatArea::TopOrBottom, window: 1, wrap: None, offset: FloatOffset::default() }
     }
+}
+
+/// 天地の浮動体を、接する版面の辺からずらす長さ。正なら版面の内側へ、負なら外側（裁ち切りの側）へずらす。本文が
+/// 避ける範囲もずらした分だけ変わる（内側へずらせば広く、外側へずらせば狭く）。長さの `zw` は本文の和文の字の
+/// 大きさ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FloatOffset {
+    /// 天か地の辺から。浮動体が段の天・地の端にあるときに効く（前の天の浮動体の後ろに積んだものにはずれだけが効く）。
+    pub head: Length,
+    /// 寄せた側の辺（[`Float::wrap`] の左右・小口・のど）から。回り込む浮動体だけ。
+    pub side: Length,
 }
 
 /// 回り込む浮動体を寄せる側。小口・のどは、置いたページの左右で決まる。

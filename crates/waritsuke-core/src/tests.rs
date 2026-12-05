@@ -3941,7 +3941,7 @@ fn wrapping_floats() {
                 lines: crate::BlockLines::Lines(3),
                 length: Some(Length::Zw(Scaled(6 * 65536))),
                 align: Align::Center,
-                float: Some(Float { area, window: 1, wrap: Some(wrap) }),
+                float: Some(Float { area, wrap: Some(wrap), ..Float::default() }),
             })
         };
         let blocks = vec![
@@ -4140,7 +4140,7 @@ fn wrapping_float_skips_fixed_pieces() {
             lines: crate::BlockLines::Lines(3),
             length: Some(Length::Zw(Scaled(6 * 65536))),
             align: Align::Center,
-            float: Some(Float { area: FloatArea::Top, window: 1, wrap: Some(WrapSide::Right) }),
+            float: Some(Float { area: FloatArea::Top, wrap: Some(WrapSide::Right), ..Float::default() }),
         }),
         heading_of("見出し", 2, Scaled::ONE),
         Block::Paragraph(para_of(vec![text(&"あ".repeat(40))])),
@@ -4154,5 +4154,54 @@ fn wrapping_float_skips_fixed_pieces() {
             .expect("図版");
         let (_, _, y, ..) = glyph_of(&l, "見");
         assert!(y > r.y + r.height, "{mode:?}: {y:?} {r:?}");
+    }
+}
+
+/// 浮動体の版面の辺からのずれ（`Float::offset`）：負なら版面の外へずらし、本文の避ける範囲もその分狭くなる。
+#[test]
+fn float_offset_bleeds() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea, FloatOffset, WrapSide};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(300 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 10,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let em = Sp(10 * 65536);
+    let minus_em = Length::Zw(Scaled(-65536));
+    let blocks = vec![
+        Block::Object(BlockObject {
+            object: crate::Object { key: "a.png".into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(3),
+            length: Some(Length::Zw(Scaled(6 * 65536))),
+            align: Align::Center,
+            float: Some(Float {
+                area: FloatArea::Top,
+                wrap: Some(WrapSide::Right),
+                offset: FloatOffset { head: minus_em, side: minus_em },
+                ..Float::default()
+            }),
+        }),
+        // 図版の横の行は 14 字（20 字から図版の 6 字と全角の空きを引き、外へずらした 1 字を戻す）。3 行取りの図版を
+        // 1 字分上へずらしたので、横の行は 2 行。
+        Block::Paragraph(para_of(vec![text(&format!("{}{}{}え", "あ".repeat(14), "い".repeat(14), "う".repeat(20)))])),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let b = l.pages[0].region(crate::Region::TextBlock).unwrap();
+        let r = l.pages[0]
+            .all_items()
+            .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.rect) } else { None })
+            .expect("図版");
+        assert_eq!((r.y, r.x + r.width), (b.y - em, b.x + b.width + em), "{mode:?}");
+        let (_, x_i, y_i, ..) = glyph_of(&l, "い");
+        let (_, x_e, y_e, ..) = glyph_of(&l, "え");
+        assert_eq!((x_e, y_e - y_i), (x_i, Sp(em.0 * 7 / 4 * 2)), "{mode:?}");
     }
 }
