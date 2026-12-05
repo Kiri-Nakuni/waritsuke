@@ -122,11 +122,14 @@ impl ObjectOptions {
                 "float" => {
                     let area = match value {
                         "page" => FloatArea::Page,
+                        "spread" => FloatArea::Spread,
                         "top" => FloatArea::Top,
                         "bottom" => FloatArea::Bottom,
                         "topbottom" => FloatArea::TopOrBottom,
                         _ => {
-                            return Err(format!("`float` は `page`・`top`・`bottom`・`topbottom` のどれか：`{value}`"));
+                            return Err(format!(
+                                "`float` は `page`・`spread`・`top`・`bottom`・`topbottom` のどれか：`{value}`"
+                            ));
                         }
                     };
                     o.float = Some(Float { area, ..Float::default() });
@@ -174,7 +177,7 @@ impl ObjectOptions {
             _ => {}
         }
         match (&mut o.float, o.side) {
-            (Some(f), Some(side)) if f.area != FloatArea::Page => f.wrap = Some(side),
+            (Some(f), Some(side)) if !matches!(f.area, FloatArea::Page | FloatArea::Spread) => f.wrap = Some(side),
             (_, Some(_)) => return Err("`wrap` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()),
             _ => {}
         }

@@ -45,6 +45,11 @@
   `\blockobject[height=…]`。
 - 分割禁止のまとまり（JLReq §4.5.3）：`Block::KeepStart`・`Block::KeepEnd`。間のブロックを段・ページで分けず、
   今の段に入らなければ次の段から置く。テスト用の記法の `\begin{keep}`・`\end{keep}`。
+- 見開きの浮動体 `FloatArea::Spread`（JLReq §4.4.4）：参照の位置より後ろの最初の見開き（偶数ページから二ページ）を
+  使い、二ページの版面にわたる矩形に置く。同じ図版を両方のページに置き、紙の外を `PlacedObject::clip` で断つ。
+  テスト用の記法の `float=spread`。
+- 浮動体の窓 `Float::window` を守る：置き待ちの天地・回り込む浮動体が窓の最後の見開きまで来たら、本文より先に段を
+  進めて置く（浮動体が混み合う文書の割り付けが変わる）。
 - アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
   組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
   `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける

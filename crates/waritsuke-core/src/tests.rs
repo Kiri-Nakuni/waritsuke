@@ -2974,6 +2974,108 @@ fn keep_groups() {
     }
 }
 
+/// 見開きの浮動体：参照の位置より後ろの最初の見開き（偶数ページから二枚）の、二ページの版面にわたる矩形の中央に
+/// 置き、両方のページに描いてそれぞれの紙の中だけを描く。参照の位置が偶数ページなら、次の奇数ページは本文を続ける。
+#[test]
+fn spread_floats() {
+    use crate::{Align, BlockObject, DisplayItem, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    let paper = crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) };
+    s.page.mode = PageMode::Paged {
+        paper,
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = Block::Object(BlockObject {
+        object: crate::Object { key: "s.png".into(), ..Default::default() },
+        lines: crate::BlockLines::Lines(4),
+        length: None,
+        align: Align::Center,
+        float: Some(Float { area: FloatArea::Spread, ..Float::default() }),
+    });
+    let para = |t: String| Block::Paragraph(para_of(vec![text(&t)]));
+    // 後ろの本文は 16 行（参照のページに 7 行、次の本文のページに 8 行、その次に 1 行）。
+    // 参照が 1 ページ目（奇数）：見開きは 2・3 ページ、本文は 4・5 ページ。
+    // 参照が 2 ページ目（偶数）：3 ページは本文、見開きは 4・5 ページ、本文の残りは 6 ページ。
+    for (before, pages, last) in [(1, [1, 2], 4), (9, [3, 4], 5)] {
+        let blocks =
+            vec![para("あ".repeat(10 * before)), figure.clone(), para(format!("{}終", "い".repeat(10 * 15 + 5)))];
+        for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+            let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+            assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+            let objs: Vec<(usize, crate::PlacedObject)> = l
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(n, p)| {
+                    p.all_items().filter_map(move |i| match i {
+                        DisplayItem::Object(o) => Some((n, o.clone())),
+                        _ => None,
+                    })
+                })
+                .collect();
+            assert_eq!(objs.iter().map(|o| o.0).collect::<Vec<_>>(), pages, "{mode:?}");
+            let (a, b) = (&objs[0].1, &objs[1].1);
+            // 左のページ（偶数）の座標で、二ページの版面（各 100pt、ノド 10pt ずつ）にわたる。
+            let block_w = l.pages[pages[0]].region(crate::Region::TextBlock).unwrap().width;
+            assert_eq!(a.rect.width, paper.width + Sp(10 * 65536) + block_w - (paper.width - Sp(10 * 65536) - block_w));
+            assert_eq!(b.rect.x, a.rect.x - paper.width);
+            assert_eq!(a.clip.map(|c| c.width), Some(paper.width));
+            assert_eq!(glyph_of(&l, "終").0, last, "{mode:?}");
+        }
+    }
+}
+
+/// 浮動体の窓：置き待ちの天地の浮動体が、置いてよい最後の見開きまで来たら、本文より先に置く（本文は浮動体の後ろへ
+/// 送る）。窓が広ければ、本文と交互に置く。
+#[test]
+fn float_window() {
+    use crate::{Align, BlockObject, DisplayItem, Float};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str, window| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(7),
+            length: None,
+            align: Align::Center,
+            float: Some(Float { window, ..Float::default() }),
+        })
+    };
+    let pages_of = |l: &crate::Layout, t: &str| -> Vec<usize> {
+        let has = |p: &crate::Page| {
+            p.all_items().any(
+                |i| matches!(i, DisplayItem::Glyphs(r) if (0..r.glyphs.len()).any(|k| r.glyph_text(k).contains(t))),
+            )
+        };
+        l.pages.iter().enumerate().filter(|(_, p)| has(p)).map(|(n, _)| n).collect()
+    };
+    // 1 ページ目の 1 行目の後ろに、7 行の図を三つ（どれも 1 ページ目には入らない）。2 ページ目から一つずつ天に置く。
+    for (window, body) in [(9, vec![0, 1, 2, 3]), (1, vec![0, 3, 4])] {
+        let blocks = vec![
+            Block::Paragraph(para_of(vec![text("前")])),
+            figure("a.png", window),
+            figure("b.png", window),
+            figure("c.png", window),
+            Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 9))])),
+        ];
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        assert_eq!(pages_of(&l, "い"), body, "window {window}");
+    }
+}
+
 /// 長さで指定したブロックの外部オブジェクト：収まる最小の行数の行取りに切り上げ、行取りの中央に置く。
 #[test]
 fn block_object_by_length() {

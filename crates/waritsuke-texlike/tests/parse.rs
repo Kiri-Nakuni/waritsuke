@@ -1121,3 +1121,14 @@ fn keep_environment() {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn float_options() {
+    use waritsuke_core::{Float, FloatArea};
+    let d = doc(&format!("{FRONT}\\blockobject[float=spread, window=2, height=50mm]{{s.png}}"));
+    let [Block::Object(o)] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
+    assert_eq!(o.float, Some(Float { area: FloatArea::Spread, window: 2, ..Float::default() }));
+    for bad in ["\\blockobject[float=spread, wrap=left]{s.png}", "\\blockobject[float=side]{s.png}"] {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}

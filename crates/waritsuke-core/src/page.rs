@@ -94,6 +94,8 @@ pub(crate) struct Piece {
 pub(crate) struct FloatSpec {
     pub area: crate::FloatArea,
     pub wrap: Option<crate::WrapSide>,
+    /// 参照の位置の見開きから何見開き後まで置いてよいか（[`crate::Float::window`]）。
+    pub window: u8,
     /// 回り込むとき、行から削る長さ（浮動体の字詰め方向の長さと、本文との空き）。
     pub cut: Sp,
 }
@@ -101,7 +103,8 @@ pub(crate) struct FloatSpec {
 impl FloatSpec {
     /// 本文を回り込ませる浮動体か（横組で寄せる側の指定があるもの、縦組の天地）。
     pub fn wraps(&self, direction: Direction) -> bool {
-        self.area != crate::FloatArea::Page && (self.wrap.is_some() || direction == Direction::Tate)
+        !matches!(self.area, crate::FloatArea::Page | crate::FloatArea::Spread)
+            && (self.wrap.is_some() || direction == Direction::Tate)
     }
 }
 
@@ -625,6 +628,7 @@ impl PageState {
                 self.next_column(cx, false, out.as_deref_mut());
             }
         }
+        self.flush_overdue(cx, out.as_deref_mut());
         if let Some(b) = piece.break_before.filter(|_| g.paged.is_some()) {
             match b {
                 // 空の段でも次の段へ移る（続けて書けば段を空ける）。ページの先頭では何もしない。
@@ -649,7 +653,7 @@ impl PageState {
             }
         }
         match piece.float.filter(|_| g.paged.is_some()) {
-            Some(f) if f.area == crate::FloatArea::Page => {
+            Some(f) if matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread) => {
                 self.float_pages.push((n, piece));
                 return;
             }
@@ -711,6 +715,7 @@ impl PageState {
                 return;
             }
             self.next_column(cx, overflow && !piece.keep_with_body, out.as_deref_mut());
+            self.flush_overdue(cx, out.as_deref_mut());
         }
     }
 
@@ -799,7 +804,14 @@ impl PageState {
         // 置き待ちの全面の浮動体は、最後のページの後ろに置く。
         if !self.float_pages.is_empty() {
             self.page += 1;
-            self.place_float_pages(cx, out);
+            loop {
+                self.place_float_pages(cx, out.as_deref_mut());
+                if self.float_pages.is_empty() {
+                    break;
+                }
+                // 見開きの浮動体を置くための白ページ。
+                self.page += 1;
+            }
         }
     }
 
@@ -1121,6 +1133,26 @@ impl PageState {
         (indent, reduce)
     }
 
+    /// 浮動体の窓：置き待ちの天・回り込む浮動体が、置いてよい最後の見開きまで来たら、本文より先に置く（なくなる
+    /// まで段を進める。新しい段の天には、入らなくても一つは置くので終わる）。
+    fn flush_overdue(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        if cx.g.paged.is_some() {
+            while self.overdue(cx) {
+                self.next_column(cx, false, out.as_deref_mut());
+            }
+        }
+    }
+
+    /// 置き待ちの天・回り込む浮動体に、参照の位置の見開きから窓（[`FloatSpec::window`]）の数だけ進んだ見開きに
+    /// 来たものがあるか。
+    fn overdue(&self, cx: &FlowCtx<'_>) -> bool {
+        let now = self.spread(cx);
+        self.float_queue
+            .iter()
+            .chain(&self.wrap_queue)
+            .any(|(_, p, from)| p.float.is_some_and(|f| now >= from + usize::from(f.window)))
+    }
+
     /// 今のページの見開きの番号。
     fn spread(&self, cx: &FlowCtx<'_>) -> usize {
         cx.g.place(self.page).map_or(self.page, |p| p.number as usize / 2)
@@ -1206,15 +1238,23 @@ impl PageState {
         std::mem::take(&mut self.float_distance)
     }
 
-    /// 置き待ちの全面の浮動体を、今のページから一枚ずつ置き、その次のページへ進む。
+    /// 置き待ちの全面・見開きの浮動体を、今のページから置き、その次のページへ進む。見開きの浮動体は偶数ページから
+    /// 二枚使う。今のページが奇数ページなら、後ろの全面の浮動体を先に置くか、置けるものがなければ待つ（今のページは
+    /// 本文に使う）。
     fn place_float_pages(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
-        for (n, piece) in std::mem::take(&mut self.float_pages) {
+        let mut pending = std::mem::take(&mut self.float_pages);
+        loop {
+            let verso = cx.g.place(self.page).is_some_and(|p| !p.is_recto());
+            let spread = |p: &Piece| p.float.is_some_and(|f| f.area == crate::FloatArea::Spread);
+            let Some(k) = pending.iter().position(|(_, p)| !spread(p) || verso) else { break };
+            let (n, piece) = pending.remove(k);
             if let Some(o) = out.as_deref_mut() {
                 let start = (cx.g.capacity() - piece.extent).max(Sp::ZERO).half();
                 o.placed[n] = Placed { page: self.page, column: 0, start };
             }
-            self.page += 1;
+            self.page += if spread(&piece) { 2 } else { 1 };
         }
+        self.float_pages = pending;
     }
 
     /// 改ページの直前（と最終ページ）の帯を整える：横組の段組では各段の行数を揃える（§4.1.5）。

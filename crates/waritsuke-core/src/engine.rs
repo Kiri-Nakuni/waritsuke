@@ -650,6 +650,7 @@ impl Engine {
                             float: o.float.map(|f| crate::page::FloatSpec {
                                 area: f.area,
                                 wrap: f.wrap,
+                                window: f.window,
                                 // 回り込むとき行から削る長さ：浮動体の長さ（既定は行長の半分）と全角の空き。
                                 cut: o.length.map_or(geometry.measure().half(), |l| {
                                     para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex)
@@ -880,10 +881,15 @@ impl Engine {
                 crate::parallel::place(&area, &marks, &lines).into_iter().map(move |l| (kind, l, size))
             })
             .collect();
+        // 見開きの浮動体は、置いたページの次のページも使う。
+        let spread_end = placed.iter().zip(&pieces).filter_map(|(p, piece)| {
+            piece.float.filter(|f| f.area == crate::FloatArea::Spread && paged).map(|_| p.page + 2)
+        });
         let page_count = placed
             .iter()
             .chain(paginated.foot_lines.iter().map(|l| &l.at))
             .map(|p| p.page + 1)
+            .chain(spread_end)
             .chain(parallel_lines.iter().map(|(_, l, _)| l.page + 1))
             .max()
             .unwrap_or(0);
@@ -900,6 +906,9 @@ impl Engine {
         for (piece, p) in pieces.iter().zip(placed) {
             used[p.page] = used[p.page].max(p.start + piece.extent);
             blank[p.page] = false;
+            if paged && piece.float.is_some_and(|f| f.area == crate::FloatArea::Spread) {
+                blank[p.page + 1] = false;
+            }
         }
         for l in &paginated.foot_lines {
             used[l.at.page] = used[l.at.page].max(l.at.start + foot_size);
@@ -920,10 +929,57 @@ impl Engine {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
+                Row::Object(o)
+                    if piece.float.is_some_and(|f| f.area == crate::FloatArea::Spread)
+                        && geometry.paper().is_some() =>
+                {
+                    let (paper_w, paper_h, _) = geometry.paper().expect("ページあり");
+                    // 見開きの左右のページと、左のページの座標での二ページの版面にわたる矩形。
+                    let pair = [page_no, page_no + 1];
+                    let left_of = |p: usize| geometry.place(p).is_some_and(|pl| pl.side == crate::PageSide::Left);
+                    let (left, right) = if left_of(pair[0]) { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
+                    let (Some(lb), Some(rb)) = (geometry.text_block(left), geometry.text_block(right)) else {
+                        continue;
+                    };
+                    let area = Rect { x: lb.x, y: lb.y, width: paper_w + rb.x + rb.width - lb.x, height: lb.height };
+                    let resolve = |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+                    let block = match o.lines {
+                        crate::BlockLines::Length(l) => resolve(l),
+                        crate::BlockLines::Lines(_) => piece.extent,
+                    };
+                    let (w, h) = match s.direction {
+                        Direction::Yoko => (o.length.map_or(area.width, resolve), block),
+                        Direction::Tate => (block, o.length.map_or(area.height, resolve)),
+                    };
+                    let (w, h) = (w.min(area.width), h.min(area.height));
+                    let rect = Rect {
+                        x: area.x + (area.width - w).half(),
+                        y: area.y + (area.height - h).half(),
+                        width: w,
+                        height: h,
+                    };
+                    if let Some(name) = &o.object.name {
+                        named.entry(name.as_str()).or_insert((left.min(right), rect));
+                    }
+                    let paper = Rect { x: Sp::ZERO, y: Sp::ZERO, width: paper_w, height: paper_h };
+                    for (p, shift) in [(left, Sp::ZERO), (right, paper_w)] {
+                        if let Some(items) = items_of.get_mut(p) {
+                            items.push(DisplayItem::Object(crate::PlacedObject {
+                                key: o.object.key.clone(),
+                                alt: o.object.alt.clone(),
+                                rect: Rect { x: rect.x - shift, ..rect },
+                                depth: 0,
+                                clip: Some(paper),
+                            }));
+                        }
+                    }
+                }
                 Row::Object(o) => {
                     // 全面の浮動体は、段組でもすべての段にわたる。
                     let measure = match piece.float {
-                        Some(f) if f.area == crate::FloatArea::Page => geometry.span_measure(),
+                        Some(f) if matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread) => {
+                            geometry.span_measure()
+                        }
                         _ => geometry.measure(),
                     };
                     let wrap = piece.float.filter(|f| f.wraps(s.direction));
