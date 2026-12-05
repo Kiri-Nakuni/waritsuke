@@ -24,6 +24,9 @@ public:
     void setScaleMode(const QString& mode);
     double zoom() const { return m_zoom; }
     void setZoom(double zoom);
+    // ページの領域（公開情報：紙・版面・段・ノンブル）の枠と名前を重ねて描くか。
+    bool showRegions() const { return m_regions; }
+    void setShowRegions(bool show);
 
     QSize sizeHint() const override;
 
@@ -50,6 +53,7 @@ private:
     int m_page = 0;
     QString m_mode = QStringLiteral("width");
     double m_zoom = 1.0;
+    bool m_regions = false;
     // 選択：押したときの字と、今の字（ページの中の本文の字の番号）。-1 は選んでいない。
     int m_anchor = -1;
     int m_from = -1;

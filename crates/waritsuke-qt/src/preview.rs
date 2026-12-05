@@ -12,8 +12,8 @@ use std::time::Duration;
 use waritsuke_core::{Engine, Layout, Mode, Page, PageSide};
 use waritsuke_texlike::SystemFonts;
 
-use crate::paint::ffi::{paint_paper, paint_rules, paint_runs};
-use crate::paint::{PaintGlyph, PaintRun, page_rules, page_runs};
+use crate::paint::ffi::{paint_objects, paint_paper, paint_regions, paint_rules, paint_runs};
+use crate::paint::{PaintGlyph, PaintObject, PaintRegion, PaintRun, page_objects, page_regions, page_rules, page_runs};
 use crate::select;
 
 /// 原稿の在りか。
@@ -23,6 +23,14 @@ pub enum Source {
     File(String),
     /// 文字列。フォントのパスは `base` のフォルダから。
     Text { text: String, base: String },
+}
+
+/// 外部オブジェクトの相対パスの起点：`base_dir` があればそこ、なければ原稿のファイル `file` のフォルダ。
+pub fn object_base(file: &str, base_dir: &str) -> std::path::PathBuf {
+    if !base_dir.is_empty() {
+        return base_dir.into();
+    }
+    Path::new(file).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// 組版の依頼の状態。
@@ -109,10 +117,15 @@ pub struct PagePaint {
     pub rules: Vec<f64>,
     /// ページの矩形（x, y, 幅, 高さ）。
     pub paper: [f64; 4],
+    /// 本文の下に描く外部オブジェクトと、本文と上に描くもの。
+    pub under: Vec<PaintObject>,
+    pub over: Vec<PaintObject>,
+    /// ページの領域（確認用。描かないときは空）。
+    pub regions: Vec<PaintRegion>,
 }
 
 impl PagePaint {
-    /// 地、字形、罫の順に描く。
+    /// 地、下に描く外部オブジェクト、字形、罫、外部オブジェクト、領域の順に描く。
     ///
     /// # Safety
     ///
@@ -122,14 +135,27 @@ impl PagePaint {
         // SAFETY: 呼び出し側の約束。
         unsafe {
             paint_paper(painter, x, y, w, h);
+            // 箱の枠は、領域を描くとき（確認用の表示）だけ。
+            let frames = !self.regions.is_empty();
+            paint_objects(painter, &self.under, frames);
             paint_runs(painter, &self.runs, &self.glyphs);
             paint_rules(painter, &self.rules);
+            paint_objects(painter, &self.over, frames);
+            paint_regions(painter, &self.regions);
         }
     }
 }
 
-/// ページを描画の列にする（`placement` の倍率と位置で）。
-pub fn page_paint(page: &Page, mode: ScaleMode, zoom: f64, w: f64, h: f64) -> PagePaint {
+/// ページを描画の列にする（`placement` の倍率と位置で）。外部オブジェクトの相対パスは `base` から。
+/// `regions` ならページの領域も描く。
+pub fn page_paint(
+    page: &Page,
+    mode: ScaleMode,
+    zoom: f64,
+    (w, h): (f64, f64),
+    base: &Path,
+    regions: bool,
+) -> PagePaint {
     let (scale, x, y) = placement(page, mode, zoom, w, h);
     let (runs, mut glyphs) = page_runs(page, scale);
     for g in &mut glyphs {
@@ -141,7 +167,25 @@ pub fn page_paint(page: &Page, mode: ScaleMode, zoom: f64, w: f64, h: f64) -> Pa
         r[0] += x;
         r[1] += y;
     }
-    PagePaint { runs, glyphs, rules, paper: [x, y, pt(page.width) * scale, pt(page.height) * scale] }
+    let (mut under, mut over) = page_objects(page, scale, base);
+    for o in under.iter_mut().chain(&mut over) {
+        o.x += x;
+        o.y += y;
+    }
+    let mut regions = if regions { page_regions(page, scale) } else { Vec::new() };
+    for r in &mut regions {
+        r.x += x;
+        r.y += y;
+    }
+    PagePaint {
+        runs,
+        glyphs,
+        rules,
+        paper: [x, y, pt(page.width) * scale, pt(page.height) * scale],
+        under,
+        over,
+        regions,
+    }
 }
 
 /// 選択の値の組（描画の領域の大きさと倍率）。`glyph_at`・`selection_rects` に渡す。

@@ -1,6 +1,8 @@
 //! テスト用の記法の原稿を組み、ページごとの SVG を書き出す。
 //!
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
+//! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
+//! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
 //! フォントから探す。
 
@@ -11,30 +13,20 @@ use waritsuke_svg::{Outlines, page_svg};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--regions") {
+        let [_, _, src, out] = args.as_slice() else {
+            eprintln!("使い方：waritsuke-render --regions <原稿> <出力のファイル>");
+            std::process::exit(2);
+        };
+        regions(src, out);
+        return;
+    }
     let [_, src, out, rest @ ..] = args.as_slice() else {
         eprintln!("使い方：waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]");
         std::process::exit(2);
     };
     let focus = rest.first().map(|s| s.parse().expect("段落の番号"));
-    let text = std::fs::read_to_string(src).expect("原稿を読めない");
-    let base = Path::new(src).parent().unwrap_or(Path::new("."));
-    let manuscript = match waritsuke_texlike::parse(&text) {
-        Ok(m) => m,
-        Err(errs) => {
-            for e in errs {
-                eprintln!("{src}: {e}");
-            }
-            std::process::exit(1);
-        }
-    };
-    let fonts = waritsuke_texlike::SystemFonts::new();
-    let doc = match manuscript.into_document(|f| fonts.load(f, base)) {
-        Ok(doc) => doc,
-        Err(e) => {
-            eprintln!("{src}: フォント：{e}");
-            std::process::exit(1);
-        }
-    };
+    let doc = load(src);
     let mut engine = Engine::new();
     let t = std::time::Instant::now();
     let layout = engine.layout(&doc, Mode::Preview { focus });
@@ -47,5 +39,45 @@ fn main() {
     for (i, page) in layout.pages.iter().enumerate() {
         let path = Path::new(out).join(format!("page-{:03}.svg", i + 1));
         std::fs::write(&path, page_svg(&layout, page, &mut outlines)).expect("書き出し");
+    }
+}
+
+/// 領域の図：本文を、見開きの二ページに一行ずつの段落に替えて組む（ノンブルのあるページにするため）。
+fn regions(src: &str, out: &str) {
+    use waritsuke_core::{Block, Inline, PageBreak, Paragraph};
+    let mut doc = load(src);
+    let para = || {
+        Block::Paragraph(Paragraph {
+            inlines: vec![Inline::new(waritsuke_core::InlineKind::Text("\u{3000}".into()), Default::default())],
+            ..Paragraph::default()
+        })
+    };
+    // 1〜3 ページ。2・3 ページが見開き。
+    doc.blocks = vec![para(), Block::PageBreak(PageBreak::Page), para(), Block::PageBreak(PageBreak::Page), para()];
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let pages: Vec<_> = layout.pages.iter().skip(1).collect();
+    std::fs::write(out, waritsuke_svg::regions_svg(&pages)).expect("書き出し");
+}
+
+/// 原稿を読み、フォントを読み込んで文書にする。誤りがあれば報告して終える。
+fn load(src: &str) -> waritsuke_core::Document {
+    let text = std::fs::read_to_string(src).expect("原稿を読めない");
+    let base = Path::new(src).parent().unwrap_or(Path::new("."));
+    let manuscript = match waritsuke_texlike::parse(&text) {
+        Ok(m) => m,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("{src}: {e}");
+            }
+            std::process::exit(1);
+        }
+    };
+    let fonts = waritsuke_texlike::SystemFonts::new();
+    match manuscript.into_document(|f| fonts.load(f, base)) {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("{src}: フォント：{e}");
+            std::process::exit(1);
+        }
     }
 }

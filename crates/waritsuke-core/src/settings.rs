@@ -12,8 +12,6 @@ use crate::length::{Length, Scaled, Sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// 文書の言語。PDF の文書の言語（`/Lang`）だけに使い、組版の規則は変えない。
-    pub lang: Lang,
     pub direction: Direction,
     pub fonts: FontSet,
     /// 欧文の字の大きさ。
@@ -26,12 +24,12 @@ pub struct Settings {
     /// 貪欲法は打鍵で前の行の改行が動かない。段落最適化は他の段落と同じ組み上がりになる。
     pub focus_breaking: LineBreaking,
     /// 注の種類ごとの番号・合印・組み方（JLReq §4.2）。
-    pub notes: Notes,
+    pub notes: NoteSettings,
 }
 
 /// 注の種類ごとの設定。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Notes {
+pub struct NoteSettings {
     pub footnote: NoteStyle,
     pub endnote: NoteStyle,
     pub sidenote: NoteStyle,
@@ -72,11 +70,11 @@ pub enum SidenoteSide {
     Right,
 }
 
-impl Notes {
+impl NoteSettings {
     /// 組方向の既定（JLReq §4.2.2）：番号はアラビア数字で、縦組は（1）、横組は 1)。文書の全体で通して数え、
     /// 合印は行の中に置く。注の字は本文の 0.8 倍。後注は 2 字下げ、行間は基本版面の行間を縮めたもの。脚注は字下げ
     /// なし、行間は注の字の二分。
-    pub fn for_direction(direction: Direction) -> Notes {
+    pub fn for_direction(direction: Direction) -> NoteSettings {
         let (prefix, suffix) = match direction {
             Direction::Tate => ("（", "）"),
             Direction::Yoko => ("", ")"),
@@ -104,7 +102,13 @@ impl Notes {
             chars: 15,
             gap: Length::Zw(Scaled(2 * 65536)),
         };
-        Notes { footnote: footnote.clone(), endnote: style, sidenote: footnote.clone(), headnote: footnote, parallel }
+        NoteSettings {
+            footnote: footnote.clone(),
+            endnote: style,
+            sidenote: footnote.clone(),
+            headnote: footnote,
+            parallel,
+        }
     }
 
     pub fn style(&self, kind: crate::NoteKind) -> &NoteStyle {
@@ -263,6 +267,7 @@ pub enum HeadingLineGap {
 
 /// 縦中横の中身が一字分（和文の全角）より広いときの扱い。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum TcyFit {
     /// 中身を横に縮めて一字分に収める。
     #[default]
@@ -314,7 +319,6 @@ impl Default for RubyRules {
 /// 前後の漢字等（cl-19）・平仮名・片仮名などにルビを掛ける量（JLReq §3.3.8）。約物の空きへの掛けは、どれでも
 /// JLReq の原則のとおり。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum RubyOverhang {
     /// JLReq の原則：漢字には掛けず、仮名（平仮名・片仮名・長音記号・小書きの仮名）にルビの全角まで掛ける。
     #[default]
@@ -327,7 +331,6 @@ pub enum RubyOverhang {
 
 /// ルビの前にある始め括弧類（cl-01）の字面に掛ける量（JLReq §3.3.8）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum BracketOverhang {
     /// JLReq の原則：ルビの全角まで。
     #[default]
@@ -340,7 +343,6 @@ pub enum BracketOverhang {
 
 /// ルビの字の大きさに対する量：全角か 1.5 倍か（JLReq §3.3.6 の注、§3.3.7）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum RubyReach {
     /// 全角（ルビの字一字分）。
     #[default]
@@ -361,7 +363,6 @@ impl RubyReach {
 
 /// グループルビの、短い方（ルビか親文字）の字間の空け方（JLReq §3.3.6）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum GroupRubySpacing {
     /// JIS X 4051 の方法：短い方の先頭・字間・末尾の空きを 1 : 2 : 1 にする。
     #[default]
@@ -372,7 +373,6 @@ pub enum GroupRubySpacing {
 
 /// 行頭・行末に来たルビの付いた親文字の揃え方（JLReq §3.3.8）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum RubyLineEdge {
     /// JLReq の原則：親文字よりはみ出したルビの先頭・末尾を行頭・行末に揃える。
     #[default]
@@ -415,15 +415,25 @@ impl Settings {
     /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
     ///
     /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
+    /// 既定の設定。既定のない値（フォント、書字方向、字詰めと行の間隔・ページのモード）だけを受け取る。ほかは：
+    /// 欧文の字の大きさ 10 pt、和文の比 1、規則は [`Rules::default`]、プレビューの方式は
+    /// [`LineBreaking::default`]、注は [`NoteSettings::for_direction`]。
+    pub fn new(fonts: FontSet, direction: Direction, page: PageSpec) -> Settings {
+        Settings {
+            direction,
+            fonts,
+            font_size: Sp::PT.scale(Scaled(10 * 65536)),
+            ja_font_scale: Scaled::ONE,
+            page,
+            rules: Rules::default(),
+            focus_breaking: LineBreaking::default(),
+            notes: NoteSettings::for_direction(direction),
+        }
+    }
+
     pub fn ja_font_size(&self) -> Sp {
         self.font_size.scale(self.ja_font_scale)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Lang {
-    Ja,
-    En,
 }
 
 /// 書字方向。
@@ -500,7 +510,6 @@ impl Default for FontWidth {
 
 /// 書体のシェイプ。和文の部分では使わない（和文の書体にイタリックはない）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum FontShape {
     #[default]
     Upright,
@@ -554,6 +563,7 @@ pub struct PageSpec {
 
 /// ページのモード。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PageMode {
     /// 版面に流し込む。
     Paged {
@@ -698,6 +708,7 @@ impl FolioMark {
 
 /// ノンブルの位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FolioPosition {
     /// 天の小口側（横組）。
     ForeEdgeTop,
@@ -727,7 +738,9 @@ pub enum Binding {
 }
 
 /// ノンブルの数字の書き方（JLReq §2.6.2）。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FolioStyle {
     /// アラビア数字（1, 2, 3）。
     Arabic,

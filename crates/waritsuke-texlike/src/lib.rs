@@ -22,9 +22,11 @@
 
 mod body;
 mod dimen;
+mod font_index;
 mod fonts;
 mod front;
 mod heading;
+mod object;
 mod style;
 
 use std::fmt;
@@ -73,7 +75,18 @@ pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
     if errors.is_empty() { Ok(Manuscript { front, blocks }) } else { Err(errors) }
 }
 
+/// 文書の言語（フロントマターの `lang`）。組版の規則は変えない。PDF の文書の言語（`/Lang`）など、組版の外で使う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Ja,
+    En,
+}
+
 impl Manuscript {
+    /// 文書の言語。
+    pub fn lang(&self) -> Lang {
+        self.front.lang
+    }
     /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたフォントの指定（`jafont`、`font`、
     /// `override`、`fallback`、`face`）を受け取り、フォントを返す。パスの解決（原稿の位置からの相対パス など）と名前の
     /// 検索は `load` の責務（ふつうは [`SystemFonts::load`]）。
@@ -99,16 +112,14 @@ impl Manuscript {
             })
             .collect::<Result<_, E>>()?;
         let fonts = FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces };
+        let page = PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing };
         let settings = Settings {
-            lang: f.lang,
-            direction: f.direction,
-            fonts,
             font_size: f.font_size,
             ja_font_scale: f.ja_font_scale,
-            page: PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing },
             rules: f.rules,
             focus_breaking: f.focus_breaking,
             notes: f.notes,
+            ..Settings::new(fonts, f.direction, page)
         };
         Ok(Document { settings, blocks: self.blocks })
     }

@@ -116,13 +116,20 @@ pub(crate) fn prepare(
                         }
                     }
                 }
-                t.all_paragraphs().collect()
+                t.paragraphs().collect()
             }
             Block::Endnotes => {
                 endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
                 continue;
             }
-            Block::BlankLines(_) | Block::PageBreak(_) | Block::NoFolio => continue,
+            Block::BlankLines(_)
+            | Block::PageBreak(_)
+            | Block::NoFolio
+            | Block::Overlay(_)
+            | Block::OverlayEnd(_)
+            | Block::Object(_) => {
+                continue;
+            }
         };
         for p in paragraphs {
             let mut nums = Vec::new();
@@ -205,7 +212,7 @@ pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
             Block::Paragraph(p) => vec![p],
             Block::Heading(h) => h.paragraphs().collect(),
             Block::Quote(q) => q.paragraphs.iter().collect(),
-            Block::TitlePage(t) => t.all_paragraphs().collect(),
+            Block::TitlePage(t) => t.paragraphs().collect(),
             _ => continue,
         };
         for i in paragraphs.iter().flat_map(|p| &p.inlines) {

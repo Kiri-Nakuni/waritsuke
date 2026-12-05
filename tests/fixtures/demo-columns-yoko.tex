@@ -1,0 +1,42 @@
+---
+direction = yoko
+fontsize = 9pt
+chars = 22
+lines = 30
+columns = 2
+columngap = 2zw
+baselineskip = 15pt
+paper = 182mm x 257mm
+head = 20mm
+gutter = 18mm
+binding = left
+foliopos = foreedge-bottom
+folio = roman
+foliostart = 3
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading1 = family=gothic, weight=bold, span=all
+heading2 = family=gothic, lines=2
+---
+\heading{level=1}段組の見本\subtitle{段抜きの見出しとノンブル}
+
+二段組の横組。大見出しは段抜き（span=all）で、二つの段にまたがって置く。脚注は合印のある段の末尾に置く\footnote{脚注の本文。段の末尾に、行長の三分の一の罫の後ろに置く。}。本文を長めに書いて段を移る様子を見る。吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。しかもあとで聞くとそれは書生という人間中で一番獰悪な種族であったそうだ。
+
+\heading{level=2}改段
+
+次の段落は改段して新しい段から始める。
+
+\newpage[column]
+
+改段の後の段落。The quick brown fox jumps over the lazy dog. ノンブルはローマ数字で、三から始める。
+
+\newpage[verso]
+
+偶数ページから始める段落。

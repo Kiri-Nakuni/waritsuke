@@ -10,6 +10,7 @@ use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 ///
 /// TeX の 32 bit と違って 64 bit なので、桁あふれは実用上起きない（上限は約 1.4 × 10¹⁴ pt）。
 /// そのため算術は検査なしの整数演算にし、debug ビルドの桁あふれの検査に任せる。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Sp(pub i64);
 
@@ -90,6 +91,7 @@ impl Sum for Sp {
 /// 16.16 の固定小数点の数（TeX の scaled と同じ）。比や、相対単位の係数に使う。
 ///
 /// 値は `self.0 / 65536`。整数部分は ±32767 まで。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Scaled(pub i32);
 
@@ -102,12 +104,28 @@ impl Scaled {
 /// 相対単位は、コアが文書の設定とフォントから sp に直す（`zw`・`zh` は和文の全角の幅・高さ、`em`・`ex` は
 /// 欧文のフォントによる）。換算は [`Sp::scale`] と同じ丸めで行う。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Length {
     Abs(Sp),
     Zw(Scaled),
     Zh(Scaled),
     Em(Scaled),
     Ex(Scaled),
+}
+
+impl std::ops::Neg for Length {
+    type Output = Length;
+
+    /// 向きを逆にした長さ（単位はそのまま）。
+    fn neg(self) -> Length {
+        match self {
+            Length::Abs(s) => Length::Abs(Sp(-s.0)),
+            Length::Zw(k) => Length::Zw(Scaled(-k.0)),
+            Length::Zh(k) => Length::Zh(Scaled(-k.0)),
+            Length::Em(k) => Length::Em(Scaled(-k.0)),
+            Length::Ex(k) => Length::Ex(Scaled(-k.0)),
+        }
+    }
 }
 
 impl Default for Length {

@@ -1,11 +1,11 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Lang,
-    Length, LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, Sp, TcyPart,
+    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Length,
+    LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition,
+    Scaled, Sp, TcyPart,
 };
-use waritsuke_texlike::{FontSpec, ParseError, parse};
+use waritsuke_texlike::{FontSpec, Lang, ParseError, parse};
 
 const FRONT: &str =
     "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n---\n";
@@ -60,7 +60,7 @@ fn front_matter_full() {
                jafont = ja.otf\nfont = latin.otf\n---\n本文";
     let d = doc(src);
     let s = &d.settings;
-    assert_eq!(s.lang, Lang::En);
+    assert_eq!(parse(src).unwrap().lang(), Lang::En);
     assert_eq!(s.direction, Direction::Yoko);
     assert_eq!(s.font_size, Sp(606020));
     assert_eq!(s.ja_font_scale, Scaled(63060));
@@ -93,7 +93,7 @@ fn front_matter_full() {
 #[test]
 fn front_matter_defaults() {
     let s = doc(&format!("{FRONT}本文")).settings;
-    assert_eq!(s.lang, Lang::Ja);
+    assert_eq!(parse(&format!("{FRONT}本文")).unwrap().lang(), Lang::Ja);
     assert_eq!(s.direction, Direction::Tate);
     assert_eq!(s.font_size, Sp(655360));
     assert_eq!(s.ja_font_scale, Scaled::ONE);
@@ -231,8 +231,8 @@ fn tatechuyoko() {
         ])]]
     );
     // 添え字：直前の字か `{…}` が親文字。
-    use waritsuke_core::{ScriptColumn, Scripts};
-    let s = |base: &str, after| TcyPart::Scripted(Scripts { base: base.into(), after, ..Default::default() });
+    use waritsuke_core::{ScriptColumn, ScriptedBase};
+    let s = |base: &str, after| TcyPart::Scripted(ScriptedBase { base: base.into(), after, ..Default::default() });
     assert_eq!(
         body(r"\tatechuyoko{H_2O}"),
         vec![vec![InlineKind::TateChuYoko(vec![s("H", vec![ScriptColumn::sub("2")]), TcyPart::Text("O".into())])]]
@@ -449,8 +449,9 @@ fn headings() {
 /// 添え字：`\sup`・`\sub`・`\subsup`。
 #[test]
 fn scripts() {
-    use waritsuke_core::{ScriptColumn as C, Scripts};
-    let sc = |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(Scripts { base: b.into(), before, after });
+    use waritsuke_core::{ScriptColumn as C, ScriptedBase};
+    let sc =
+        |b: &str, before: Vec<C>, after: Vec<C>| InlineKind::Scripted(ScriptedBase { base: b.into(), before, after });
     let both = |sup: &str, sub: &str| C { sup: Some(sup.into()), sub: Some(sub.into()) };
     assert_eq!(
         body("25 \\sup{m}{2}、\\sub{H}{2}O、\\subsup{x}{i}{2}"),
@@ -703,11 +704,13 @@ fn inline_styles() {
 
 #[test]
 fn front_matter_faces() {
-    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\n---\n本文";
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = latin.otf\nface = sans latin bold \"S\"\nface = sans ja s.otf\nface = rm ja bold b.otf\n---\n本文";
     let f = doc(src).settings.fonts;
-    assert_eq!(f.faces.len(), 2);
+    assert_eq!(f.faces.len(), 3);
     assert_eq!(f.faces[0].font.bytes(), b"S:700:false");
     assert_eq!(f.faces[1].family, "sans");
+    // `rm` は主のファミリー（名前が空）。
+    assert_eq!(f.faces[2].family, "");
 }
 
 #[test]
@@ -836,7 +839,7 @@ fn title_page_and_nofolio() {
     let [Block::Paragraph(_), Block::TitlePage(t), Block::NoFolio, Block::Paragraph(_)] = d.blocks.as_slice() else {
         panic!("{:?}", d.blocks);
     };
-    assert_eq!((t.kind, t.folio, t.content.len(), t.all_paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
+    assert_eq!((t.kind, t.folio, t.content.len(), t.paragraphs().count()), (TitlePageKind::Half, false, 2, 2));
     let t = |body: &str| parse(&format!("{FRONT}{body}"));
     assert!(t("\\begin{titlepage}[folio=true]\\heading{}扉\\end{titlepage}").is_ok());
     // 見出しはなくてもよい。中身は見出し・段落・空き行だけ。閉じる。知らない指定。
@@ -845,4 +848,130 @@ fn title_page_and_nofolio() {
     assert!(t("\\begin{titlepage}\\heading{}扉").is_err());
     assert!(t("\\begin{titlepage}[kind=quarter]\\heading{}扉\\end{titlepage}").is_err());
     assert!(t("\\begin{quote}\\nofolio\\end{quote}").is_err());
+}
+
+#[test]
+fn objects() {
+    use waritsuke_core::{Align, Anchor, Edge, ObjectWrap, Placement, Plane, Region, Side, TitleItem};
+    let src = format!(
+        "{FRONT}\\object[lines=3, length=2zw, wrap=around, alt=\"図1, 地図\", name=map]{{fig/map.png}}本文\n\n\
+         \\blockobject[lines=4, align=start, alt=表]{{t.svg}}\
+         \\overlay[anchor=textblock, plane=under, level=-1, above=a b, repeat=true, name=hashira]{{h.png}}\
+         \\overlay[anchor=map]{{mark.png}}後\\endoverlay{{hashira}}\
+         \\begin{{titlepage}}\\overlay[anchor=column1]{{cover.png}}\\blockobject{{logo.png}}\\end{{titlepage}}"
+    );
+    let d = doc(&src);
+    let [
+        Block::Paragraph(p),
+        Block::Object(b),
+        Block::Overlay(h),
+        Block::Overlay(m),
+        Block::Paragraph(_),
+        Block::OverlayEnd(end),
+        Block::TitlePage(t),
+    ] = d.blocks.as_slice()
+    else {
+        panic!("{:?}", d.blocks);
+    };
+    let InlineKind::Object(o) = &p.inlines[0].kind else { panic!("{:?}", p.inlines) };
+    assert_eq!(
+        (o.object.key.as_str(), o.object.alt.as_str(), o.object.name.as_deref(), o.lines, o.length, o.wrap),
+        ("fig/map.png", "図1, 地図", Some("map"), 3, Length::Zw(Scaled(2 * 65536)), ObjectWrap::RunAround)
+    );
+    assert_eq!((b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align), ("t.svg", "表", 4, Align::Start));
+    assert_eq!(
+        (h.anchor.clone(), h.layer.plane, h.layer.level, h.repeat),
+        (Anchor::Region(Region::TextBlock), Plane::Under, -1, true)
+    );
+    assert_eq!(h.layer.above, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(m.anchor, Anchor::Object("map".into()));
+    assert_eq!(end, "hashira");
+    assert!(matches!(
+        t.content.as_slice(),
+        [TitleItem::Overlay(c), TitleItem::Object(_)] if c.anchor == Anchor::Region(Region::Column(0))
+    ));
+    // 既定：1 行、1 字、行送りを広げる。
+    let InlineKind::Object(o) = &body("\\object{a.png}")[0][0] else { panic!() };
+    assert_eq!((o.lines, o.length, o.wrap), (1, Length::Zw(Scaled::ONE), ObjectWrap::Expand));
+    let t = |body: &str| parse(&format!("{FRONT}{body}"));
+    // 命令に合わないキー、値の誤り、空のパス、引用の中のブロック。
+    assert!(t("\\object[align=start]{a.png}").is_err());
+    assert!(t("\\blockobject[wrap=around]{a.png}").is_err());
+    assert!(t("\\overlay[anchor=column0]{a.png}").is_err());
+    assert!(t("\\object[lines=0]{a.png}").is_err());
+    assert!(t("\\object{}").is_err());
+    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_err());
+    // 位置：領域の辺から。
+    let d = doc(&format!("{FRONT}\\overlay[left=textblock.right+3mm, width=2zw, bottom=folio1.top-1zw]{{h.png}}本文"));
+    let Block::Overlay(h) = &d.blocks[0] else { panic!("{:?}", d.blocks) };
+    let e = |region, side, offset| Some(Edge { region, side, offset });
+    assert_eq!(
+        h.place,
+        Placement {
+            left: e(Region::TextBlock, Side::Right, Length::Abs(Sp(3 * 7227 * 65536 / 2540))),
+            width: Some(Length::Zw(Scaled(2 * 65536))),
+            bottom: e(Region::Folio(0), Side::Top, Length::Zw(Scaled(-65536))),
+            ..Placement::default()
+        }
+    );
+    assert!(t("\\overlay[left=paper.left, right=paper.right, width=3mm]{a.png}").is_err());
+    // 領域の名前でなければ、飾りが公開した領域。注の領域。
+    let d = doc(&format!(
+        "{FRONT}\\overlay[left=map.left, width=1zw, anchor=notes1]{{a.png}}\\overlay[anchor=sidenotes]{{b.png}}本文"
+    ));
+    let [Block::Overlay(a), Block::Overlay(b), ..] = &d.blocks[..] else { panic!("{:?}", d.blocks) };
+    assert_eq!(a.place.left.as_ref().map(|e| &e.region), Some(&Region::Named("map".into())));
+    assert_eq!(a.anchor, Anchor::Region(Region::Notes(0)));
+    assert_eq!(b.anchor, Anchor::Region(Region::Parallel(waritsuke_core::NoteKind::Sidenote)));
+    assert!(t("\\overlay[left=paper.middle]{a.png}").is_err());
+}
+
+/// 振分け：`|` で項目、`/` で項目の中の行。括弧は `open`・`close`・画像のどれかで両側に付く。
+#[test]
+fn furiwake() {
+    use waritsuke_core::{Bracket, BracketKind, Furiwake, Object};
+    use waritsuke_core::{Ruby, RubyKind, TcyPart};
+    let k = body(
+        r"\furiwake[lines=2, fontsize=0.6zw, open=〔, closeimage=b.png, bracketwidth=0.5]{上手|下手/\ruby{奥}{おく}}",
+    );
+    let t = |s: &str| vec![TcyPart::Text(s.into())];
+    let oku = Ruby::new(RubyKind::Group { base: "奥".into(), ruby: "おく".into() });
+    let half = Scaled(65536 / 2);
+    assert_eq!(
+        k,
+        vec![vec![InlineKind::Furiwake(Furiwake {
+            items: vec![vec![t("上手")], vec![t("下手"), vec![TcyPart::Ruby(oku)]]],
+            lines: Some(2),
+            size: Length::Zw(Scaled((0.6f64 * 65536.0).round() as i32)),
+            brackets: [
+                Some(Bracket { kind: BracketKind::Char('〔'), width: half }),
+                Some(Bracket {
+                    kind: BracketKind::Object(Object { key: "b.png".into(), ..Object::default() }),
+                    width: half
+                }),
+            ],
+            ..Furiwake::default()
+        })]]
+    );
+    // 括弧を書かなければ括弧なし。
+    let k = body(r"\furiwake{甲|乙}");
+    assert!(matches!(&k[0][0], InlineKind::Furiwake(f) if f.brackets == [None, None] && f.items.len() == 2));
+    // 値を空にした側には付けない。`"…"` の中には `]` を書ける。
+    let k = body(r#"\furiwake[open="]", close=]{甲|乙}"#);
+    let InlineKind::Furiwake(f) = &k[0][0] else { panic!() };
+    assert_eq!(f.brackets[0].as_ref().map(|b| &b.kind), Some(&BracketKind::Char(']')));
+    assert!(f.brackets[1].is_none());
+    assert!(!body_err(r"\furiwake{甲||乙}").is_empty());
+    assert!(!body_err(r"\furiwake{甲|\kenten{乙}}").is_empty());
+    assert!(!body_err(r"\furiwake[open=ab]{甲|乙}").is_empty());
+}
+
+/// `\mbox`：中身は本文と同じに読み、改行しない指定を付ける（書体の命令と重ねられる）。
+#[test]
+fn mbox() {
+    let d = doc(&format!("{FRONT}前\\mbox{{い\\textbf{{う}}}}後"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let flags: Vec<bool> = p.inlines.iter().map(|i| i.style.no_break).collect();
+    assert_eq!(flags, vec![false, true, true, false]);
+    assert_eq!(p.inlines[2].style.weight.0, 700);
 }

@@ -30,6 +30,7 @@ pub(crate) struct HeadingSpec {
     pub punct: HeadingPunctuation,
     /// すぐ前が見出しのときの行取り。
     pub afterlines: Option<u32>,
+    pub textlines: Option<u32>,
 }
 
 impl HeadingSpec {
@@ -106,10 +107,12 @@ impl HeadingSpec {
                     }
                 }
                 "afterlines" => self.afterlines = Some(count("続けて掲げるときの行取りの行数")?),
+                "textlines" => self.textlines = Some(count("窓見出しの見出しの行数")?),
                 "form" => {
                     self.form = match value {
                         "block" => HeadingForm::Block,
                         "runin" => HeadingForm::RunIn,
+                        "cutin" => HeadingForm::CutIn,
                         _ => return Err(format!("`form` は `block`・`runin` のどちらか：`{value}`")),
                     }
                 }
@@ -213,6 +216,7 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         form: HeadingForm::Block,
         punct: HeadingPunctuation::Normal,
         afterlines: None,
+        textlines: None,
     }
 }
 

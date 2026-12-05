@@ -16,6 +16,8 @@ pub(crate) struct StyleDelta {
     shape: Option<FontShape>,
     size: Option<Scaled>,
     raise: Option<Length>,
+    /// 中で改行しない（`\mbox`）。内側に重ねても消えない。
+    no_break: bool,
 }
 
 /// どのキーを読むか。見出しの引数では、大きさ（`size`）は見出しの字の大きさを表し、位置は動かせない。
@@ -111,7 +113,13 @@ impl StyleDelta {
                 (Some(a), Some(b)) => Some(add(a, b)?),
                 (a, b) => b.or(a),
             },
+            no_break: self.no_break || inner.no_break,
         })
+    }
+
+    /// 中で改行しない差分（`\mbox`）。
+    pub fn no_break() -> StyleDelta {
+        StyleDelta { no_break: true, ..StyleDelta::default() }
     }
 
     /// 既定の書体 `base` に当てる。
@@ -124,6 +132,7 @@ impl StyleDelta {
             size: self.size.map_or(base.size, |s| mul(base.size, s)),
             // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
             raise: self.raise.unwrap_or(base.raise),
+            no_break: self.no_break || base.no_break,
         }
     }
 }

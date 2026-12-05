@@ -50,6 +50,7 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(QString, scale_mode)]
         #[qproperty(f64, zoom)]
+        #[qproperty(bool, show_regions)]
         #[qproperty(f64, content_width)]
         #[qproperty(f64, content_height)]
         #[qproperty(i32, selection_start)]
@@ -118,6 +119,7 @@ pub struct TypesetViewRust {
     status: QString,
     scale_mode: QString,
     zoom: f64,
+    show_regions: bool,
     content_width: f64,
     content_height: f64,
     selection_start: i32,
@@ -138,6 +140,7 @@ impl Default for TypesetViewRust {
             status: QString::default(),
             scale_mode: QString::from("width"),
             zoom: 1.0,
+            show_regions: false,
             content_width: 0.0,
             content_height: 0.0,
             selection_start: -1,
@@ -159,6 +162,7 @@ impl cxx_qt::Initialize for qobject::TypesetView {
             })
             .release();
         self.as_mut().on_zoom_changed(|view| view.refresh()).release();
+        self.as_mut().on_show_regions_changed(|view| view.refresh()).release();
         self.as_mut().on_scale_mode_changed(|view| view.refresh()).release();
         self.as_mut().on_selection_start_changed(|view| view.update(&QRect::default())).release();
         self.on_selection_end_changed(|view| view.update(&QRect::default())).release();
@@ -224,7 +228,8 @@ impl qobject::TypesetView {
         let Some(layout) = &self.preview.layout else { return };
         let Some(page) = usize::try_from(self.page).ok().and_then(|p| layout.pages.get(p)) else { return };
         let mode = ScaleMode::parse(&String::from(&self.scale_mode));
-        let painted = page_paint(page, mode, self.zoom, self.width(), self.height());
+        let base = crate::preview::object_base(&String::from(&self.file), &String::from(&self.base_dir));
+        let painted = page_paint(page, mode, self.zoom, (self.width(), self.height()), &base, self.show_regions);
         // SAFETY: Qt が渡す描画中の QPainter で、この呼び出しの間だけ使う。
         unsafe {
             painted.paint(painter);

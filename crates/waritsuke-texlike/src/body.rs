@@ -17,6 +17,8 @@
 //!   省ける）、`\textbf`・`\textmd`・`\textit`・`\textsl`・`\textup`・`\textrm`・`\textsf`・`\texttt`（`{中身}` だけを
 //!   取る略記。`\textsf` はファミリー `sans`、`\texttt` は `mono`、`\textgt` は `gothic`、`\textmc` は主のファミリー）、
 //!   `\raise{長さ}{中身}`（`raise=長さ` の略記）。中身は本文と同じに書け、入れ子にできる。
+//! - 命令：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`（外部オブジェクト。`[…]` は
+//!   [`crate::object`]）、`\endoverlay{名前}`（後ろの全ページに描く重ねて描くものを終える）。
 //! - 添え字：`a^2`・`a_i`（直前の字が親文字）、`a^1_2`（上下に重ねる）、`a^1{}_2`（空の `{}` で区切って横に
 //!   並べる）、`^^1__2x`（x の前に付ける）、`{xy}^2`（`{}` でまとめた親文字）。添え字は一字か `{…}`。
 //! - エスケープ：`\{`、`\}`、`\|`、`\/`、`\\`、`\^`、`\_`。
@@ -25,8 +27,8 @@
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, Heading, Inline, InlineKind, InlineStyle, Length, Note, NoteKind, PageBreak, Paragraph,
-    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, Scripts, SourceSpan, Subtitle,
-    TcyPart, TitleItem, TitlePage, TitlePageKind,
+    ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan,
+    Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -159,17 +161,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "tatechuyoko" => {
             let parts = tcy_arg(sc)?;
-            let text: String = parts
-                .iter()
-                .map(|p| match p {
-                    TcyPart::Text(t) => t.clone(),
-                    TcyPart::Ruby(r) => match &r.kind {
-                        RubyKind::Group { base, .. } => base.clone(),
-                        RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
-                    },
-                    TcyPart::Scripted(s) => s.text(),
-                })
-                .collect();
+            let text: String = parts.iter().map(TcyPart::text).collect();
             if text.is_empty() {
                 return Err(ParseError::new(at, sc.pos, "縦中横の中身が空"));
             }
@@ -267,8 +259,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if b.subtitle.is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\subtitle` が一つの見出しに二度ある"));
             }
-            if spec.form == waritsuke_core::HeadingForm::RunIn {
-                return Err(ParseError::new(at, sc.pos, "同行見出しに副題は付けられない"));
+            if matches!(spec.form, waritsuke_core::HeadingForm::RunIn | waritsuke_core::HeadingForm::CutIn) {
+                return Err(ParseError::new(at, sc.pos, "同行見出し・窓見出しに副題は付けられない"));
             }
             // 中は本文と同じに読む（段落は一つ）。書体の既定は見出しの書体。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
@@ -309,7 +301,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             // `\subsup` は下付き・上付きの順に横に並べる。
             let after = sub.into_iter().map(ScriptColumn::sub).chain(sup.map(ScriptColumn::sup)).collect();
             b.push_inline(
-                InlineKind::Scripted(Scripts { base, before: Vec::new(), after }),
+                InlineKind::Scripted(ScriptedBase { base, before: Vec::new(), after }),
                 span(at, sc.pos),
                 first,
                 last,
@@ -407,6 +399,43 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.push_inline(InlineKind::Note(Note { kind, body }), span(at, sc.pos), None, None);
             Ok(())
         }
+        "object" | "blockobject" | "overlay" => {
+            use crate::object::{ObjectCommand, ObjectOptions};
+            let command = match name {
+                "object" => ObjectCommand::Inline,
+                "blockobject" => ObjectCommand::Block,
+                _ => ObjectCommand::Overlay,
+            };
+            let options = read_option(sc)?;
+            let key = read_arg(sc, false)?.pieces.concat();
+            let o =
+                ObjectOptions::parse(command, &key, options.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if command == ObjectCommand::Inline {
+                b.push_inline(InlineKind::Object(o.inline()), span(at, sc.pos), None, None);
+                return Ok(());
+            }
+            if b.quote.is_some() || b.in_note {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注の中に置けない")));
+            }
+            b.end_paragraph();
+            b.blocks.push(match command {
+                ObjectCommand::Block => Block::Object(o.block()),
+                _ => Block::Overlay(o.overlay()),
+            });
+            Ok(())
+        }
+        "endoverlay" => {
+            let name = read_arg(sc, false)?.pieces.concat();
+            if name.trim().is_empty() {
+                return Err(ParseError::new(at, sc.pos, "`\\endoverlay` の引数（名前）が空"));
+            }
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\endoverlay` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::OverlayEnd(name.trim().into()));
+            Ok(())
+        }
         "nofolio" => {
             if b.quote.is_some() || b.in_note || b.title_page.is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\nofolio` は引用・注・扉の中に置けない"));
@@ -441,6 +470,38 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             run(&mut inner, b, errors);
             b.flush_text();
             b.inline_style = outer;
+            Ok(())
+        }
+        "mbox" => {
+            // 中身は本文と同じに読み、中で改行しない。
+            let style = b.inline_style.then(&StyleDelta::no_break()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
+        "furiwake" => {
+            let options = read_option(sc)?;
+            // `|` で項目、`/` で項目の中の行を分ける。
+            let mut items: Vec<Vec<Vec<TcyPart>>> = vec![Vec::new()];
+            let mut slash = false;
+            for (line, sep) in parts_arg(sc, "振分け", true)? {
+                if line.is_empty() {
+                    return Err(ParseError::new(at, sc.pos, "振分けの行が空（区切りの前後を含む）"));
+                }
+                if !slash && !items.last().expect("空でない").is_empty() {
+                    items.push(Vec::new());
+                }
+                items.last_mut().expect("空でない").push(line);
+                slash = sep == '/';
+            }
+            let mut f = crate::object::furiwake(options.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            f.items = items;
+            b.push_inline(InlineKind::Furiwake(f), span(at, sc.pos), None, None);
             Ok(())
         }
         "warichu" => {
@@ -514,7 +575,7 @@ fn scripts(sc: &mut Scanner<'_>, b: &mut Builder) -> Result<(), ParseError> {
 }
 
 /// 添え字を一つ読む（[`scripts`] の書き方）。`^`・`_` で始まれば、`prev` で直前の字を取り出して親文字にする。
-fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<Scripts, ParseError> {
+fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Result<ScriptedBase, ParseError> {
     let at = sc.pos;
     let err = |sc: &Scanner<'_>, m: &str| ParseError::new(at, sc.pos.max(at + 1), m);
     let (base, before) = if double_mark(&sc.src[sc.pos..]).is_some() {
@@ -529,7 +590,7 @@ fn read_scripts(sc: &mut Scanner<'_>, prev: impl FnOnce() -> Option<char>) -> Re
         (c.to_string(), Vec::new())
     };
     let after = if single_mark(&sc.src[sc.pos..]).is_some() { script_columns(sc, false)? } else { Vec::new() };
-    Ok(Scripts { base, before, after })
+    Ok(ScriptedBase { base, before, after })
 }
 
 /// 添え字の列を、書いた順に読む（`double` なら `^^`・`__`）。空の `{}` で次の列に移る。後ろの添え字の後ろの
@@ -635,7 +696,10 @@ fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
         return Ok(None);
     }
     sc.bump();
-    while sc.peek().is_some_and(|c| c != ']' && c != '\n' && c != '{') {
+    // `"…"` の中は `]`・`{` も値の字（括弧の字などを書くため）。
+    let mut quoted = false;
+    while let Some(c) = sc.peek().filter(|&c| c != '\n' && (quoted || (c != ']' && c != '{'))) {
+        quoted ^= c == '"';
         sc.bump();
     }
     let value = sc.src[at + 1..sc.pos].to_owned();
@@ -698,6 +762,13 @@ pub(crate) fn paragraph_style(arg: &str, base: ParagraphStyle) -> Result<Paragra
 
 /// `\tatechuyoko` の引数を読む。中に書けるのは文字列（エスケープを含む）と `\ruby` だけ。
 fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
+    Ok(parts_arg(sc, "縦中横", false)?.pop().map(|(p, _)| p).unwrap_or_default())
+}
+
+/// 縦中横の中身と同じ要素の引数を読む。`split` なら、エスケープしない `|`・`/` で区切り、区切りの前の要素の
+/// 並びと、区切りの字（最後は `}`）の列を返す。
+fn parts_arg(sc: &mut Scanner<'_>, what: &str, split: bool) -> Result<Vec<(Vec<TcyPart>, char)>, ParseError> {
+    let mut out = Vec::new();
     let at = sc.pos;
     if sc.peek() != Some('{') {
         return Err(ParseError::new(at, at, "命令の後ろに `{` がない"));
@@ -721,9 +792,15 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
         };
         match c {
             '}' => break,
+            '|' | '/' if split => {
+                if !text.is_empty() {
+                    parts.push(TcyPart::Text(std::mem::take(&mut text)));
+                }
+                out.push((std::mem::take(&mut parts), c));
+            }
             '{' => {
                 skip_to_close(sc, 1);
-                return Err(ParseError::new(here, here + 1, "縦中横の中に `{` は書けない（入れ子は禁止）"));
+                return Err(ParseError::new(here, here + 1, format!("{what}の中に `{{` は書けない（入れ子は禁止）")));
             }
             '\n' | '\r' => {
                 skip_to_close(sc, 0);
@@ -740,7 +817,7 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
                     }
                     if &sc.src[here + 1..sc.pos] != "ruby" {
                         skip_to_close(sc, 0);
-                        return Err(ParseError::new(here, sc.pos, "縦中横の中に書ける命令は `\\ruby` だけ"));
+                        return Err(ParseError::new(here, sc.pos, format!("{what}の中に書ける命令は `\\ruby` だけ")));
                     }
                     if !text.is_empty() {
                         parts.push(TcyPart::Text(std::mem::take(&mut text)));
@@ -759,7 +836,8 @@ fn tcy_arg(sc: &mut Scanner<'_>) -> Result<Vec<TcyPart>, ParseError> {
     if !text.is_empty() {
         parts.push(TcyPart::Text(text));
     }
-    Ok(parts)
+    out.push((parts, '}'));
+    Ok(out)
 }
 
 /// 引数の終わりの `}` まで読み飛ばす（誤りの後で解析を続けるため）。`depth` は、読み飛ばしの前に
@@ -1053,6 +1131,7 @@ impl Builder {
                         form: h.form,
                         punctuation: h.punct,
                         lines_after_heading: h.afterlines,
+                        cut_in_lines: h.textlines,
                     })
                 }
             });
@@ -1131,7 +1210,7 @@ fn title_page_options(arg: &str) -> Result<(TitlePageKind, bool), String> {
 }
 
 impl Builder {
-    /// 扉を終える。中身は見出し・段落・空き行だけ。
+    /// 扉を終える。中身は見出し・段落・空き行・外部オブジェクト（重ねて描くものを含む）だけ。
     fn end_title_page(&mut self) -> Result<(), ParseError> {
         self.end_paragraph();
         let Some(t) = self.title_page.take() else { return Ok(()) };
@@ -1141,7 +1220,15 @@ impl Builder {
                 Block::Heading(h) => TitleItem::Heading(h),
                 Block::Paragraph(p) => TitleItem::Paragraph(p),
                 Block::BlankLines(n) => TitleItem::BlankLines(n),
-                _ => return Err(ParseError::new(t.at, t.end, "扉の中には見出し・段落・空き行だけを書く")),
+                Block::Object(o) => TitleItem::Object(o),
+                Block::Overlay(o) => TitleItem::Overlay(o),
+                _ => {
+                    return Err(ParseError::new(
+                        t.at,
+                        t.end,
+                        "扉の中には見出し・段落・空き行・外部オブジェクトだけを書く",
+                    ));
+                }
             });
         }
         self.blocks.push(Block::TitlePage(TitlePage { content, kind: t.kind, folio: t.folio }));

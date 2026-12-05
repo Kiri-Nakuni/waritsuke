@@ -115,7 +115,9 @@ pub(crate) fn parse_face(value: &str) -> Result<FaceSpec, String> {
         *w = weight.0;
         *italic = shape != FontShape::Upright;
     }
-    Ok(FaceSpec { family: family.to_owned(), script, weight, width, shape, font })
+    // `rm` は主のファミリー（`jafont`・`font` と同じ、名前の空のファミリー。`\textstyle` の `family=rm` と同じ）。
+    let family = if family == "rm" { String::new() } else { family.to_owned() };
+    Ok(FaceSpec { family, script, weight, width, shape, font })
 }
 
 /// 先頭の空白で区切った語と、その後ろ（前の空白を除く）。
@@ -247,7 +249,8 @@ impl std::error::Error for FontError {}
 /// パスのフォントをファイルから、名前のフォントをシステムのフォントから読み込む。
 ///
 /// システムのフォントの一覧は、初めて名前を引くときに一度だけ作り、以後は使い回す（フォントを足しても、作り
-/// 直すまで見えない）。
+/// 直すまで見えない）。一覧はファイルに書いておき（[`SystemFonts::write_index`]）、次の起動で読める
+/// （[`SystemFonts::read_index`]）。[`SystemFonts::clear`] で捨てると、次に名前を引くときに作り直す。
 #[derive(Default)]
 pub struct SystemFonts {
     db: OnceLock<fontdb::Database>,
@@ -258,6 +261,34 @@ impl SystemFonts {
         SystemFonts { db: OnceLock::new() }
     }
 
+    /// システムのフォントの一覧（なければ作る）。
+    fn db(&self) -> &fontdb::Database {
+        self.db.get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            db.load_system_fonts();
+            db
+        })
+    }
+
+    /// 一覧（なければ作る）を `path` に書く。形式は行の並びの文字列（版つき）。ファイルの置き場所は呼び出し側が
+    /// 決める（ふつうはアプリのキャッシュのフォルダ）。
+    pub fn write_index(&self, path: &Path) -> std::io::Result<()> {
+        crate::font_index::write(self.db(), path)
+    }
+
+    /// `path` に書いた一覧を読み、今の一覧と替える。フォントが足された・変わったなどで古ければ何もせず
+    /// `false`（次に名前を引くときに作り直す。書き直すには [`SystemFonts::write_index`]）。
+    pub fn read_index(&mut self, path: &Path) -> std::io::Result<bool> {
+        let Some(db) = crate::font_index::read(path)? else { return Ok(false) };
+        self.db = OnceLock::from(db);
+        Ok(true)
+    }
+
+    /// メモリの一覧を捨てる（ファイルは消さない）。
+    pub fn clear(&mut self) {
+        self.db = OnceLock::new();
+    }
+
     /// `font` を読み込む。パスは `base` からの相対パス（絶対パスならそのまま）。名前は、ファミリー名が一致する
     /// フォントのうち太さ・italic の最も近いもの（CSS のフォントの選び方）、なければ PostScript 名が一致する
     /// もの。
@@ -266,11 +297,7 @@ impl SystemFonts {
         match font {
             FontSpec::Path(p) => std::fs::read(base.join(p)).map(FontData::new).map_err(|e| fail(e.to_string())),
             FontSpec::Name { name, weight, italic } => {
-                let db = self.db.get_or_init(|| {
-                    let mut db = fontdb::Database::new();
-                    db.load_system_fonts();
-                    db
-                });
+                let db = self.db();
                 let query = fontdb::Query {
                     families: &[fontdb::Family::Name(name)],
                     weight: fontdb::Weight(*weight),

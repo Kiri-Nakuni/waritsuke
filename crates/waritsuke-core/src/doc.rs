@@ -32,6 +32,14 @@ pub enum Block {
     PageBreak(PageBreak),
     /// 中扉・半扉（JLReq §4.1.2、[`TitlePage`]）。
     TitlePage(TitlePage),
+    /// 重ねて描く外部オブジェクト（[`Overlay`]）。本文の流れの中で場所を取らない。ページの領域に重ねるものは、
+    /// 次のブロックの最初の行が載るページ（後ろにブロックがなければ最後のページ）に描く。
+    Overlay(Overlay),
+    /// この名前の、後ろの全ページに描く重ねて描くもの（[`Overlay::repeat`]）を、次のブロックの最初の行が載る
+    /// ページから描かない。
+    OverlayEnd(String),
+    /// ブロックの外部オブジェクト（[`BlockObject`]）。
+    Object(BlockObject),
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
@@ -54,12 +62,12 @@ pub struct TitlePage {
 
 impl TitlePage {
     /// 中身の段落を並びの順に：見出しは [`Heading::paragraphs`]。
-    pub fn all_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+    pub fn paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
         self.content.iter().flat_map(|i| {
             let (h, p) = match i {
                 TitleItem::Heading(h) => (Some(h), None),
                 TitleItem::Paragraph(p) => (None, Some(p)),
-                TitleItem::BlankLines(_) => (None, None),
+                TitleItem::BlankLines(_) | TitleItem::Object(_) | TitleItem::Overlay(_) => (None, None),
             };
             h.into_iter().flat_map(Heading::paragraphs).chain(p)
         })
@@ -74,6 +82,168 @@ pub enum TitleItem {
     Paragraph(Paragraph),
     /// 空き行。
     BlankLines(u32),
+    /// ブロックの外部オブジェクト（扉の図版）。
+    Object(BlockObject),
+    /// 重ねて描くもの（扉のページに描く。全面の画像は紙の領域に重ねる）。
+    Overlay(Overlay),
+}
+
+/// 外部オブジェクト（JLReq §3.7）：画像・数式など、コアが中身を知らないもの。コアは大きさと置き場所だけを
+/// 決め、表示リストに `key` を渡す（[`crate::DisplayItem::Object`]）。描くのは表示の層。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Object {
+    /// 表示の層が中身を引く鍵（画像のパス、数式の原稿など）。
+    pub key: String,
+    /// 代替テキスト（PDF/UA の `Alt`）。
+    pub alt: String,
+    /// 名前。重ねて描くものの置き場所（[`Anchor::Object`]）と重なりの順（[`Layer`]）で、このオブジェクトを
+    /// 指すのに使う。文書の中で一意にする（重なれば最初のもの）。
+    pub name: Option<String>,
+    /// 原稿の範囲（診断に使う）。
+    pub source: SourceSpan,
+}
+
+/// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の `lines` 行の行取りを
+/// 占める、分割しない要素。行の方向には `length`（`None` は行長）を取り、行長の中で `align` に揃える
+/// （両端そろえ・均等割りは行頭）。行長より長ければ行長にする（診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockObject {
+    pub object: Object,
+    /// 行取りの行数（0 は 1）。
+    pub lines: u32,
+    pub length: Option<Length>,
+    pub align: Align,
+}
+
+/// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を
+/// 取らない。扉の全面の画像、柱の画像（[`crate::Canvas::object`]）など。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Overlay {
+    pub object: Object,
+    pub anchor: Anchor,
+    pub layer: Layer,
+    /// `anchor` の矩形の中の位置と大きさ。既定は `anchor` の矩形そのもの。
+    pub place: Placement,
+    /// 後ろの全ページにも描く（領域の `anchor` だけ）。同じ名前（[`Object::name`]）の次の重ねて描くものか
+    /// [`Block::OverlayEnd`] のページの前のページまで。
+    pub repeat: bool,
+}
+
+/// 重ねて描くものの矩形。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Anchor {
+    /// ページの領域（[`crate::Region`]）。そのページにその領域がなければ描かない（診断を返す）。
+    Region(crate::Region),
+    /// 名前の付いたインライン・ブロックの外部オブジェクトの箱（[`Object::name`]）。その箱のあるページに描く。
+    Object(String),
+}
+
+impl Default for Anchor {
+    fn default() -> Self {
+        Anchor::Region(crate::Region::Paper)
+    }
+}
+
+/// 重ねて描くものの矩形を、ページの領域（公開情報、[`crate::Region`]）の辺から決める。横は `left`・`right`・
+/// `width`、縦は `top`・`bottom`・`height` のうち二つまでを指定する。指定しない辺は基準の矩形（[`Overlay::anchor`]）
+/// の辺。一方の辺と大きさを指定すれば、もう一方の辺は大きさから決める。座標はページの物理的な向き（左・上）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Placement {
+    pub left: Option<Edge>,
+    pub right: Option<Edge>,
+    pub width: Option<Length>,
+    pub top: Option<Edge>,
+    pub bottom: Option<Edge>,
+    pub height: Option<Length>,
+}
+
+/// 領域の辺（または中央）から `offset` だけ右・下（負なら左・上）の位置。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Edge {
+    pub region: crate::Region,
+    pub side: Side,
+    pub offset: Length,
+}
+
+/// 矩形の辺。`Center` は、横の指定（`left`・`right`）では左右の中央、縦の指定では上下の中央。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+impl Placement {
+    /// 矩形を決める。`base` は基準の矩形、`regions` はページの領域、`len` は長さを sp に直す。辺の領域がページに
+    /// なければ、その領域を返す（`Err`）。
+    pub fn resolve(
+        &self,
+        base: crate::Rect,
+        regions: &[(crate::Region, crate::Rect)],
+        len: impl Fn(Length) -> crate::Sp,
+    ) -> Result<crate::Rect, crate::Region> {
+        let at = |e: &Edge, horizontal: bool| -> Result<crate::Sp, crate::Region> {
+            let r = regions.iter().find(|(k, _)| *k == e.region).map(|(_, r)| *r).ok_or_else(|| e.region.clone())?;
+            let v = match (e.side, horizontal) {
+                (Side::Left, _) => r.x,
+                (Side::Right, _) => r.x + r.width,
+                (Side::Top, _) => r.y,
+                (Side::Bottom, _) => r.y + r.height,
+                (Side::Center, true) => r.x + r.width.half(),
+                (Side::Center, false) => r.y + r.height.half(),
+            };
+            Ok(v + len(e.offset))
+        };
+        // 一つの向き：（始めの辺、終わりの辺、大きさ）から（位置、大きさ）。
+        let axis = |start: &Option<Edge>,
+                    end: &Option<Edge>,
+                    size: Option<Length>,
+                    (b0, b1): (crate::Sp, crate::Sp),
+                    horizontal: bool|
+         -> Result<(crate::Sp, crate::Sp), crate::Region> {
+            let s = start.as_ref().map(|e| at(e, horizontal)).transpose()?;
+            let e = end.as_ref().map(|e| at(e, horizontal)).transpose()?;
+            let size = size.map(&len);
+            let (a, b) = match (s, e, size) {
+                (Some(a), _, Some(w)) => (a, a + w),
+                (None, Some(b), Some(w)) => (b - w, b),
+                (None, None, Some(w)) => (b0, b0 + w),
+                (s, e, None) => (s.unwrap_or(b0), e.unwrap_or(b1)),
+            };
+            Ok((a, b - a))
+        };
+        let (x, width) = axis(&self.left, &self.right, self.width, (base.x, base.x + base.width), true)?;
+        let (y, height) = axis(&self.top, &self.bottom, self.height, (base.y, base.y + base.height), false)?;
+        Ok(crate::Rect { x, y, width, height })
+    }
+}
+
+/// 重なりの順。本文（字・罫と、インライン・ブロックの外部オブジェクト）を一つの層とし、重ねて描くものを、その
+/// 上か下に置く。`above`・`below` で、名前の付いた重ねて描くもの・外部オブジェクト（[`Object::name`]）との
+/// 上下を決める。インライン・ブロックの外部オブジェクトの名前は、本文の層を指す。同じページにない名前は無視する。
+/// 決めた上下に矛盾があれば、`plane` と文書の順で描く（診断を返す）。上下の決まらないものは文書の順に描く。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Layer {
+    pub plane: Plane,
+    /// 同じ `plane` の中での大まかな高さ。小さいものを下に描く。`above`・`below` と違い、矛盾しない。
+    pub level: i32,
+    /// この名前のものより上に描く。
+    pub above: Vec<String>,
+    /// この名前のものより下に描く。
+    pub below: Vec<String>,
+}
+
+/// 本文の上か下か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Plane {
+    /// 本文の上（オーバーレイ）。
+    #[default]
+    Over,
+    /// 本文の下（アンダーレイ）。
+    Under,
 }
 
 /// 中扉か半扉か。
@@ -162,7 +332,8 @@ pub struct Heading {
     pub level: u8,
     /// 字の大きさ（本文の字の大きさに対する比。和文・欧文とも）。
     pub size: Scaled,
-    /// 行取りの行数（本文の行で数える。0 は 1 と同じ）。
+    /// 行取りの行数（本文の行で数える。0 は 1 と同じ）。見出しの行が収まらなくても増やさず、行取りの始め
+    /// （横組は上、縦組は右）にそろえて後ろに重ねる。
     pub lines: u32,
     /// 段組での幅（段抜きにするか）。
     pub span: HeadingSpan,
@@ -175,6 +346,8 @@ pub struct Heading {
     /// すぐ前が別行見出しのときの行取りの行数（JLReq §4.1.6：レベルの異なる見出しを続けて掲げるとき、単独の
     /// ときと見た目の空きを揃えるために行取りを変える）。`None` は [`Heading::lines`] と同じ。
     pub lines_after_heading: Option<u32>,
+    /// 窓見出しの見出しの行数（[`HeadingForm::CutIn`]）。`None` は字数から決める。ほかの形では使わない。
+    pub cut_in_lines: Option<u32>,
 }
 
 /// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
@@ -202,6 +375,16 @@ pub enum HeadingForm {
     /// （[`Heading::lines`]）・段抜き・副題は使わない。ページ・段の末尾に置いてよい。すぐ後ろが段落でなければ、
     /// 見出しだけの段落にする。
     RunIn,
+    /// 窓見出し（JLReq §4.1.10）：すぐ後ろの段落の先頭に、本文の [`Heading::lines`] 行を取る領域を作って置き、
+    /// 本文をその分下げる。見出しの行数は [`Heading::cut_in_lines`]、なければ字数で決める（6 字までは 1 行、
+    /// 20 字までは 2 行、それより多ければ 3 行。JIS X 4051 の既定）。行数分の字数の位置（2 行なら 1/2、3 行なら
+    /// 1/3 と 2/3）に最も近い改行できる所で折り返し、行の間は見出しの字の大きさの四分。見出しの行は行取りの中央
+    /// に置く。行取りに収まらなければ、行取りの始め（横組は上、縦組は右）にそろえ、後ろの本文に重ねる
+    /// （行取りは指定どおり）。字下げは本文の字の大きさの二分、領域の
+    /// 字詰め方向の幅は本文の字の大きさの整数倍、本文との間は全角。領域はページ・段をまたがない。字の大きさは
+    /// [`Heading::size`]、書体は見出しの要素の書体（ゴシック体にするなど）。段抜き・副題は使わない。すぐ後ろが
+    /// 段落でなければ、見出しだけの段落にする。
+    CutIn,
 }
 
 impl Default for Heading {
@@ -217,6 +400,7 @@ impl Default for Heading {
             form: HeadingForm::Block,
             punctuation: HeadingPunctuation::Normal,
             lines_after_heading: None,
+            cut_in_lines: None,
         }
     }
 }
@@ -261,7 +445,6 @@ pub struct ParagraphStyle {
 
 /// そろえの処理（JLReq §3.5.3）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
 pub enum Align {
     /// 両端揃え（普通の段落）：行の調整で行長に揃え、最終行は行頭に揃える。
     #[default]
@@ -292,7 +475,7 @@ pub struct Inline {
 /// 大きさ 60%、上付きは 0.35 字上げ、下付きは 0.075 字下げ）。前の列は親文字の側（右）に、後ろの列は親文字の側
 /// （左）に揃える。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Scripts {
+pub struct ScriptedBase {
     pub base: String,
     /// 親文字の前の列。先頭が親文字に最も近い。
     pub before: Vec<ScriptColumn>,
@@ -300,7 +483,7 @@ pub struct Scripts {
     pub after: Vec<ScriptColumn>,
 }
 
-impl Scripts {
+impl ScriptedBase {
     /// 字の並び：前の列（外側から）、親文字、後ろの列（内側から）。一つの列は上付き・下付きの順。
     pub fn text(&self) -> String {
         fn col(c: &ScriptColumn) -> impl Iterator<Item = &str> {
@@ -356,6 +539,8 @@ pub struct InlineStyle {
     /// 行送りの方向に動かす量（横組は上、縦組は右が正。TeX のロゴの E を下げる、など）。`zw`・`em` は、この
     /// 要素の字の大きさで解決する。
     pub raise: Length,
+    /// 中で改行しない（TeX の `\mbox`）。続く要素がどれもこれなら、その間でも改行しない。強制改行は効く。
+    pub no_break: bool,
 }
 
 impl Default for InlineStyle {
@@ -367,6 +552,7 @@ impl Default for InlineStyle {
             shape: crate::FontShape::Upright,
             size: Scaled::ONE,
             raise: Length::Abs(crate::Sp::ZERO),
+            no_break: false,
         }
     }
 }
@@ -383,7 +569,7 @@ pub enum InlineKind {
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。
     Space,
     /// 縦中横。縦組では中身を横書きにして一字分に収める。横組では普通の文字列として組む。
-    /// 中身に置けるのは文字列とルビだけ（入れ子の制約を型で課す）。
+    /// 中身に置けるのは [`TcyPart`]（文字列、ルビ、添え字）だけ（入れ子の制約を型で課す）。
     TateChuYoko(Vec<TcyPart>),
     /// 割注（JLReq §3.4）。本文の半分の大きさの字を二行に組み、行をまたいで分けられる。括弧は割注の外側に
     /// 書く（例：`（` 割注 `）`）。割注のすぐ前の始め括弧類・すぐ後ろの終わり括弧類は、割注始め・終わり括弧類
@@ -405,12 +591,100 @@ pub enum InlineKind {
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
     LineBreak,
-    /// 添え字（JLReq §3.7.1、[`Scripts`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
+    /// 添え字（JLReq §3.7.1、[`ScriptedBase`]）。親文字と添え字は一つの箱（親文字群中の文字（添え字付き）、cl-21）で、
     /// 中で改行せず、行の調整で字間を空けない。縦組では全体を時計回りに 90° 回して置く。
-    Scripted(Scripts),
+    Scripted(ScriptedBase),
     /// 注（JLReq §4.2）。ここに合印（注の番号、cl-20）を置き、注の本文は注の種類の場所に置く。番号と合印の
     /// 置き方は [`crate::Settings::notes`] の、その種類の設定で決まる。注の本文の中の注は無視する（診断を返す）。
     Note(Note),
+    /// インラインの外部オブジェクト（[`InlineObject`]）。
+    Object(InlineObject),
+    /// 振分け（JLReq §3.7.2、[`Furiwake`]）。
+    Furiwake(Furiwake),
+}
+
+/// 振分け（JLReq §3.7.2）：項目（振分け行）を行送りの方向に重ねて、一つの箱にする。字間は漢字等（cl-19）と
+/// 同じに扱い、中で改行しない。
+///
+/// 項目の数と行の数は別：項目は行の並びで、一つの項目が何行にもなる。行は、縦中横の中身と同じ要素
+/// （[`TcyPart`]：文字列、ルビ、添え字）の並び。行は行頭にそろえる。ルビは行の字の大きさの半分で、行の前
+/// （横組は上、縦組は右）に置き、親文字とルビの長い方の幅を取る。全体の
+/// 中央を本文の行の中心に合わせ、置いた行の行送りを、全体が収まる行数（[`Furiwake::lines`] があればその
+/// 行数）に広げ、本文の行はその中央に置く。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Furiwake {
+    pub items: Vec<Vec<Vec<TcyPart>>>,
+    /// 和文の字の大きさ（`zw` は本文の字の大きさに対する比）。欧文の字は、本文の欧文の字の大きさを同じ比で
+    /// 変えたもの。
+    pub size: Length,
+    /// 項目の間と、項目の中の行の間の空き。
+    pub item_gap: Length,
+    pub line_gap: Length,
+    /// 行の字詰め方向の長さ（括弧を除く）。`None` は最も長い行の長さ。
+    pub measure: Option<Length>,
+    /// 行取りの行数（本文の行で数える）。`None` は全体が収まる行数。全体が収まらなくても増やさず、前後の行に
+    /// 重ねる（指定どおり）。
+    pub lines: Option<u32>,
+    /// 前と後ろの括弧（[`Bracket`]）。`None` の側には括弧を付けない（幅も取らない）。
+    pub brackets: [Option<Bracket>; 2],
+}
+
+impl Default for Furiwake {
+    fn default() -> Furiwake {
+        Furiwake {
+            items: Vec::new(),
+            size: Length::Zw(Scaled(Scaled::ONE.0 / 2)),
+            item_gap: Length::Abs(crate::Sp::ZERO),
+            line_gap: Length::Abs(crate::Sp::ZERO),
+            measure: None,
+            lines: None,
+            brackets: [None, None],
+        }
+    }
+}
+
+/// 振分けの括弧。行送りの方向に、振分けの全体の長さまで伸ばす。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Bracket {
+    pub kind: BracketKind,
+    /// 字詰め方向の幅（本文の字の大きさに対する比）。字なら字形をこの比で伸縮する（行送りの方向だけ伸ばすと
+    /// 字が細く見えるため）。
+    pub width: Scaled,
+}
+
+/// 振分けの括弧の中身。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BracketKind {
+    /// 字（和文のフォント。縦組では縦書きの字形）。
+    Char(char),
+    /// 外部オブジェクト（[`Bracket::width`] × 振分けの全体の長さの箱）。
+    Object(Object),
+}
+
+/// インラインの外部オブジェクト（インラインの数式・画像、JLReq §3.7）：行の方向に `length`、行送り方向に基本
+/// 版面の `lines` 行分（行取り）の大きさを取る箱。箱の行送り方向の後ろの端（横組は下、縦組は左）を、置いた行の
+/// 字の枠の後ろの端に揃え、前の行の側へ広げる。字間は漢字等（cl-19）と同じに扱い、中で改行しない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineObject {
+    pub object: Object,
+    pub length: Length,
+    /// 行送り方向に取る行数（0 は 1）。
+    pub lines: u32,
+    pub wrap: ObjectWrap,
+}
+
+/// 2 行以上のインラインの外部オブジェクトの、行送り方向の扱い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum ObjectWrap {
+    /// 置いた行の行送りを広げる（前の行との間を `lines - 1` 行分空ける）。
+    #[default]
+    Expand,
+    /// 本文を回り込ませる（窓見出し、JLReq §4.1.10）：段落の先頭に置き、段落の最初の行から後ろへ `lines` 行分を
+    /// 占め、2 行目から `lines` 行目までを、1 行目の箱の後ろの位置まで下げる。この行は一つにまとめてページ・段を
+    /// 分けない。段落の先頭でなければ `Expand` と同じに扱う（診断を返す）。
+    RunAround,
 }
 
 /// 注。
@@ -423,6 +697,7 @@ pub struct Note {
 
 /// 注の種類（JLReq §4.2.1）。置き場所は組方向で決まる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum NoteKind {
     /// 脚注：横組はページ（段）の地側（§4.2.5）、縦組は版面の地側の注の領域（§4.2.7）。
     Footnote,
@@ -436,13 +711,25 @@ pub enum NoteKind {
 
 /// 縦中横の中身。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TcyPart {
     Text(String),
     /// 縦中横の一部（または全体）に付くルビ。縦組では、ルビは縦中横の右に、縦中横の中央に揃えて置く。
     Ruby(Ruby),
     /// 添え字の付いた親文字（JLReq §3.7.1 の注：縦組で、短い添え字付きの文字列は縦中横にしてもよい）。縦組では
     /// 横組と同じに組み、ほかの部分と一緒に縦中横にする。
-    Scripted(Scripts),
+    Scripted(ScriptedBase),
+}
+
+impl TcyPart {
+    /// 本文の文字列（ルビは親文字、添え字は [`ScriptedBase::text`]）。
+    pub fn text(&self) -> String {
+        match self {
+            TcyPart::Text(t) => t.clone(),
+            TcyPart::Ruby(r) => r.base_text(),
+            TcyPart::Scripted(s) => s.text(),
+        }
+    }
 }
 
 /// ルビ。
@@ -459,6 +746,14 @@ impl Ruby {
     /// 位置を文書の既定に任せるルビ。
     pub fn new(kind: RubyKind) -> Ruby {
         Ruby { kind, position: None }
+    }
+
+    /// 親文字の文字列。
+    pub fn base_text(&self) -> String {
+        match &self.kind {
+            RubyKind::Group { base, .. } => base.clone(),
+            RubyKind::Mono(v) | RubyKind::Jukugo(v) => v.iter().map(|p| p.base.as_str()).collect(),
+        }
     }
 }
 
@@ -500,6 +795,7 @@ pub struct RubyPair {
 /// 原稿の範囲。コアは中身を解釈しない。
 ///
 /// 単位（バイトか文字か）と原点は入力の層が決める。コアはそのまま表示リストと診断へ引き継ぐ。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SourceSpan {
     pub start: u32,

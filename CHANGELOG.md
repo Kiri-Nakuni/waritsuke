@@ -3,6 +3,72 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 0.10.0（2026-12-05）
+
+### 追加
+
+- 外部オブジェクト（`Object`：描く側が解決する `key`、代替テキスト `alt`、名前 `name`）。core は中身の形式を知らず、
+  表示リストに `DisplayItem::Object`（`PlacedObject`：`key`、矩形、重なりの深さ）を出す。
+  - インライン：`InlineKind::Object`（`InlineObject`：行の方向の長さと、取る行数）。`ObjectWrap::Expand` は行送りを
+    広げ、`ObjectWrap::RunAround` は段落の先頭に置いて 2 行目からの行を箱の分だけ下げる（本文を回り込ませる）。
+    回り込ませる行はページで分けない。
+  - ブロック：`Block::Object`（`BlockObject`：行取りの行数、長さ、そろえ）。
+  - 重ねて描くもの：`Block::Overlay`（`Overlay`：ページの領域か名前の付いた外部オブジェクトの箱 `Anchor` に描く）。
+    重なりの順は `Layer`（本文の上か下か `Plane`、同じ面の中の高さ `level`、名前で指定する上下 `above`・`below`）から
+    ページごとに決め、矛盾があれば診断を返す。`Overlay::repeat` で後ろの全ページに描き、同じ名前の次のものか
+    `Block::OverlayEnd` で終える。
+  - 位置と大きさ `Overlay::place`（`Placement`）：ページの領域の辺（`Edge`・`Side`）からの距離で決める。
+    `Placement::resolve` は飾りからも使える。
+  - 扉の中身 `TitleItem::Object`・`TitleItem::Overlay`。飾りからは `Canvas::object` で描く。
+- 差分：`Layout::diff`（`LayoutDiff`：ページ数、描き直すページ、新しいフォント、診断が変わったか）と、ページの内容の
+  ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
+- 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
+- 振分け（JLReq §3.7.2）：`InlineKind::Furiwake`（`Furiwake`）。項目の数と行の数は別（項目の中で改行できる）。行は縦中横の中身と同じ要素（`TcyPart`：文字列・ルビ・添え字）の並びで、
+  ルビは行の前に置く。字の大きさは長さで指定する。
+  置いた行の行送りを全体が収まる行数（`Furiwake::lines` があればその行数）に広げ、本文の行はその中央に置く。
+  括弧（`Bracket`：字か外部オブジェクト、`BracketKind`）は側ごとに付けるかを決め、全体の長さまで伸ばし、幅は
+  比で指定する。半角の括弧は欧文のフォントで組み、縦組では回す。
+- 字形の縦の倍率 `GlyphRun::y_scale`（振分けの括弧を伸ばすのに使う）。SVG と Qt の描画も対応。
+- 改行しない要素：`InlineStyle::no_break`（テスト用の記法は `\mbox{…}`）。
+- テスト用の記法：命令の `[…]` の `"…"` の中に `]`・`{` を書ける。
+- テスト用の記法：`face` のファミリーの `rm` を主のファミリーとして読む（主のファミリーの太字・斜体を足せる）。
+- 窓見出し（JLReq §4.1.10）：`HeadingForm::CutIn`。後ろの段落の先頭に本文の字の大きさの二分下げて置き、本文を
+  回り込ませる。取る行数は `Heading::lines`（見出しの行が収まらなければ、行取りの始めにそろえて本文に重ねる）。見出しの行数は `Heading::cut_in_lines`（texlike の `textlines`）、
+  なければ字数で決める（6 字まで 1 行、20 字まで 2 行、それより多ければ 3 行）。領域の幅は本文の字の大きさの
+  整数倍、本文との間は全角。
+- テスト用の記法：システムのフォントの一覧をファイルに書いて読む `SystemFonts::write_index`・`read_index`（フォントの
+  フォルダ・ファイルの更新時刻が変われば読まない）と、メモリの一覧を捨てる `SystemFonts::clear`。
+- `Engine::clear_caches`。エンジンは組版のたびに、使わなかったフォントも捨てる（今までは段落と行分割だけ）。
+- `Settings::new(fonts, direction, page)`（既定のない値だけを受け取る）、`TcyPart::text`・`Ruby::base_text`、`Length` の
+  符号の反転（`-length`）。
+- ページの領域 `Region`（紙、基本版面、段、ノンブル、段の末尾の注の領域 `Notes`、並列注の領域 `Parallel`、飾りが
+  `Canvas::region` で公開した領域 `Named`）と `Page::region`・`PageInfo::region`。`Anchor::Object` の名前のオブジェクトが
+  なければ、その名前の公開した領域に重ねて描く。
+- テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。領域の名前は
+  `paper`・`textblock`・`column<n>`・`folio<n>`・`notes<n>`・`headnotes`・`sidenotes`・`footnotes`、ほかは公開した領域。
+- Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前、外部オブジェクトの箱の枠を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。
+- SVG の出力：外部オブジェクトを `<image>` で描く。ページの領域の確認用の図 `regions_svg` と `waritsuke-render --regions`。
+
+### 変更（互換を壊す）
+
+- `Block` に `Overlay`・`OverlayEnd`・`Object` を、`TitleItem` に `Object`・`Overlay` を、`InlineKind` に `Object` を、
+  `DisplayItem` に `Object` を足した。`Page` にフィールド `regions` を足した。
+- `#[non_exhaustive]` の付け方を一つの規則にした（lib.rs の説明）。JLReq で選択肢が決まっている `Align`・`RubyOverhang`・
+  `BracketOverhang`・`RubyReach`・`GroupRubySpacing`・`RubyLineEdge`・`FontShape` から外し、版が上がると増える
+  `PageMode`・`Length`・`TcyPart`・`TcyFit`・`FolioPosition`・`FolioStyle` に付けた。
+- `Settings::lang` と `Lang` を core から除いた（組版の規則に使わない）。テスト用の記法の `lang` は `Manuscript::lang()`
+  （`waritsuke_texlike::Lang`）で読む。
+- 罫の型 `Rule` を除き、`DisplayItem::Rule(Rect)` にした。
+- 名前を変えた：`Scripts` → `ScriptedBase`、`Notes` → `NoteSettings`、`TitlePage::all_paragraphs` → `paragraphs`。
+- `InlineStyle` にフィールド `no_break` を、`GlyphRun` にフィールド `y_scale` を、`InlineKind` に `Furiwake` を足した。
+- `Page::fingerprint` をフィールドからメソッドにした（ページの中身から求める。領域も含める）。
+- `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
+
+### 変更（組版の結果が変わる）
+
+- 別行見出しの行取り（`Heading::lines`）は指定どおりの行数にする。これまでは見出しの行が収まるまで行取りを
+  増やしていた。収まらないときは、行取りの始め（横組は上、縦組は右）にそろえて後ろに重ねる。
+
 ## 0.9.0（2026-12-05）
 
 ### 追加

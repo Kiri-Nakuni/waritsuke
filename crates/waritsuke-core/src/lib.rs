@@ -2,6 +2,11 @@
 //!
 //! 構造化された文書（[`Document`]）を受け取り、JLReq に従って縦組・横組で組む。
 //! Qt にも原稿の記法にも依存せず、入出力もしない。
+//!
+//! 列挙型の `#[non_exhaustive]`：選択肢が JLReq（または論理：左右、縦横など）で決まっているものには付けず、
+//! 利用者が網羅的に `match` できる。Waritsuke の版が上がると選択肢が増えるもの（表示の要素、診断、ブロック・
+//! インラインの種類、組み方・ページのモード、長さの単位、ノンブルの位置・書き方、見出しの形・段抜きなど）には
+//! 付ける。
 
 #![forbid(unsafe_code)]
 
@@ -20,18 +25,20 @@ mod parallel;
 mod ruby;
 mod settings;
 mod shape;
+mod stack;
 #[cfg(test)]
 mod tests;
 
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PositionedGlyph, Rect,
-    Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace, PageSide,
+    PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole,
 };
 pub use doc::{
-    Align, Block, Document, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineStyle,
-    Note, NoteKind, PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, ScriptColumn,
-    Scripts, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Furiwake, Heading, HeadingForm,
+    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object,
+    ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair,
+    RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
@@ -39,8 +46,8 @@ pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use settings::{
     Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
-    FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, Lang, LineBreaking,
-    LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset, NoteStyle, Notes, Numbering, PageMode,
-    PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach, RubyRules,
-    Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
+    FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking,
+    LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering,
+    PageMode, PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach,
+    RubyRules, Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
 };
