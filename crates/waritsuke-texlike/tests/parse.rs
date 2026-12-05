@@ -998,3 +998,17 @@ fn mbox() {
     assert_eq!(flags, vec![false, true, true, false]);
     assert_eq!(p.inlines[2].style.weight.0, 700);
 }
+
+/// 傍線・打ち消し線：`\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`（`none` で消す）。
+#[test]
+fn text_lines() {
+    use waritsuke_core::LineStyle;
+    let d = doc(&format!(
+        "{FRONT}\\uline{{a}}\\uwave{{b}}\\sout{{c}}\\textstyle{{strike=wavy}}{{d}}\\uline{{\\textstyle{{sideline=none}}{{e}}}}"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let lines: Vec<_> = p.inlines.iter().map(|i| (i.style.side_line, i.style.strike)).collect();
+    let (s, w) = (Some(LineStyle::Solid), Some(LineStyle::Wavy));
+    assert_eq!(lines, vec![(s, None), (w, None), (None, s), (None, w), (None, None)]);
+    assert!(!body_err("\\textstyle{strike=double}{a}").is_empty());
+}

@@ -549,6 +549,20 @@ pub struct InlineStyle {
     pub raise: Length,
     /// 中で改行しない（TeX の `\mbox`）。続く要素がどれもこれなら、その間でも改行しない。強制改行は効く。
     pub no_break: bool,
+    /// 傍線（横組は字の下、縦組は字の右に引く下線・傍線）。続く要素が同じ線なら、間も続けて引く。
+    pub side_line: Option<LineStyle>,
+    /// 打ち消し線（字の中央を通す線）。続く要素が同じ線なら、間も続けて引く。
+    pub strike: Option<LineStyle>,
+}
+
+/// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LineStyle {
+    /// 直線。
+    Solid,
+    /// 波線（[`crate::DisplayItem::Wave`]）。
+    Wavy,
 }
 
 impl Default for InlineStyle {
@@ -561,6 +575,8 @@ impl Default for InlineStyle {
             size: Scaled::ONE,
             raise: Length::Abs(crate::Sp::ZERO),
             no_break: false,
+            side_line: None,
+            strike: None,
         }
     }
 }

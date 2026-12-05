@@ -78,6 +78,13 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_rules(painter: *mut QPainter, rects: &[f64]);
 
+        /// 波線を描く。`lines` は線ごとに、太さ、点の数 n、px の点 x, y を n 個、を続けた列。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_waves(painter: *mut QPainter, lines: &[f64]);
+
         /// 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
         ///
         /// # Safety
@@ -135,6 +142,20 @@ pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
         })
         .flatten()
         .collect()
+}
+
+/// ページの波線を、`scale`（px / pt）で [`ffi::paint_waves`] の列にする。`(dx, dy)` だけ動かす。
+pub fn page_waves(page: &Page, scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let mut out = Vec::new();
+    for item in page.all_items() {
+        if let DisplayItem::Wave(w) = item {
+            let points = w.centerline();
+            out.extend([px(w.thickness), points.len() as f64]);
+            out.extend(points.iter().flat_map(|&(x, y)| [px(x) + dx, px(y) + dy]));
+        }
+    }
+    out
 }
 
 /// ページの表示リストを、`scale`（px / pt）で描画の列にする。隣り合う同じ組の並びはまとめる。

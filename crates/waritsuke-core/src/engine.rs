@@ -1187,6 +1187,15 @@ fn heading_stack(s: &Settings, h: &Heading, main: usize, sub: Option<(usize, Opt
     (centers, end)
 }
 
+/// 傍線・打ち消し線を引く区間：行の方向の始めと終わりと線の形。
+struct LineSpan {
+    from: Sp,
+    to: Sp,
+    style: crate::LineStyle,
+    /// 縦組で回した欧文の傍線（字の下、つまり行の左に引く）。
+    rotated: bool,
+}
+
 /// 行の字形を表示リストに足すのに要るもの。
 pub(crate) struct Emit<'a> {
     /// 行の組方向（ページの飾りの字は、文書と違う向きに組むことがある）。
@@ -1199,6 +1208,59 @@ pub(crate) struct Emit<'a> {
 }
 
 impl Emit<'_> {
+    /// 行の傍線・打ち消し線（[`crate::InlineStyle::side_line`]・`strike`）を引く。続く要素が同じ線なら一本に
+    /// つなぐ。太さは字の大きさの 1/20、波線の振幅は字の大きさの 1/20、一周期は字の大きさの 1/4。傍線は字の枠
+    /// （横組は下、縦組は右。縦組で回した欧文は、字の下にあたる左）から字の大きさの 1/10 離す。
+    fn text_lines(
+        &self,
+        para: &Para,
+        p: &Paragraph,
+        set: &SetLine,
+        (origin, center): (Sp, Sp),
+        size: Sp,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let spans = |pick: fn(&crate::InlineStyle) -> Option<crate::LineStyle>| {
+            let mut out: Vec<LineSpan> = Vec::new();
+            let mut open: Option<LineSpan> = None;
+            for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
+                let (from, to) = (set.positions[n], set.positions[n] + u.width);
+                let rotated = u.glyphs.clone().next().is_some_and(|gi| para.glyphs[gi as usize].rotated);
+                match (pick(&p.inlines[u.inline as usize].style), &mut open) {
+                    (Some(style), Some(o)) if o.style == style && o.rotated == rotated => o.to = to,
+                    (Some(style), _) => out.extend(open.replace(LineSpan { from, to, style, rotated })),
+                    (None, _) => out.extend(open.take()),
+                }
+            }
+            out.extend(open);
+            out
+        };
+        let thick = Sp(size.0 / 20);
+        let wave_half = Sp(size.0 / 20) + thick.half();
+        // 行送りの方向の中心（横組は下へ、縦組は右へ正）。
+        let side = size.half() + Sp(size.0 / 10) + wave_half;
+        for (spans, offset) in [(spans(|s| s.side_line), side), (spans(|s| s.strike), Sp::ZERO)] {
+            for l in spans {
+                let offset = if l.rotated { -offset } else { offset };
+                let half = match l.style {
+                    crate::LineStyle::Wavy => wave_half,
+                    _ => thick.half(),
+                };
+                let (a, len) = (origin + l.from, l.to - l.from);
+                let rect = match self.direction {
+                    Direction::Yoko => Rect { x: a, y: center + offset - half, width: len, height: half + half },
+                    Direction::Tate => Rect { x: center + offset - half, y: a, width: half + half, height: len },
+                };
+                items.push(match l.style {
+                    crate::LineStyle::Wavy => {
+                        DisplayItem::Wave(crate::Wave { rect, thickness: thick, wavelength: Sp(size.0 / 4) })
+                    }
+                    _ => DisplayItem::Rule(rect),
+                });
+            }
+        }
+    }
+
     /// 確定した行一つの字形と罫、インラインの外部オブジェクトを足し、置いた外部オブジェクト（インライン要素の
     /// 番号と矩形）を返す。`origin` は行頭の行の方向の位置、`center` は行の中心線、`ja_size` はその段落の和文の
     /// 字の大きさ（割注の組み直しと、外部オブジェクトの揃えに使う）。
@@ -1326,6 +1388,7 @@ impl Emit<'_> {
         }
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
         items.extend(rules.into_iter().map(DisplayItem::Rule));
+        self.text_lines(para, p, set, (origin, center), ja_size, items);
         // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、
         // 回り込ませるものは後ろの行の側へ取る。
         let mut placed = Vec::new();

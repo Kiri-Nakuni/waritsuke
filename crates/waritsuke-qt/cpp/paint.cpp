@@ -9,6 +9,7 @@
 #include <QtGui/QFont>
 #include <QtGui/QImage>
 #include <QtGui/QPen>
+#include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
 
 namespace waritsuke {
@@ -100,6 +101,33 @@ void paint_rules(QPainter* painter, rust::Slice<const double> rects)
     for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
         painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), Qt::black);
     }
+}
+
+void paint_waves(QPainter* painter, rust::Slice<const double> lines)
+{
+    painter->save();
+    for (std::size_t i = 0; i + 1 < lines.size();) {
+        const double width = lines[i];
+        const auto n = static_cast<std::size_t>(lines[i + 1]);
+        i += 2;
+        if (i + 2 * n > lines.size()) {
+            break;
+        }
+        QPainterPath path;
+        for (std::size_t k = 0; k < n; ++k) {
+            const QPointF p(lines[i + 2 * k], lines[i + 2 * k + 1]);
+            if (k == 0) {
+                path.moveTo(p);
+            } else {
+                path.lineTo(p);
+            }
+        }
+        i += 2 * n;
+        painter->setPen(QPen(Qt::black, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+    }
+    painter->restore();
 }
 
 void paint_selection(QPainter* painter, rust::Slice<const double> rects)

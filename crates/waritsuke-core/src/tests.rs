@@ -2536,6 +2536,77 @@ fn interlinear_mark_at_line_start() {
     }
 }
 
+/// 傍線・打ち消し線：傍線は横組で字の下、縦組で字の右、打ち消し線は字の中央を通す。続く要素の同じ線は一本に
+/// つなぎ、波線は `Wave` にする。
+#[test]
+fn text_lines() {
+    use crate::display::DisplayItem;
+    use crate::{InlineStyle, LineStyle, Rect};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let styled = |t: &str, style: InlineStyle| Inline {
+            kind: InlineKind::Text(t.into()),
+            source: SourceSpan::default(),
+            style,
+        };
+        let side = |l| InlineStyle { side_line: Some(l), ..Default::default() };
+        let strike = InlineStyle { strike: Some(LineStyle::Solid), ..Default::default() };
+        let doc = Document {
+            settings: settings(f.clone(), dir, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![
+                text("前"),
+                styled("一二", side(LineStyle::Solid)),
+                styled("三", side(LineStyle::Solid)),
+                styled("波", side(LineStyle::Wavy)),
+                styled("消", strike),
+                styled("Ab", side(LineStyle::Solid)),
+            ]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+        let rules: Vec<Rect> =
+            items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(*r) } else { None }).collect();
+        let waves: Vec<crate::Wave> =
+            items.iter().filter_map(|i| if let DisplayItem::Wave(w) = i { Some(*w) } else { None }).collect();
+        assert_eq!((rules.len(), waves.len()), (3, 1), "{dir:?}: {rules:?}");
+        // 傍線（一二三、Ab）、打ち消し線（消）の順。行の方向の長さ：一二三は 3 字、消は 1 字。
+        let len = |r: &Rect| if dir == Direction::Yoko { r.width } else { r.height };
+        assert_eq!(len(&rules[0]), Sp(30 * pt), "{dir:?}");
+        let latin = rules[1];
+        let rules = [rules[0], rules[2]];
+        assert_eq!(len(&rules[1]), Sp(10 * pt), "{dir:?}");
+        // 欧文の傍線は字の下：横組は下、縦組（回した欧文）は左。
+        let (_, ax, ay, ..) = glyph_of(&l, "A");
+        match dir {
+            Direction::Yoko => assert!(latin.y > ay, "{latin:?} {ay:?}"),
+            Direction::Tate => assert!(latin.x + latin.width < ax, "{latin:?} {ax:?}"),
+        }
+        // 位置：傍線は字の枠の外（横組は下、縦組は右）、打ち消し線は字の枠の中。
+        let (_, gx, gy, size, _) = glyph_of(&l, "一");
+        let (_, cx, cy, ..) = glyph_of(&l, "消");
+        match dir {
+            Direction::Yoko => {
+                // 基準線（y）は字の枠の下端の少し上。傍線はそれより下、打ち消し線は字の枠の中。
+                assert!(rules[0].y > gy, "{:?} {gy:?}", rules[0]);
+                assert!(rules[1].y < cy && rules[1].y > cy - size, "{:?} {cy:?}", rules[1]);
+            }
+            Direction::Tate => {
+                // 字の x は字の枠の中心。傍線は右（字の枠の右端 x + size/2 より右）。
+                assert!(rules[0].x > gx + size.half(), "{:?} {gx:?}", rules[0]);
+                assert!((rules[1].x - cx).0.abs() < size.half().0, "{:?} {cx:?}", rules[1]);
+            }
+        }
+        // 波線の点は矩形の中。
+        let w = waves[0];
+        assert!(w.centerline().iter().all(|&(x, y)| x >= w.rect.x
+            && x <= w.rect.x + w.rect.width
+            && y >= w.rect.y
+            && y <= w.rect.y + w.rect.height));
+    }
+}
+
 /// 書体（[`crate::InlineStyle`]）：ファミリー・ウェイト・シェイプでフォントを引き、なければ近いものに替えて
 /// 診断を返す。大きさは字の大きさを変え、位置は行送りの方向に動かす（行送りは変えない）。
 #[test]

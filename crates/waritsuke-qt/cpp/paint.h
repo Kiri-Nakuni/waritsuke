@@ -21,6 +21,7 @@ void paint_paper(QPainter* painter, double x, double y, double width, double hei
 
 // 罫（黒く塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
 void paint_rules(QPainter* painter, rust::Slice<const double> rects);
+void paint_waves(QPainter* painter, rust::Slice<const double> lines);
 
 // 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
 void paint_selection(QPainter* painter, rust::Slice<const double> rects);

@@ -13,11 +13,14 @@
 - 従属フォント：`FontSet::links`（`FamilyLink`）。ファミリーにない部分（和文・欧文）を、指定したファミリーの書体で組む。
   テスト用の記法の `facelink`（既定は `sans` の和文を `gothic`、`gothic` の欧文を `sans`）。
 - 段組の行数をそろえるかの指定 `Columns::balance`（テスト用の記法の `columnbalance`）。
+- 傍線（下線）と打ち消し線：`InlineStyle::side_line`・`strike`（`LineStyle`：直線・波線）。直線は `DisplayItem::Rule`、
+  波線は新しい `DisplayItem::Wave`（`Wave`、点の列は `Wave::centerline`）。傍線は横組で字の下、縦組で字の右（回した
+  欧文は左）。テスト用の記法の `\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`。SVG と Qt で描く。
 
 ### 変更（互換を壊す）
 
 - `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
-  フィールド `balance` を足した。
+  フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
 
 ### 変更（組版の結果が変わる）
 

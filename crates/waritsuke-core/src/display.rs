@@ -106,6 +106,7 @@ impl Page {
                     r.source.hash(&mut h);
                 }
                 DisplayItem::Rule(r) => r.hash(&mut h),
+                DisplayItem::Wave(w) => w.hash(&mut h),
                 DisplayItem::Object(o) => o.hash(&mut h),
             }
         }
@@ -237,6 +238,38 @@ pub enum DisplayItem {
     Rule(Rect),
     /// 外部オブジェクト（[`crate::Object`]）。
     Object(PlacedObject),
+    /// 波線（傍線・打ち消し線、[`crate::LineStyle::Wavy`]）。
+    Wave(Wave),
+}
+
+/// 波線：矩形 `rect` の長い方の辺に沿って、`rect` の中に収まる正弦波を、太さ `thickness` の線で引く。波の
+/// 一周期の長さは `wavelength`。波の振幅は、短い方の辺から太さを引いた長さの半分。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Wave {
+    pub rect: Rect,
+    pub thickness: Sp,
+    pub wavelength: Sp,
+}
+
+impl Wave {
+    /// 線の中心を通る点の列（一周期を 16 に分けた折れ線）。描く側は、これを太さ `thickness` の線でつなぐ。
+    pub fn centerline(&self) -> Vec<(Sp, Sp)> {
+        let r = self.rect;
+        let horizontal = r.width >= r.height;
+        let (len, cross) = if horizontal { (r.width, r.height) } else { (r.height, r.width) };
+        let amp = (cross - self.thickness).0 as f64 / 2.0;
+        let step = (self.wavelength.0 / 16).max(1);
+        let n = (len.0 + step - 1) / step;
+        (0..=n)
+            .map(|k| {
+                let along = (k * step).min(len.0);
+                let phase = along as f64 / self.wavelength.0.max(1) as f64 * std::f64::consts::TAU;
+                let off = Sp((amp * phase.sin()).round() as i64) + cross.half();
+                if horizontal { (r.x + Sp(along), r.y + off) } else { (r.x + off, r.y + Sp(along)) }
+            })
+            .collect()
+    }
 }
 
 /// 置いた外部オブジェクト。中身を `rect` に収めて描くのは表示の層。

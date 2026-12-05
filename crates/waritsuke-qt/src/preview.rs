@@ -12,8 +12,10 @@ use std::time::Duration;
 use waritsuke_core::{Engine, Layout, Mode, Page, PageSide};
 use waritsuke_texlike::SystemFonts;
 
-use crate::paint::ffi::{paint_objects, paint_paper, paint_regions, paint_rules, paint_runs};
-use crate::paint::{PaintGlyph, PaintObject, PaintRegion, PaintRun, page_objects, page_regions, page_rules, page_runs};
+use crate::paint::ffi::{paint_objects, paint_paper, paint_regions, paint_rules, paint_runs, paint_waves};
+use crate::paint::{
+    PaintGlyph, PaintObject, PaintRegion, PaintRun, page_objects, page_regions, page_rules, page_runs, page_waves,
+};
 use crate::select;
 
 /// 原稿の在りか。
@@ -115,6 +117,8 @@ pub struct PagePaint {
     pub glyphs: Vec<PaintGlyph>,
     /// 罫（x, y, 幅, 高さ を続けた列）。
     pub rules: Vec<f64>,
+    /// 波線（[`page_waves`] の列）。
+    pub waves: Vec<f64>,
     /// ページの矩形（x, y, 幅, 高さ）。
     pub paper: [f64; 4],
     /// 本文の下に描く外部オブジェクトと、本文と上に描くもの。
@@ -140,6 +144,7 @@ impl PagePaint {
             paint_objects(painter, &self.under, frames);
             paint_runs(painter, &self.runs, &self.glyphs);
             paint_rules(painter, &self.rules);
+            paint_waves(painter, &self.waves);
             paint_objects(painter, &self.over, frames);
             paint_regions(painter, &self.regions);
         }
@@ -167,6 +172,7 @@ pub fn page_paint(
         r[0] += x;
         r[1] += y;
     }
+    let waves = page_waves(page, scale, (x, y));
     let (mut under, mut over) = page_objects(page, scale, base);
     for o in under.iter_mut().chain(&mut over) {
         o.x += x;
@@ -181,6 +187,7 @@ pub fn page_paint(
         runs,
         glyphs,
         rules,
+        waves,
         paper: [x, y, pt(page.width) * scale, pt(page.height) * scale],
         under,
         over,

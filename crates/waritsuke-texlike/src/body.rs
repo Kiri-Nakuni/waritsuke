@@ -454,7 +454,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             Ok(())
         }
         "textstyle" | "textbf" | "textmd" | "textit" | "textsl" | "textup" | "textrm" | "textsf" | "texttt"
-        | "textmc" | "textgt" | "raise" => {
+        | "textmc" | "textgt" | "raise" | "uline" | "uwave" | "sout" => {
             let delta = if name == "textstyle" || name == "raise" {
                 let arg = read_arg(sc, false)?.pieces.concat();
                 let arg = if name == "raise" { format!("raise={arg}") } else { arg };

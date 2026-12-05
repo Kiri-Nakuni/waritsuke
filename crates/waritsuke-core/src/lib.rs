@@ -32,13 +32,14 @@ mod tests;
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
     Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace, PageSide,
-    PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole,
+    PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole, Wave,
 };
 pub use doc::{
     Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Furiwake, Heading, HeadingForm,
-    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object,
-    ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair,
-    RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, Layer, LineStyle, Note, NoteKind,
+    Object, ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind,
+    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage,
+    TitlePageKind,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

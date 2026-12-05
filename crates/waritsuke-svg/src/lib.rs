@@ -53,6 +53,18 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();
             continue;
         }
+        if let DisplayItem::Wave(w) = item {
+            let points: Vec<String> =
+                w.centerline().iter().map(|&(x, y)| format!("{:.3},{:.3}", pt(x), pt(y))).collect();
+            writeln!(
+                s,
+                r#"<polyline points="{}" fill="none" stroke="black" stroke-width="{:.3}"/>"#,
+                points.join(" "),
+                pt(w.thickness)
+            )
+            .unwrap();
+            continue;
+        }
         if let DisplayItem::Object(o) = item {
             // 外部オブジェクト：鍵を画像の参照にし、箱の枠を破線で描く（画像がなくても場所が分かるように）。
             let (x, y, rw, rh) = (pt(o.rect.x), pt(o.rect.y), pt(o.rect.width), pt(o.rect.height));
