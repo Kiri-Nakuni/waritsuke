@@ -684,7 +684,10 @@ fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
         return Ok(None);
     }
     sc.bump();
-    while sc.peek().is_some_and(|c| c != ']' && c != '\n' && c != '{') {
+    // `"…"` の中は `]`・`{` も値の字（括弧の字などを書くため）。
+    let mut quoted = false;
+    while let Some(c) = sc.peek().filter(|&c| c != '\n' && (quoted || (c != ']' && c != '{'))) {
+        quoted ^= c == '"';
         sc.bump();
     }
     let value = sc.src[at + 1..sc.pos].to_owned();

@@ -3076,10 +3076,10 @@ fn furiwake() {
                 // 3 行（10 pt の半分の 5 pt）：15 pt。
                 items: vec![vec![tx("甲乙")], vec![tx("丙"), tx("丁")]],
                 lines,
-                brackets: Some([
-                    crate::Bracket { kind: crate::BracketKind::Char('｛'), width: Scaled(65536 / 2) },
-                    crate::Bracket { kind: crate::BracketKind::Char('｝'), width: Scaled(65536 / 2) },
-                ]),
+                brackets: [
+                    Some(crate::Bracket { kind: crate::BracketKind::Char('｛'), width: Scaled(65536 / 2) }),
+                    Some(crate::Bracket { kind: crate::BracketKind::Char('｝'), width: Scaled(65536 / 2) }),
+                ],
                 ..Default::default()
             };
             let doc = Document {
@@ -3158,5 +3158,34 @@ fn furiwake_ruby() {
         // ルビは乙の前。ルビ（2 字 5 pt）は親文字（5 pt）と同じ幅で、乙は前に出ない。
         assert!(o.1 < otsu.1, "{direction:?}: {o:?} {otsu:?}");
         assert!((o.0 - otsu.0).0.abs() < 3 * pt, "{direction:?}: {o:?} {otsu:?}");
+    }
+}
+
+/// 振分けの半角の括弧は欧文のフォントで組み、縦組では回す。括弧のない側は幅を取らない。
+#[test]
+fn furiwake_latin_bracket() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let fw = crate::Furiwake {
+            items: vec![vec![tx("甲")], vec![tx("乙")]],
+            brackets: [Some(crate::Bracket { kind: crate::BracketKind::Char('{'), width: Scaled::ONE }), None],
+            ..Default::default()
+        };
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw)), text("後")]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let brace = glyph_of(&l, "{");
+        let want = if direction == Direction::Yoko { crate::Rotation::Upright } else { crate::Rotation::Clockwise90 };
+        assert_eq!(brace.4, want, "{direction:?}");
+        // 本・括弧（全角）・甲（5 pt）・後：後ろに括弧の幅はない。
+        let inline = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { g.1 } else { g.2 }
+        };
+        assert_eq!(inline("後") - inline("本"), Sp(25 * pt), "{direction:?}");
     }
 }

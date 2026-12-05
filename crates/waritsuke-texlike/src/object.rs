@@ -216,10 +216,12 @@ fn edge(value: &str) -> Result<Edge, String> {
 /// キー：`fontsize`（字の大きさ。`zw` は本文の字の大きさに対する比）、`lines`（行取りの行数）、`measure`（行の長さ）、`gap`（項目の
 /// 間）、`linegap`（項目の中の行の間）、`open`・`close`（括弧の字）、`openimage`・`closeimage`（括弧の画像の
 /// パス。字より優先）、`bracketwidth`（括弧の幅。本文の字の大きさに対する比。既定 1）。括弧は `open`・`close`・
-/// `openimage`・`closeimage` のどれかを書けば両側に付く（書かない側は `｛`・`｝`）。
+/// `openimage`・`closeimage` のどれかを書けば両側に付く（書かない側は `｛`・`｝`。`open=`・`close=` と値を空に
+/// した側には付けない）。値の `]`・`{` などは `"…"` で囲んで書く（`open="{"`）。
 pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
     let mut f = Furiwake::default();
-    let (mut open, mut close): (Option<BracketKind>, Option<BracketKind>) = (None, None);
+    // 側ごとに、書かれていない（`None`）・付けない（`Some(None)`）・付ける。
+    let (mut open, mut close): (Option<Option<BracketKind>>, Option<Option<BracketKind>>) = (None, None);
     let mut width = Scaled::ONE;
     let mut seen = Vec::new();
     for item in split_items(options.unwrap_or("")) {
@@ -238,11 +240,12 @@ pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
             }
             Ok(s)
         };
-        let one_char = || -> Result<BracketKind, String> {
+        let one_char = || -> Result<Option<BracketKind>, String> {
             let mut cs = value.chars();
             match (cs.next(), cs.next()) {
-                (Some(c), None) => Ok(BracketKind::Char(c)),
-                _ => Err(format!("括弧は一字：`{value}`")),
+                (None, _) => Ok(None),
+                (Some(c), None) => Ok(Some(BracketKind::Char(c))),
+                _ => Err(format!("括弧は一字（空ならその側に付けない）：`{value}`")),
             }
         };
         let image = || -> Result<BracketKind, String> {
@@ -271,15 +274,17 @@ pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
             "bracketwidth" => width = positive("括弧の幅")?,
             "open" if open.is_none() => open = Some(one_char()?),
             "close" if close.is_none() => close = Some(one_char()?),
-            "openimage" => open = Some(image()?),
-            "closeimage" => close = Some(image()?),
+            "openimage" => open = Some(Some(image()?)),
+            "closeimage" => close = Some(Some(image()?)),
             "open" | "close" => {}
             _ => return Err(format!("`\\furiwake` に `{k}` は指定できない")),
         }
     }
     if open.is_some() || close.is_some() {
-        let bracket = |k: Option<BracketKind>, c: char| Bracket { kind: k.unwrap_or(BracketKind::Char(c)), width };
-        f.brackets = Some([bracket(open, '｛'), bracket(close, '｝')]);
+        let bracket = |k: Option<Option<BracketKind>>, c: char| {
+            k.unwrap_or(Some(BracketKind::Char(c))).map(|kind| Bracket { kind, width })
+        };
+        f.brackets = [bracket(open, '｛'), bracket(close, '｝')];
     }
     Ok(f)
 }

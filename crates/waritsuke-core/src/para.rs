@@ -1381,7 +1381,7 @@ impl Builder<'_> {
             }
         }
         let extent = at;
-        let widths = f.brackets.as_ref().map_or([Sp::ZERO; 2], |b| [em.scale(b[0].width), em.scale(b[1].width)]);
+        let widths = f.brackets.each_ref().map(|b| b.as_ref().map_or(Sp::ZERO, |b| em.scale(b.width)));
         let first = self.glyphs.len();
         let mut measure = Sp::ZERO;
         for &(line, c) in &rows {
@@ -1432,12 +1432,36 @@ impl Builder<'_> {
         }
         let measure = f.measure.map_or(measure, |m| cx.resolve(m));
         let mut objects = Vec::new();
-        if let Some(brackets) = &f.brackets {
+        {
             let stretch = Scaled(((i128::from(extent.0) << 16) / i128::from(em.0.max(1))) as i32);
-            for (k, b) in brackets.iter().enumerate() {
+            for (k, b) in f.brackets.iter().enumerate() {
+                let Some(b) = b else { continue };
                 let start = if k == 0 { Sp::ZERO } else { widths[0] + measure };
                 match &b.kind {
                     crate::BracketKind::Object(o) => objects.push((start, widths[k], o.clone())),
+                    crate::BracketKind::Char(c) if jlreq::classify(*c).is_western() => {
+                        // 欧文の字（半角の括弧など）：欧文のフォントで横書きに整形し、縦組では回す。字の高さ
+                        // （アセンダーからディセンダーまで）を全体の長さに伸ばし、高さの中央を行の中心に、送り幅
+                        // を括弧の箱の中央に置く。
+                        let text = c.to_string();
+                        let shaped = cx.fonts.shape(&text, Flow::Horizontal, false, cx.fonts.latin_sel());
+                        self.report_missing(&shaped, &text, idx, "欧文");
+                        let Some(g0) = shaped.first() else { continue };
+                        let face = cx.fonts.face(g0.face);
+                        let height = face.to_sp(face.ascender() - face.descender(), em).max(Sp(1));
+                        let mid = face.to_sp(face.ascender() + face.descender(), em).half();
+                        let stretch = Scaled(((i128::from(extent.0) << 16) / i128::from(height.0)) as i32);
+                        let advance = cx.fonts.advance(&shaped, em).scale(b.width);
+                        let src = self.source(&text, RunRole::Text);
+                        let how = if yoko { Placement::Horizontal { baseline_size: em } } else { Placement::Rotated };
+                        let (range, _) = self.place(&shaped, em, (Sp::ZERO, Sp::ZERO), how, src);
+                        let baseline = if yoko { mid.scale(stretch) } else { -mid.scale(stretch) };
+                        for g in &mut self.glyphs[range.start as usize..range.end as usize] {
+                            g.inline = start + (widths[k] - advance).half() + g.inline.scale(b.width);
+                            g.block = baseline;
+                            (g.x_scale, g.y_scale) = (b.width, stretch);
+                        }
+                    }
                     crate::BracketKind::Char(c) => {
                         let text = c.to_string();
                         let shaped = cx.fonts.shape(&text, self.flow_ja(), true, cx.fonts.ja_sel());

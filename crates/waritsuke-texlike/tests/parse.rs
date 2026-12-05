@@ -936,16 +936,24 @@ fn furiwake() {
             items: vec![vec![t("上手")], vec![t("下手"), vec![TcyPart::Ruby(oku)]]],
             lines: Some(2),
             size: Length::Zw(Scaled((0.6f64 * 65536.0).round() as i32)),
-            brackets: Some([
-                Bracket { kind: BracketKind::Char('〔'), width: half },
-                Bracket { kind: BracketKind::Object(Object { key: "b.png".into(), ..Object::default() }), width: half },
-            ]),
+            brackets: [
+                Some(Bracket { kind: BracketKind::Char('〔'), width: half }),
+                Some(Bracket {
+                    kind: BracketKind::Object(Object { key: "b.png".into(), ..Object::default() }),
+                    width: half
+                }),
+            ],
             ..Furiwake::default()
         })]]
     );
     // 括弧を書かなければ括弧なし。
     let k = body(r"\furiwake{甲|乙}");
-    assert!(matches!(&k[0][0], InlineKind::Furiwake(f) if f.brackets.is_none() && f.items.len() == 2));
+    assert!(matches!(&k[0][0], InlineKind::Furiwake(f) if f.brackets == [None, None] && f.items.len() == 2));
+    // 値を空にした側には付けない。`"…"` の中には `]` を書ける。
+    let k = body(r#"\furiwake[open="]", close=]{甲|乙}"#);
+    let InlineKind::Furiwake(f) = &k[0][0] else { panic!() };
+    assert_eq!(f.brackets[0].as_ref().map(|b| &b.kind), Some(&BracketKind::Char(']')));
+    assert!(f.brackets[1].is_none());
     assert!(!body_err(r"\furiwake{甲||乙}").is_empty());
     assert!(!body_err(r"\furiwake{甲|\kenten{乙}}").is_empty());
     assert!(!body_err(r"\furiwake[open=ab]{甲|乙}").is_empty());

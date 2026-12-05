@@ -622,8 +622,8 @@ pub struct Furiwake {
     /// 行取りの行数（本文の行で数える）。`None` は全体が収まる行数。全体が収まらなくても増やさず、前後の行に
     /// 重ねる（指定どおり）。
     pub lines: Option<u32>,
-    /// 前と後ろの括弧（[`Bracket`]）。
-    pub brackets: Option<[Bracket; 2]>,
+    /// 前と後ろの括弧（[`Bracket`]）。`None` の側には括弧を付けない（幅も取らない）。
+    pub brackets: [Option<Bracket>; 2],
 }
 
 impl Default for Furiwake {
@@ -635,7 +635,7 @@ impl Default for Furiwake {
             line_gap: Length::Abs(crate::Sp::ZERO),
             measure: None,
             lines: None,
-            brackets: None,
+            brackets: [None, None],
         }
     }
 }
