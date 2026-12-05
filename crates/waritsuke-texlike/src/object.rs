@@ -4,8 +4,9 @@
 //! 名前を空白で区切った列。
 
 use waritsuke_core::{
-    Align, Anchor, BlockObject, Bracket, BracketKind, Edge, Furiwake, InlineObject, Layer, Length, NoteKind, Object,
-    ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
+    Align, Anchor, BlockLines, BlockObject, Bracket, BracketKind, Edge, Float, FloatArea, FloatOffset, Furiwake,
+    InlineObject, Layer, Length, NoteKind, Object, ObjectWrap, Overlay, Placement, Plane, Region, Scaled, Side,
+    WrapSide,
 };
 
 use crate::dimen::{parse_length, parse_scaled};
@@ -23,7 +24,19 @@ impl ObjectCommand {
     fn keys(self) -> &'static [&'static str] {
         match self {
             ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
-            ObjectCommand::Block => &["alt", "name", "lines", "length", "align"],
+            ObjectCommand::Block => &[
+                "alt",
+                "name",
+                "lines",
+                "height",
+                "length",
+                "align",
+                "float",
+                "window",
+                "wrap",
+                "headoffset",
+                "sideoffset",
+            ],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
                 "above", "below", "repeat",
@@ -45,6 +58,8 @@ impl ObjectCommand {
 pub(crate) struct ObjectOptions {
     object: Object,
     lines: Option<u32>,
+    /// ブロックの行送り方向の長さ（行取りに切り上げる）。
+    height: Option<Length>,
     length: Option<Length>,
     wrap: ObjectWrap,
     align: Align,
@@ -52,6 +67,11 @@ pub(crate) struct ObjectOptions {
     place: Placement,
     layer: Layer,
     repeat: bool,
+    float: Option<Float>,
+    window: Option<u8>,
+    side: Option<WrapSide>,
+    /// 天地の浮動体の版面の辺からのずれ。
+    offset: Option<FloatOffset>,
 }
 
 impl ObjectOptions {
@@ -88,6 +108,17 @@ impl ObjectOptions {
                     _ => return Err(format!("`lines` は 1 以上の整数：`{value}`")),
                 },
                 "length" => o.length = Some(parse_length(value)?),
+                "wrap" if command == ObjectCommand::Block => {
+                    o.side = Some(match value {
+                        "left" => WrapSide::Left,
+                        "right" => WrapSide::Right,
+                        "foreedge" => WrapSide::ForeEdge,
+                        "gutter" => WrapSide::Gutter,
+                        _ => {
+                            return Err(format!("`wrap` は `left`・`right`・`foreedge`・`gutter` のどれか：`{value}`"));
+                        }
+                    })
+                }
                 "wrap" => {
                     o.wrap = match value {
                         "expand" => ObjectWrap::Expand,
@@ -103,12 +134,34 @@ impl ObjectOptions {
                         _ => return Err(format!("`align` は `start`・`center`・`end` のどれか：`{value}`")),
                     }
                 }
+                "headoffset" => o.offset.get_or_insert_default().head = parse_length(value)?,
+                "sideoffset" => o.offset.get_or_insert_default().side = parse_length(value)?,
+                "float" => {
+                    let area = match value {
+                        "page" => FloatArea::Page,
+                        "spread" => FloatArea::Spread,
+                        "top" => FloatArea::Top,
+                        "bottom" => FloatArea::Bottom,
+                        "topbottom" => FloatArea::TopOrBottom,
+                        _ => {
+                            return Err(format!(
+                                "`float` は `page`・`spread`・`top`・`bottom`・`topbottom` のどれか：`{value}`"
+                            ));
+                        }
+                    };
+                    o.float = Some(Float { area, ..Float::default() });
+                }
+                "window" => match value.parse::<u8>() {
+                    Ok(w) => o.window = Some(w),
+                    _ => return Err(format!("`window` は 0 以上の整数：`{value}`")),
+                },
                 "anchor" => o.anchor = anchor(value)?,
                 "left" => o.place.left = Some(edge(value)?),
                 "right" => o.place.right = Some(edge(value)?),
                 "top" => o.place.top = Some(edge(value)?),
                 "bottom" => o.place.bottom = Some(edge(value)?),
                 "width" => o.place.width = Some(parse_length(value)?),
+                "height" if command == ObjectCommand::Block => o.height = Some(parse_length(value)?),
                 "height" => o.place.height = Some(parse_length(value)?),
                 "plane" => {
                     o.layer.plane = match value {
@@ -135,6 +188,28 @@ impl ObjectOptions {
                 return Err(format!("{what}の位置は `{}`・`{}`・`{}` のうち二つまで", keys[0], keys[1], keys[2]));
             }
         }
+        match (&mut o.float, o.window) {
+            (Some(f), Some(w)) => f.window = w,
+            (None, Some(_)) => return Err("`window` は `float` と一緒に書く".into()),
+            _ => {}
+        }
+        match (&mut o.float, o.side) {
+            (Some(f), Some(side)) if !matches!(f.area, FloatArea::Page | FloatArea::Spread) => f.wrap = Some(side),
+            (_, Some(_)) => return Err("`wrap` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()),
+            _ => {}
+        }
+        match (&mut o.float, o.offset) {
+            (Some(f), Some(off)) if !matches!(f.area, FloatArea::Page | FloatArea::Spread) => f.offset = off,
+            (_, Some(_)) => {
+                return Err(
+                    "`headoffset`・`sideoffset` は天地の `float`（`top`・`bottom`・`topbottom`）と一緒に書く".into()
+                );
+            }
+            _ => {}
+        }
+        if o.lines.is_some() && o.height.is_some() {
+            return Err("`lines` と `height` は一緒に書けない".into());
+        }
         Ok(o)
     }
 
@@ -150,7 +225,13 @@ impl ObjectOptions {
 
     /// ブロックの外部オブジェクト。
     pub fn block(self) -> BlockObject {
-        BlockObject { object: self.object, lines: self.lines.unwrap_or(1), length: self.length, align: self.align }
+        BlockObject {
+            object: self.object,
+            lines: self.height.map_or(BlockLines::Lines(self.lines.unwrap_or(1)), BlockLines::Length),
+            length: self.length,
+            align: self.align,
+            float: self.float,
+        }
     }
 
     /// 重ねて描くもの。

@@ -80,7 +80,7 @@ fn front_matter_full() {
                     .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
                     .to_vec(),
             },
-            columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)) },
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)), balance: true },
         }
     );
     assert_eq!(s.page.chars_per_line, 40);
@@ -711,6 +711,18 @@ fn front_matter_faces() {
     assert_eq!(f.faces[1].family, "sans");
     // `rm` は主のファミリー（名前が空）。
     assert_eq!(f.faces[2].family, "");
+    // 従属フォント：既定は `sans` の和文が `gothic`、`gothic` の欧文が `sans`。書いた組は書いたとおり。
+    use waritsuke_core::{FamilyLink, Script};
+    let link = |family: &str, script, to: &str| FamilyLink { family: family.into(), script, to: to.into() };
+    assert_eq!(f.links, [link("sans", Script::Ja, "gothic"), link("gothic", Script::Latin, "sans")]);
+    let f =
+        doc(&src.replace("---\n本文", "facelink = sans ja rm\nfacelink = mono ja gothic\n---\n本文")).settings.fonts;
+    assert_eq!(
+        f.links,
+        [link("sans", Script::Ja, ""), link("mono", Script::Ja, "gothic"), link("gothic", Script::Latin, "sans")]
+    );
+    assert!(parse(&src.replace("---\n本文", "facelink = sans ja\n---\n本文")).is_err());
+    assert!(parse(&src.replace("---\n本文", "facelink = sans ja a\nfacelink = sans ja b\n---\n本文")).is_err());
 }
 
 #[test]
@@ -756,6 +768,17 @@ fn heading_subtitles() {
             other => panic!("{other:?}"),
         }
     };
+    // 副題の書体（見出しの書体に重ねる）、副題との間、行取りの中の位置。
+    let h = heading(
+        "heading1 = family=gothic, weight=bold, subfamily=rm, subgap=3pt, offset=1zw\n",
+        "\\heading{}見出し\\subtitle{副題}",
+    );
+    let sub = h.subtitle.as_ref().unwrap();
+    assert_eq!(sub.paragraph.inlines[0].style.family, "");
+    assert_eq!(sub.paragraph.inlines[0].style.weight, waritsuke_core::FontWeight::BOLD);
+    assert_eq!(h.paragraph.inlines[0].style.family, "gothic");
+    assert_eq!(sub.gap, Some(waritsuke_core::Length::Abs(waritsuke_core::Sp(3 * 65536))));
+    assert_eq!(h.offset, Some(waritsuke_core::Length::Zw(Scaled::ONE)));
     // 縦組の大見出し（4 字下げ、行頭そろえ）：副題は 2/3 の大きさで、さらに 2 字下げる。
     let h = heading("", "\\heading{level=1}第一章\\subtitle{\\textbf{序}論}");
     let sub = h.subtitle.expect("副題");
@@ -878,7 +901,13 @@ fn objects() {
         (o.object.key.as_str(), o.object.alt.as_str(), o.object.name.as_deref(), o.lines, o.length, o.wrap),
         ("fig/map.png", "図1, 地図", Some("map"), 3, Length::Zw(Scaled(2 * 65536)), ObjectWrap::RunAround)
     );
-    assert_eq!((b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align), ("t.svg", "表", 4, Align::Start));
+    let d2 = doc(&format!("{FRONT}\\blockobject[height=40mm]{{x.png}}"));
+    assert!(matches!(&d2.blocks[0], Block::Object(o) if matches!(o.lines, waritsuke_core::BlockLines::Length(_))));
+    assert!(parse(&format!("{FRONT}\\blockobject[height=40mm, lines=2]{{x.png}}")).is_err());
+    assert_eq!(
+        (b.object.key.as_str(), b.object.alt.as_str(), b.lines, b.align),
+        ("t.svg", "表", waritsuke_core::BlockLines::Lines(4), Align::Start)
+    );
     assert_eq!(
         (h.anchor.clone(), h.layer.plane, h.layer.level, h.repeat),
         (Anchor::Region(Region::TextBlock), Plane::Under, -1, true)
@@ -974,4 +1003,157 @@ fn mbox() {
     let flags: Vec<bool> = p.inlines.iter().map(|i| i.style.no_break).collect();
     assert_eq!(flags, vec![false, true, true, false]);
     assert_eq!(p.inlines[2].style.weight.0, 700);
+}
+
+/// 傍線・打ち消し線：`\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`（`none` で消す）。
+#[test]
+fn text_lines() {
+    use waritsuke_core::LineStyle;
+    let d = doc(&format!(
+        "{FRONT}\\uline{{a}}\\uwave{{b}}\\sout{{c}}\\textstyle{{strike=wavy}}{{d}}\\uline{{\\textstyle{{sideline=none}}{{e}}}}"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let lines: Vec<_> = p.inlines.iter().map(|i| (i.style.side_line, i.style.strike)).collect();
+    let (s, w) = (Some(LineStyle::Solid), Some(LineStyle::Wavy));
+    assert_eq!(lines, vec![(s, None), (w, None), (None, s), (None, w), (None, None)]);
+    assert!(!body_err("\\textstyle{strike=double}{a}").is_empty());
+}
+
+#[test]
+fn tab_stops() {
+    use waritsuke_core::{Leader, TabAlign};
+    assert_eq!(body("あ\\tab い"), vec![vec![t("あ"), InlineKind::Tab, t("い")]]);
+    let d = doc(&format!(
+        "{FRONT}\\tabstop{{at=5zw}}\\tabstop{{at=15zw, align=end, leader=・}}\\tabstop{{at=20zw, char=., leaderimage=d.png, leaderlength=1zw, leadercut=0.5zw}}あ\\tab い\n\n次"
+    ));
+    let ps: Vec<&waritsuke_core::Paragraph> = d.blocks.iter().filter_map(paragraph).collect();
+    let tabs = &ps[0].tabs;
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0].align, &tabs[0].leader), (TabAlign::Start, &None));
+    assert_eq!((tabs[1].align, &tabs[1].leader), (TabAlign::End, &Some(Leader::Char('・'))));
+    assert_eq!(tabs[2].align, TabAlign::Char('.'));
+    assert!(matches!(&tabs[2].leader, Some(Leader::Image { object, cut: Some(_), .. }) if object.key == "d.png"));
+    assert!(ps[1].tabs.is_empty(), "タブ位置は段落ごと");
+    for bad in ["\\tabstop{align=end}", "\\tabstop{at=1zw, align=end, char=.}", "\\tabstop{at=1zw, leaderimage=a.png}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}あ")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn lists() {
+    use waritsuke_core::{LabelAlign, LabelContent, LabelPart, ListLabel, TcyPart};
+    let d = doc(&format!(
+        "{FRONT}\\begin{{enumerate}}[format=(a), gap=1zw]\\item 一\\item[※] 二\\item 三\n\n続き\\begin{{itemize}}[path=./b.png]\\item 四\\end{{itemize}}\\end{{enumerate}}\\begin{{itemize}}[mark=◆]\\item 五\\end{{itemize}}後"
+    ));
+    let ps: Vec<&waritsuke_core::Paragraph> = d.blocks.iter().filter_map(paragraph).collect();
+    let text = |l: &ListLabel| match &l.content {
+        LabelContent::Text(p) => p.iter().map(LabelPart::text).collect::<String>(),
+        LabelContent::Object { object, .. } => object.key.clone(),
+    };
+    let labels: Vec<Option<String>> = ps.iter().map(|p| p.label().map(text)).collect();
+    let s = |t: &str| Some(t.to_string());
+    assert_eq!(labels, [s("(a)"), s("※"), s("(b)"), None, s("./b.png"), s("◆"), None]);
+    let zw = |k: f64| Length::Zw(Scaled((k * 65536.0) as i32));
+    let l0 = ps[0].label().expect("ラベル");
+    assert_eq!((l0.width, l0.gap, l0.align), (zw(2.0), zw(1.0), LabelAlign::End));
+    // 下げ：項目の最初の段落は外側の分（コアが自分の分を足す）、続く段落と入れ子は自分の分も。
+    let starts: Vec<Length> = ps.iter().map(|p| p.style.start_indent).collect();
+    assert_eq!(starts[..3], [Length::default(); 3]);
+    assert_eq!((starts[3], starts[4]), (zw(3.0), zw(3.0)));
+    assert_eq!((starts[5], starts[6]), (Length::default(), Length::default()));
+    // 番号だけを縦中横に。
+    let d = doc(&format!("{FRONT}\\begin{{enumerate}}[format=(1), tcy=true]\\item 一\\end{{enumerate}}"));
+    let p = d.blocks.iter().find_map(paragraph).expect("段落");
+    let Some(ListLabel { content: LabelContent::Text(parts), .. }) = p.label() else { panic!("ラベル") };
+    assert_eq!(
+        parts,
+        &[
+            LabelPart::Plain(TcyPart::Text("(".into())),
+            LabelPart::TateChuYoko(vec![TcyPart::Text("1".into())]),
+            LabelPart::Plain(TcyPart::Text(")".into())),
+        ]
+    );
+    for bad in [
+        "\\item 一",
+        "\\begin{enumerate}[tcy=yes]",
+        "\\begin{itemize}[mark=・, path=a.png]",
+        "\\begin{enumerate}[format=x]",
+        "\\end{itemize}",
+    ] {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn label_and_pageref() {
+    use waritsuke_core::{LabelAlign, PageRef};
+    assert_eq!(body("あ\\label{x}い"), vec![vec![t("あ"), InlineKind::Anchor("x".into()), t("い")]]);
+    let b = body("\\pageref[width=2zw, align=end]{x}");
+    assert_eq!(
+        b[0][0],
+        InlineKind::PageRef(PageRef {
+            name: "x".into(),
+            width: Length::Zw(Scaled(2 * 65536)),
+            align: LabelAlign::End,
+            tcy: false,
+            format: None,
+            text: None,
+        })
+    );
+    let b = body("\\pageref[format=第一頁]{x}");
+    assert!(matches!(&b[0][0], InlineKind::PageRef(r) if r.format.as_deref() == Some("第一頁")));
+    for bad in
+        ["\\label{}", "\\pageref{}", "\\pageref[align=left]{x}", "\\pageref[foo=1]{x}", "\\pageref[format=頁]{x}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn keep_environment() {
+    let d = doc(&format!("{FRONT}前\n\n\\begin{{keep}}中\\end{{keep}}後"));
+    assert!(matches!(
+        d.blocks.as_slice(),
+        [Block::Paragraph(_), Block::KeepStart, Block::Paragraph(_), Block::KeepEnd, Block::Paragraph(_)]
+    ));
+    for bad in ["\\end{keep}", "\\begin{keep}\\begin{keep}", "\\begin{quote}\\begin{keep}"] {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn float_options() {
+    use waritsuke_core::{Float, FloatArea};
+    let d = doc(&format!("{FRONT}\\blockobject[float=spread, window=2, height=50mm]{{s.png}}"));
+    let [Block::Object(o)] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
+    assert_eq!(o.float, Some(Float { area: FloatArea::Spread, window: 2, ..Float::default() }));
+    let d = doc(&format!("{FRONT}\\blockobject[float=top, wrap=foreedge, headoffset=-3mm, sideoffset=1mm]{{s.png}}"));
+    let [Block::Object(o)] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
+    let off = o.float.expect("浮動体").offset;
+    assert!(matches!((off.head, off.side), (Length::Abs(h), Length::Abs(s)) if h.0 < 0 && s.0 > 0), "{off:?}");
+    for bad in [
+        "\\blockobject[float=spread, wrap=left]{s.png}",
+        "\\blockobject[float=side]{s.png}",
+        "\\blockobject[float=page, headoffset=1mm]{s.png}",
+        "\\blockobject[headoffset=1mm]{s.png}",
+    ] {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn placeref() {
+    let b = body("\\placeref[before=上図, after=下図, later=次ページの図]{fig}を見よ");
+    let InlineKind::PlaceRef(r) = &b[0][0] else { panic!("{b:?}") };
+    assert_eq!(
+        (r.target.as_str(), r.before.as_str(), r.after.as_str(), r.later.as_deref(), r.earlier.as_deref()),
+        ("fig", "上図", "下図", Some("次ページの図"), None)
+    );
+    assert!(r.name.starts_with("#placeref@"));
+    for bad in
+        ["\\placeref[before=上図]{fig}", "\\placeref[before=a, after=b]{}", "\\placeref[before=a, after=b, x=c]{f}"]
+    {
+        assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
+    }
 }

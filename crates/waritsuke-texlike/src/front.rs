@@ -5,10 +5,10 @@
 
 use crate::Lang;
 use waritsuke_core::{
-    Align, Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    Align, Binding, BracketOverhang, Columns, Direction, FamilyLink, FolioMark, FolioOrder, FolioPosition, FolioStyle,
     GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing,
     MarkPlacement, NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize,
-    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled,
+    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, Script,
     SidenoteSide, SourceSpan, Sp, TcyFit,
 };
 
@@ -37,6 +37,7 @@ pub(crate) struct FrontMatter {
     pub overrides: Vec<RuleSpec>,
     pub fallback: Vec<RuleSpec>,
     pub faces: Vec<FaceSpec>,
+    pub links: Vec<FamilyLink>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -105,6 +106,7 @@ struct Raw {
     rev_folio_start: Option<u32>,
     columns: Option<u32>,
     column_gap: Option<Length>,
+    column_balance: Option<bool>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -113,6 +115,7 @@ struct Raw {
     overrides: Vec<RuleSpec>,
     fallback: Option<Vec<RuleSpec>>,
     faces: Vec<FaceSpec>,
+    links: Vec<FamilyLink>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -123,6 +126,8 @@ struct Raw {
     jukugo: Option<JukugoMethod>,
     tcy: Option<TcyFit>,
     widow: Option<u32>,
+    figure_lines: Option<u32>,
+    figure_lines_penalty: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
@@ -279,6 +284,11 @@ impl Raw {
                 n => put(&mut self.columns, n, dup),
             },
             "columngap" => put(&mut self.column_gap, parse_length(value).map_err(&err)?, dup),
+            "columnbalance" => put(
+                &mut self.column_balance,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
             "firstpage" => match uint()? {
                 0 => Err(err("`firstpage` は 1 以上".into())),
                 n => put(&mut self.first_page, n, dup),
@@ -379,6 +389,11 @@ impl Raw {
             "rubyonkatakana" => put(
                 &mut self.ruby_katakana,
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
+            "figurelines" | "figurelinespenalty" => put(
+                if key == "figurelines" { &mut self.figure_lines } else { &mut self.figure_lines_penalty },
+                value.parse::<u32>().map_err(|_| err(format!("`{key}` は 0 以上の整数：`{value}`")))?,
                 dup,
             ),
             "widow" => put(
@@ -482,6 +497,14 @@ impl Raw {
                 self.faces.push(parse_face(raw).map_err(&err)?);
                 Ok(())
             }
+            "facelink" => {
+                let link = parse_link(raw).map_err(&err)?;
+                if self.links.iter().any(|l| l.family == link.family && l.script == link.script) {
+                    return Err(err(format!("`facelink` の `{} {:?}` が二度指定された", link.family, link.script)));
+                }
+                self.links.push(link);
+                Ok(())
+            }
             _ => {
                 // 見出しの階層ごとの既定：`heading1`〜`heading9`。
                 if let Some(level) =
@@ -567,6 +590,7 @@ impl Raw {
                 columns: Columns {
                     count: self.columns.unwrap_or(1),
                     gap: self.column_gap.unwrap_or(Columns::default().gap),
+                    balance: self.column_balance.unwrap_or(true),
                 },
             }
         } else {
@@ -588,6 +612,7 @@ impl Raw {
                 (self.rev_folio_start.is_some(), "revfoliostart"),
                 (self.columns.is_some(), "columns"),
                 (self.column_gap.is_some(), "columngap"),
+                (self.column_balance.is_some(), "columnbalance"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));
@@ -620,6 +645,10 @@ impl Raw {
                 },
                 tatechuyoko: self.tcy.unwrap_or_default(),
                 widow: self.widow.unwrap_or(0),
+                figure_lines: self.figure_lines.filter(|&n| n > 0).map(|lines| waritsuke_core::FigureLines {
+                    lines,
+                    penalty: self.figure_lines_penalty.unwrap_or(3000),
+                }),
                 hyphenate: self.hyphenate.unwrap_or(true),
                 warichu_gap: self.warichu_gap.flatten(),
                 connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),
@@ -650,6 +679,16 @@ impl Raw {
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
             faces: self.faces,
+            links: {
+                // 既定の従属：`sans` の和文は `gothic`、`gothic` の欧文は `sans`（書かれた組は書かれたとおり）。
+                let mut links = self.links;
+                for (family, script, to) in [("sans", Script::Ja, "gothic"), ("gothic", Script::Latin, "sans")] {
+                    if !links.iter().any(|l| l.family == family && l.script == script) {
+                        links.push(FamilyLink { family: family.into(), script, to: to.into() });
+                    }
+                }
+                links
+            },
             body: BodyDefaults {
                 align: self.align.unwrap_or_default(),
                 headings: {
@@ -689,4 +728,19 @@ fn required<T: Default>(v: Option<T>, name: &str, report: &mut impl FnMut(String
 
 fn unquote(v: &str) -> &str {
     v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v)
+}
+
+/// `facelink` の値：`ファミリー 文字の種類 従うファミリー`（`sans ja gothic`）。`rm` は主のファミリー。
+fn parse_link(value: &str) -> Result<FamilyLink, String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let [family, script, to] = words[..] else {
+        return Err(format!("`facelink` は `ファミリー 文字の種類 従うファミリー`：`{value}`"));
+    };
+    let script = match script {
+        "ja" => Script::Ja,
+        "latin" => Script::Latin,
+        _ => return Err(format!("`facelink` の文字の種類は `ja` か `latin`：`{script}`")),
+    };
+    let name = |n: &str| if n == "rm" { String::new() } else { n.to_owned() };
+    Ok(FamilyLink { family: name(family), script, to: name(to) })
 }

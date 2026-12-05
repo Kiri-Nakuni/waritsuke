@@ -9,6 +9,7 @@
 #include <QtGui/QFont>
 #include <QtGui/QImage>
 #include <QtGui/QPen>
+#include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
 
 namespace waritsuke {
@@ -102,6 +103,33 @@ void paint_rules(QPainter* painter, rust::Slice<const double> rects)
     }
 }
 
+void paint_waves(QPainter* painter, rust::Slice<const double> lines)
+{
+    painter->save();
+    for (std::size_t i = 0; i + 1 < lines.size();) {
+        const double width = lines[i];
+        const auto n = static_cast<std::size_t>(lines[i + 1]);
+        i += 2;
+        if (i + 2 * n > lines.size()) {
+            break;
+        }
+        QPainterPath path;
+        for (std::size_t k = 0; k < n; ++k) {
+            const QPointF p(lines[i + 2 * k], lines[i + 2 * k + 1]);
+            if (k == 0) {
+                path.moveTo(p);
+            } else {
+                path.lineTo(p);
+            }
+        }
+        i += 2 * n;
+        painter->setPen(QPen(Qt::black, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+    }
+    painter->restore();
+}
+
 void paint_selection(QPainter* painter, rust::Slice<const double> rects)
 {
     const QColor color(0x33, 0x88, 0xff, 0x50);
@@ -123,11 +151,16 @@ void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bo
             it = images.insert(path, QImage(path));
         }
         if (!it->isNull()) {
+            painter->save();
+            if (o.clip_width >= 0) {
+                painter->setClipRect(QRectF(o.clip_x, o.clip_y, o.clip_width, o.clip_height), Qt::IntersectClip);
+            }
             QSizeF size = it->size();
             size.scale(rect.size(), Qt::KeepAspectRatio);
             QRectF target(QPointF(), size);
             target.moveCenter(rect.center());
             painter->drawImage(target, *it);
+            painter->restore();
         }
         if (!frames) {
             continue;

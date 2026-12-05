@@ -112,6 +112,9 @@ pub(crate) fn classify(c: char) -> Class {
     if c.is_ascii_digit() {
         return Class::GROUPED_NUMERAL;
     }
+    if let Some(&class) = TABLES.proportional_of.get(&u) {
+        return class;
+    }
     if (0x21..=0x7E).contains(&u) || (0xA0..=0x24F).contains(&u) {
         return Class::WESTERN;
     }
@@ -340,6 +343,11 @@ pub(crate) fn can_break(a: Char, b: Char, level: KinsokuLevel) -> bool {
     if matches!(a.class.0, 1 | 28) || matches!(b.class.0, 2 | 6 | 7 | 29) {
         return false;
     }
+    // 欧文用の括弧と約物（cl-27 として組むもの）も同じ：JLReq は `(`・`)` を cl-01・cl-02 にも挙げる。和字と欧文の
+    // 間は表2 で分割できるので、ここで止める（`す)` の間や `(す` の間で改行しない）。
+    if matches!(a.c, '(' | '[' | '{') || matches!(b.c, ')' | ']' | '}' | ',' | '.' | ';' | ':' | '!' | '?') {
+        return false;
+    }
     // 同じ種類の分離禁止文字の並び（——、……、‥‥、〳〵、〴〵）。
     if a.class == Class::INSEPARABLE && b.class == Class::INSEPARABLE {
         let same = a.c == b.c && a.c != '〳' && a.c != '〴' || matches!((a.c, b.c), ('〳' | '〴', '〵'));
@@ -409,6 +417,8 @@ fn parse_shrink(cell: &str, stage: u8) -> Option<Shrink> {
 /// 表のデータ。添字はクラスの番号（0 は行頭・行末）。
 struct Tables {
     class_of: std::collections::HashMap<u32, Class>,
+    /// プロポーショナルの字形で cl-01〜cl-19 に挙がる字（[`classify`] は欧文用文字より先に引く）。
+    proportional_of: std::collections::HashMap<u32, Class>,
     spacing: Grid<String>,
     linebreak: Grid<String>,
     reduce: Grid<String>,
@@ -425,6 +435,7 @@ type Grid<T> = Vec<Vec<T>>;
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let mut class_of = std::collections::HashMap::new();
+    let mut proportional_of = std::collections::HashMap::new();
     for line in data_lines(include_str!("../data/jlreq/classes.tsv")) {
         let mut f = line.split('\t');
         let class = parse_class(f.next().expect("クラス"));
@@ -435,6 +446,10 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         // （`classify` が全角の互換文字を ASCII に読み替えて引く）。最初に現れたクラスを使う。
         if code.len() == 1 && class.0 <= 19 {
             class_of.entry(code[0]).or_insert(class);
+            // プロポーショナルの字形のまま cl-01〜cl-19 に挙がる字（° は cl-13）は、欧文用文字より先に引く。
+            if f.next().is_some_and(|note| note.contains("プロポーショナル")) {
+                proportional_of.entry(code[0]).or_insert(class);
+            }
         }
     }
     let (spacing, _) = grid(include_str!("../data/jlreq/spacing.tsv"));
@@ -445,6 +460,7 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let (expand, expand_stage) = grid(include_str!("../data/jlreq/expand.tsv"));
     Tables {
         class_of,
+        proportional_of,
         spacing,
         linebreak,
         reduce,
@@ -505,6 +521,9 @@ mod tests {
         assert_eq!(classify('A'), Class::WESTERN);
         assert_eq!(classify('1'), Class::GROUPED_NUMERAL);
         assert_eq!(classify(' '), Class::WESTERN_SPACE);
+        // ° はプロポーショナルの字形のまま cl-13（附属書 A）。
+        assert_eq!(classify('°'), Class(13));
+        assert_eq!(classify('±'), Class::WESTERN);
         assert_eq!(classify('\u{3000}'), Class::IDEOGRAPHIC_SPACE);
         assert_eq!(classify('한'), Class::IDEOGRAPHIC);
     }
@@ -600,6 +619,11 @@ mod tests {
         assert!(!can_break(ch('あ'), ch('、'), l3)); // 読点の前
         assert!(!can_break(ch('「'), ch('あ'), l3)); // 始め括弧の後ろ
         assert!(!can_break(ch('a'), ch('b'), l3)); // 欧文の語の中
+        // 欧文用の括弧・約物：終わりの前、始めの後ろで分割しない（和字との間も）。
+        assert!(!can_break(ch('す'), ch(')'), l3));
+        assert!(!can_break(ch('('), ch('よ'), l3));
+        assert!(!can_break(ch('す'), ch('!'), l3));
+        assert!(can_break(ch(')'), ch('あ'), l3));
         // 同じ種類の分離禁止文字の間は分割しない。段階 2 では三点リーダの間だけ許す。段階 1 は全部許す。
         assert!(!can_break(ch('…'), ch('…'), l3));
         assert!(can_break(ch('—'), ch('…'), l3));

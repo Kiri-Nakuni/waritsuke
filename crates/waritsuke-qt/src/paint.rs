@@ -37,6 +37,11 @@ pub mod ffi {
         width: f64,
         height: f64,
         path: String,
+        /// 描く範囲を限る矩形（px）。`clip_width` が負なら限らない。
+        clip_x: f64,
+        clip_y: f64,
+        clip_width: f64,
+        clip_height: f64,
     }
 
     /// ページの領域一つ（確認用の表示）。矩形は px。
@@ -77,6 +82,13 @@ pub mod ffi {
         ///
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_rules(painter: *mut QPainter, rects: &[f64]);
+
+        /// 波線を描く。`lines` は線ごとに、太さ、点の数 n、px の点 x, y を n 個、を続けた列。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_waves(painter: *mut QPainter, lines: &[f64]);
 
         /// 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
         ///
@@ -137,6 +149,20 @@ pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
         .collect()
 }
 
+/// ページの波線を、`scale`（px / pt）で [`ffi::paint_waves`] の列にする。`(dx, dy)` だけ動かす。
+pub fn page_waves(page: &Page, scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let mut out = Vec::new();
+    for item in page.all_items() {
+        if let DisplayItem::Wave(w) = item {
+            let points = w.centerline();
+            out.extend([px(w.thickness), points.len() as f64]);
+            out.extend(points.iter().flat_map(|&(x, y)| [px(x) + dx, px(y) + dy]));
+        }
+    }
+    out
+}
+
 /// ページの表示リストを、`scale`（px / pt）で描画の列にする。隣り合う同じ組の並びはまとめる。
 pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
@@ -180,8 +206,18 @@ pub fn page_objects(page: &Page, scale: f64, base: &Path) -> (Vec<PaintObject>, 
     for item in page.all_items() {
         let DisplayItem::Object(o) = item else { continue };
         let path = base.join(&o.key).to_string_lossy().into_owned();
-        let p =
-            PaintObject { x: px(o.rect.x), y: px(o.rect.y), width: px(o.rect.width), height: px(o.rect.height), path };
+        let clip = o.clip.map_or((0.0, 0.0, -1.0, -1.0), |c| (px(c.x), px(c.y), px(c.width), px(c.height)));
+        let p = PaintObject {
+            x: px(o.rect.x),
+            y: px(o.rect.y),
+            width: px(o.rect.width),
+            height: px(o.rect.height),
+            path,
+            clip_x: clip.0,
+            clip_y: clip.1,
+            clip_width: clip.2,
+            clip_height: clip.3,
+        };
         if o.depth < 0 { under.push(p) } else { over.push(p) }
     }
     (under, over)

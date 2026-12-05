@@ -24,6 +24,12 @@ pub(crate) struct HeadingSpec {
     pub subsize: Option<Scaled>,
     /// 行頭そろえの見出しで、副題を見出しより下げる量（本文の字の大きさで解決する）。
     pub subindent: Length,
+    /// 副題の書体（見出しの書体からの差分。`subfamily` などのキー）。
+    pub subface: StyleDelta,
+    /// 主見出しの終わりから副題までの距離。`None` は主見出しの字の大きさの二分。
+    pub subgap: Option<Length>,
+    /// 行取りの始めから見出しまでの距離。`None` は中央。
+    pub offset: Option<Length>,
     /// 別行見出しか同行見出しか。
     pub form: HeadingForm,
     /// 見出しの中の約物の空き。
@@ -37,6 +43,11 @@ impl HeadingSpec {
     /// 見出しの文字列の既定の書体。
     pub fn inline_style(&self) -> InlineStyle {
         self.face.apply(&InlineStyle::default())
+    }
+
+    /// 副題の文字列の既定の書体：見出しの書体に `subface` を重ねたもの。
+    pub fn subtitle_inline_style(&self) -> Result<InlineStyle, String> {
+        Ok(self.face.then(&self.subface)?.apply(&InlineStyle::default()))
     }
 
     /// 副題の字の大きさ。
@@ -98,6 +109,8 @@ impl HeadingSpec {
                     self.subsize = Some(s);
                 }
                 "subindent" => self.subindent = parse_length(value)?,
+                "subgap" => self.subgap = Some(parse_length(value)?),
+                "offset" => self.offset = Some(parse_length(value)?),
                 "punct" => {
                     self.punct = match value {
                         "half" => HeadingPunctuation::Normal,
@@ -118,11 +131,17 @@ impl HeadingSpec {
                 }
                 "align" | "start" | "end" | "first" => self.style = paragraph_style(item, self.style)?,
                 _ => {
+                    // `subfamily` などは副題の書体、`family` などは見出しの書体。
+                    let (face_key, sub) = match key.strip_prefix("sub") {
+                        Some(k) => (k, true),
+                        None => (key, false),
+                    };
                     let mut d = StyleDelta::default();
-                    if !d.read(key, value, StyleKeys::FaceOnly)? {
+                    if !d.read(face_key, value, StyleKeys::FaceOnly)? {
                         return Err(format!("見出しの知らないキー：`{key}`"));
                     }
-                    self.face = self.face.then(&d)?;
+                    let face = if sub { &mut self.subface } else { &mut self.face };
+                    *face = face.then(&d)?;
                 }
             }
         }
@@ -213,6 +232,9 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         face: StyleDelta::default(),
         subsize: None,
         subindent: Length::Zw(Scaled(65536 * 2)),
+        subface: StyleDelta::default(),
+        subgap: None,
+        offset: None,
         form: HeadingForm::Block,
         punct: HeadingPunctuation::Normal,
         afterlines: None,

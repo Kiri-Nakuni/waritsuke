@@ -43,6 +43,15 @@ pub enum Block {
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
+    /// 浮動体の強制排出：ここまでに参照された浮動体（天地・回り込み・全面）を、後ろのブロックより前にすべて置く。
+    /// 置き待ちの浮動体があれば、なくなるまで段・ページを進める（改ページそのものはしない）。
+    FloatBarrier,
+    /// 分割禁止のまとまり（JLReq §4.5.3）の始まりと終わり。間のブロック（段落・見出し・外部オブジェクトなど）を一つの
+    /// 段に置き、段・ページで分けない。今の段に入らなければ次の段（最後の段なら次のページ）から置く。まとまりの中の
+    /// 段落は、文書全体最適化でも行分割を決め直さない。段より長いまとまりは普通に分ける（診断を返す）。入れ子と
+    /// 対応のない始まり・終わりは無視する（診断を返す）。浮動体・改ページはまとまりの中に書いても効く。
+    KeepStart,
+    KeepEnd,
     /// 後注（[`NoteKind::Endnote`]）をここに置く。前の `Endnotes`（なければ文書の先頭）からの後注をまとめる。
     /// 後注がなければ何も置かない。最後の `Endnotes` の後ろに残った後注は、文書の末尾に置く。
     Endnotes,
@@ -103,16 +112,93 @@ pub struct Object {
     pub source: SourceSpan,
 }
 
-/// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の `lines` 行の行取りを
+/// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の行取り（`lines`）を
 /// 占める、分割しない要素。行の方向には `length`（`None` は行長）を取り、行長の中で `align` に揃える
 /// （両端そろえ・均等割りは行頭）。行長より長ければ行長にする（診断を返す）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlockObject {
     pub object: Object,
-    /// 行取りの行数（0 は 1）。
-    pub lines: u32,
+    /// 行取り。
+    pub lines: BlockLines,
     pub length: Option<Length>,
     pub align: Align,
+    /// 浮動させる（JLReq §4.3）。`None` はその場に置く。浮動させるとき、このブロックを書いた位置が参照の位置。
+    pub float: Option<Float>,
+}
+
+/// ブロックの外部オブジェクトの行取り。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockLines {
+    /// 行数（0 は 1）。オブジェクトは行取りの全体を占める。
+    Lines(u32),
+    /// 行送り方向の長さ。これが収まる最小の行数の行取りに切り上げ、オブジェクトは行取りの中央に置く。長さの
+    /// `zw` は本文の和文の字の大きさ。
+    Length(Length),
+}
+
+/// 浮動体の置き方（JLReq §4.3）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Float {
+    pub area: FloatArea,
+    /// 参照の位置の見開きから何見開き後まで置いてよいか（研究の宣言 D8 の窓）。天地・回り込む浮動体が置き待ちの
+    /// まま（前の浮動体で段の天が埋まっているなど）この見開きに来たら、本文より先に段を進めて置く（後ろの本文は
+    /// 浮動体の後ろの段へ送る）。全面・見開きの浮動体は次のページ・見開きに置くので使わない。
+    pub window: u8,
+    /// 本文を回り込ませる（JLReq §4.3.3・§4.3.4）。横組では、天地の何行かを占める浮動体を行のこの側に寄せ、横の行を
+    /// 短くする。縦組の天地の浮動体は常に回り込みで、これはどの行（右・左・小口・のど）に寄せるか（`None` は小口）。
+    /// 浮動体の字詰め方向の長さは [`BlockObject::length`]（`None` は行長の半分）、本文との空きは本文の字の大きさの
+    /// 全角。回り込む行の行長が行長の 1/4 か 9 字より短くなるなら、その行には本文を置かない（JLReq §4.3.3）。
+    pub wrap: Option<WrapSide>,
+    /// 天地の浮動体の、版面の辺からの位置（JLReq §4.3.5 の絶対位置指定）。全面・見開きの浮動体には効かない。
+    pub offset: FloatOffset,
+}
+
+impl Default for Float {
+    fn default() -> Float {
+        Float { area: FloatArea::TopOrBottom, window: 1, wrap: None, offset: FloatOffset::default() }
+    }
+}
+
+/// 天地の浮動体を、接する版面の辺からずらす長さ。正なら版面の内側へ、負なら外側（裁ち切りの側）へずらす。本文が
+/// 避ける範囲もずらした分だけ変わる（内側へずらせば広く、外側へずらせば狭く）。長さの `zw` は本文の和文の字の
+/// 大きさ。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FloatOffset {
+    /// 天か地の辺から。浮動体が段の天・地の端にあるときに効く（前の天の浮動体の後ろに積んだものにはずれだけが効く）。
+    pub head: Length,
+    /// 寄せた側の辺（[`Float::wrap`] の左右・小口・のど）から。回り込む浮動体だけ。
+    pub side: Length,
+}
+
+/// 回り込む浮動体を寄せる側。小口・のどは、置いたページの左右で決まる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WrapSide {
+    Left,
+    Right,
+    ForeEdge,
+    Gutter,
+}
+
+/// 浮動体を置く場所。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum FloatArea {
+    /// 全面：参照の位置のページの次のページを一枚使い、版面の中央に置く（ページなしのモードではその場に置く）。
+    Page,
+    /// 見開き（JLReq §4.4.4）：参照の位置より後ろの最初の見開き（偶数ページと次の奇数ページ）を二枚使い、二ページの
+    /// 版面とノドの間にわたる矩形の中央に置く。描くときは同じ図版を両方のページに置き、それぞれのページの紙の中だけを
+    /// 描く（[`crate::PlacedObject::clip`]）。行の方向の長さは [`BlockObject::length`]、行送り方向は
+    /// [`BlockObject::lines`]（縦組では見開きの横幅まで）で、`length` を省けば見開きの行の方向の全体。参照の位置の
+    /// ページが奇数ページなら、そのページは本文を続け、次の偶数ページから置く。ページなしのモードではその場に置く。
+    Spread,
+    /// 版面（段組なら段）の天・地・どちらでも（横組。縦組の天地は行長を変える浮動体で【未実装：その場に置く】）。参照の位置で今の段
+    /// の本文の後ろに入れば地に（`Bottom`・`TopOrBottom`）、今の段が空なら天に（`Top`・`TopOrBottom`）、そうで
+    /// なければ次の段の天に置く。本文と浮動体の間は基本版面の行間。文書全体最適化では、地に置くか次の段の天へ送るか
+    /// を選び、参照の位置の見開きより後ろに置いた見開きの数に罰（[`crate::CompilePenalties::float_away`]）を課す。
+    Top,
+    Bottom,
+    #[default]
+    TopOrBottom,
 }
 
 /// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を
@@ -348,6 +434,10 @@ pub struct Heading {
     pub lines_after_heading: Option<u32>,
     /// 窓見出しの見出しの行数（[`HeadingForm::CutIn`]）。`None` は字数から決める。ほかの形では使わない。
     pub cut_in_lines: Option<u32>,
+    /// 別行見出しの、行取りの領域の始め（横組は上、縦組は右）から、見出し（副題を含む全体）の始めまでの距離。
+    /// `None` は行取りの中央に置く（収まらなければ始めにそろえる）。見出しが行取りからはみ出すなら、はみ出させて
+    /// 後ろに重ねる（行取りは増やさない）。長さの `zw` は本文の字の大きさ。ほかの形では使わない。
+    pub offset: Option<Length>,
 }
 
 /// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
@@ -401,6 +491,7 @@ impl Default for Heading {
             punctuation: HeadingPunctuation::Normal,
             lines_after_heading: None,
             cut_in_lines: None,
+            offset: None,
         }
     }
 }
@@ -412,7 +503,7 @@ impl Heading {
     }
 }
 
-/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分の空きを空けて置き、主見出しと
+/// 見出しの副題（JLReq §4.1.6）。主見出しの後ろに、主見出しの字の大きさの二分（[`Subtitle::gap`]）を空けて置き、主見出しと
 /// 一体として行取りの領域の中央に置く（ページ・段をまたいで分けない）。そろえと字下げは副題の段落の整形で決める
 /// （JLReq は、行頭そろえなら主見出しより下げ、中央そろえなら中央そろえとする）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -420,6 +511,9 @@ pub struct Subtitle {
     pub paragraph: Paragraph,
     /// 字の大きさ（本文の字の大きさに対する比。JLReq は主見出しの 2/3 くらいとする）。
     pub size: Scaled,
+    /// 主見出しの終わり（横組は下端、縦組は左端）から副題の始めまでの距離。`None` は主見出しの字の大きさの
+    /// 二分。長さの `zw` は本文の字の大きさ。
+    pub gap: Option<Length>,
 }
 
 /// 段落。行分割の単位。
@@ -427,6 +521,176 @@ pub struct Subtitle {
 pub struct Paragraph {
     pub inlines: Vec<Inline>,
     pub style: ParagraphStyle,
+    /// タブ位置（JLReq §3.6）。段落の中のタブ記号（[`InlineKind::Tab`]）の直後の文字列を、行頭から順に対応させて
+    /// そろえる。並びはタブ位置の順（位置の小さい順）にする。
+    pub tabs: Vec<TabStop>,
+}
+
+impl Paragraph {
+    /// 先頭の箇条書きのラベル（[`InlineKind::ListLabel`]）。
+    pub fn label(&self) -> Option<&ListLabel> {
+        match &self.inlines.first()?.kind {
+            InlineKind::ListLabel(l) => Some(l),
+            _ => None,
+        }
+    }
+}
+
+/// ページ参照：アンカー（[`InlineKind::Anchor`]、名前の付いた外部オブジェクト）の置かれたページのノンブルを、幅
+/// `width` の箱に入れる。箱の幅は番号によらず決まっているので、番号は行分割・ページ分割に影響しない（研究の D5：
+/// ページ番号を印字する文言は幅を固定する）。番号の字はノンブルと同じ数字の種類で、箱より長ければ字幅を縮める。
+/// 縦組では欧文と同じく回して組み、`tcy` なら縦中横（一字分の箱、`width` は使わない）。参照先がなければ「??」
+/// （診断を返す）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageRef {
+    pub name: String,
+    pub width: Length,
+    pub align: LabelAlign,
+    pub tcy: bool,
+    /// 番号の書式（[`crate::format_number`]：`第1頁`・`p.i` など）。番号はノンブルの番号（ノンブルのないページは
+    /// 先頭からの順）。`None` ならノンブルの字をそのまま使う。
+    pub format: Option<String>,
+    /// 入れる番号の字。組版のエンジンが参照を解決して入れる（入力では `None`）。
+    pub text: Option<String>,
+}
+
+/// 位置に依存する文言（JLReq の要件 §3.7.1：「上図」「下図」「右図」「左図」「次ページの図」など）：参照先
+/// （アンカー、名前の付いた外部オブジェクト）が、この参照の位置から見てどこに置かれたかで、候補の文言から一つを
+/// 選んで本文の字として組む。
+///
+/// - 同じページ：版面の行送り方向の位置で、参照の位置より前（横組は上、縦組は右）なら `before`、後ろなら `after`。
+/// - 同じ見開きの別のページ：参照の位置より前のページなら `spread_before`、後ろなら `spread_after`。
+/// - 別の見開き：前なら `earlier`、後ろなら `later`。
+///
+/// 省いた候補は、見開きの候補は別の見開きの候補に、別の見開きの候補は同じページの候補に代える。参照先がなければ
+/// `after`（診断を返す）。この参照の位置は名前 `name` のアンカーになる（[`crate::Layout::anchors`]）。
+///
+/// 組版のエンジンは、一度組んだ結果から文言を選び、選んだ文言で組み直す。候補の幅が違えば行分割と参照先の位置が
+/// 変わりうるので、選び直して組み直すのは二度まで。それでも選んだ文言と組んだ結果が合わなければ、診断を返す。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlaceRef {
+    pub name: String,
+    pub target: String,
+    pub before: String,
+    pub after: String,
+    pub spread_before: Option<String>,
+    pub spread_after: Option<String>,
+    pub earlier: Option<String>,
+    pub later: Option<String>,
+    /// 組む文言。組版のエンジンが選んで入れる（入力では `None`、そのときは `after` で組む）。
+    pub text: Option<String>,
+}
+
+/// 参照の費用（研究の宣言 D2 の (b) 型）：書いた位置（参照の位置）と参照先（アンカー、名前の付いた外部オブジェクト）
+/// の置かれた見開きの差とページで決まる費用を、文書全体最適化（[`crate::Mode::Compile`]）で課す。組版では何も置かない。
+///
+/// - 見開きの差 `d`（参照先の見開き − 参照の位置の見開き）の費用は `by_spread[d + w]`（`by_spread` の長さは
+///   `2w + 1`、`w` が窓）。`|d| > w` の置き方は作らない。偶奇・打ち切った距離・距離の二乗などはこの表で書ける。
+/// - 参照先が偶数ページなら `side[0]`、奇数ページなら `side[1]` を足す。
+///
+/// 同時にぶら下がる（片方の端だけを置いた）参照の数は、どの位置でも [`crate::CompilePenalties::dangling`] 個まで
+/// （宣言）。それを超える置き方は作らないので、超えなければ組めない文書では、ほかの費用で選べる置き方が減る（解が
+/// なくなれば、参照の費用を課さずに組む）。プレビューでは使わない。時間・空間の計算量は保証しない：参照が多い・窓が
+/// 広い文書では文書全体最適化が大きく重くなるので、余程こだわるのでなければ勧めない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Reference {
+    pub target: String,
+    pub by_spread: Vec<u32>,
+    pub side: [u32; 2],
+}
+
+/// 箇条書きのラベル（「・」「1.」「(a)」、画像など）。段落の全行を、字下げ（[`ParagraphStyle::start_indent`]）に
+/// 加えて `width + gap` だけ下げ、1 行目の前の、幅 `width` の欄にラベルを置く。ラベルが欄より長ければ、ラベルの
+/// 後ろに `gap` を空けて 1 行目の本文を後ろへ送る（2 行目以降は変えない）。ラベルの中では改行せず、ラベルだけを
+/// 行に残さない。先頭行の字下げ（[`ParagraphStyle::first_indent`]・[`crate::Rules::indent`]）は効かない。長さの
+/// `zw` は段落の和文の字の大きさ。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ListLabel {
+    pub content: LabelContent,
+    pub width: Length,
+    pub gap: Length,
+    pub align: LabelAlign,
+}
+
+/// ラベルの中身。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelContent {
+    /// 文字列（[`LabelPart`] の並び）。字の書体と大きさは、このインライン要素のもの。
+    Text(Vec<LabelPart>),
+    /// 外部オブジェクト：字詰め方向の長さ `length`、行送り方向は和文の字の大きさ。
+    Object { object: Object, length: Length },
+}
+
+/// ラベルの文字列の部分。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelPart {
+    /// 文字列・ルビ・添え字。
+    Plain(TcyPart),
+    /// 縦中横（[`InlineKind::TateChuYoko`] と同じ。横組では普通の文字列）。番号だけを縦中横にするのに使う。
+    TateChuYoko(Vec<TcyPart>),
+}
+
+impl LabelPart {
+    /// 本文の文字列（ルビは親文字、添え字は [`ScriptedBase::text`]）。
+    pub fn text(&self) -> String {
+        match self {
+            LabelPart::Plain(p) => p.text(),
+            LabelPart::TateChuYoko(parts) => parts.iter().map(TcyPart::text).collect(),
+        }
+    }
+}
+
+/// ラベルの欄の中のそろえ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum LabelAlign {
+    /// 欄の始め（行頭の側）にそろえる。
+    #[default]
+    Start,
+    /// 欄の中央にそろえる。
+    Center,
+    /// 欄の終わりにそろえる（「9.」と「10.」の点がそろう）。
+    End,
+}
+
+/// タブ位置とタブ種（JLReq §3.6.2）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TabStop {
+    /// 行頭（字下げ [`ParagraphStyle::start_indent`] の前の、行の始まり）からの距離。
+    pub position: Length,
+    pub align: TabAlign,
+    /// タブ位置の前の空きを埋めるリーダー。`None` は空けるだけ。
+    pub leader: Option<Leader>,
+}
+
+/// タブ種：タブ処理の対象の文字列のどこをタブ位置に合わせるか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TabAlign {
+    /// 左（上）そろえ：先頭を合わせる。
+    #[default]
+    Start,
+    /// 右（下）そろえ：末尾を合わせる。
+    End,
+    /// 中央そろえ。
+    Center,
+    /// 指定文字そろえ：文字列の中の最初のこの字の先頭を合わせる。字がなければ右（下）そろえ。
+    Char(char),
+}
+
+/// リーダー：タブで空いたところを埋める繰り返し。繰り返しの位置は行頭からの一単位の倍数にそろえる（上下の
+/// 行で点がそろう）。空きの両端に一単位が収まらない分は置かない（画像の末尾は [`Leader::Image::cut`] による）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Leader {
+    /// 字を繰り返す（字の送り幅が一単位）。字の書体と大きさは、タブ記号の位置の書体と大きさ。
+    Char(char),
+    /// 外部オブジェクトを繰り返す。一単位の字詰め方向の長さは `length`、行送り方向は和文の字の大きさ。
+    Image {
+        object: Object,
+        length: Length,
+        /// 空きの末尾で一単位が収まらないときに、途中で断つ位置（一単位の始まりからの距離）。`Some(c)` なら、
+        /// 残りが `c` 以上のとき始まりから `c` までを描き（[`crate::PlacedObject::clip`]）、`c` 未満なら描かない。
+        /// `None` なら残りの長さで断つ。
+        cut: Option<Length>,
+    },
 }
 
 /// 段落の整形（JLReq §3.5）。
@@ -541,6 +805,20 @@ pub struct InlineStyle {
     pub raise: Length,
     /// 中で改行しない（TeX の `\mbox`）。続く要素がどれもこれなら、その間でも改行しない。強制改行は効く。
     pub no_break: bool,
+    /// 傍線（横組は字の下、縦組は字の右に引く下線・傍線）。続く要素が同じ線なら、間も続けて引く。
+    pub side_line: Option<LineStyle>,
+    /// 打ち消し線（字の中央を通す線）。続く要素が同じ線なら、間も続けて引く。
+    pub strike: Option<LineStyle>,
+}
+
+/// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LineStyle {
+    /// 直線。
+    Solid,
+    /// 波線（[`crate::DisplayItem::Wave`]）。
+    Wavy,
 }
 
 impl Default for InlineStyle {
@@ -553,6 +831,8 @@ impl Default for InlineStyle {
             size: Scaled::ONE,
             raise: Length::Abs(crate::Sp::ZERO),
             no_break: false,
+            side_line: None,
+            strike: None,
         }
     }
 }
@@ -564,6 +844,20 @@ pub enum InlineKind {
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
     Ruby(Ruby),
+    /// アンカー：直後の字（なければ段落の最後の字）の位置に名前を付ける。組版では何も置かない。組んだ後、名前の
+    /// ページは [`crate::Layout::anchors`] で分かる。
+    Anchor(String),
+    /// ページ参照（[`PageRef`]）。
+    PageRef(PageRef),
+    /// 位置に依存する文言（[`PlaceRef`]）。
+    PlaceRef(PlaceRef),
+    /// 参照の費用（[`Reference`]）。
+    Reference(Reference),
+    /// 箇条書きのラベル（[`ListLabel`]）。段落の先頭に置く（ほかの位置では無視して診断を返す）。
+    ListLabel(ListLabel),
+    /// タブ記号（JLReq §3.6）：直後の文字列を、段落のタブ位置（[`Paragraph::tabs`]）にそろえる。タブ記号のある
+    /// 段落は、先頭から順に詰めて行に分け、行を伸ばさない（ベタで組む）。タブ位置がなければ全角アキ一つ。
+    Tab,
     /// 明示的な空き。行の調整では伸び縮みしない。
     Kern(Length),
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。

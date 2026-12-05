@@ -1189,8 +1189,11 @@ fn heading_subtitle() {
                 _ => unreachable!(),
             };
             if sub {
-                h.subtitle =
-                    Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled(65536 * 4 / 3) });
+                h.subtitle = Some(crate::Subtitle {
+                    paragraph: para_of(vec![text("副")]),
+                    size: Scaled(65536 * 4 / 3),
+                    gap: None,
+                });
             }
             let doc = Document {
                 settings: settings(f.clone(), direction, 20),
@@ -1217,6 +1220,44 @@ fn heading_subtitle() {
         // 副題は主見出しの後ろ（字の位置は基準線なので、中心の間 26.7 pt より少し違う）。
         let d = (sub - m).0 as f64 / pt as f64;
         assert!(d > 20.0 && d < 30.0, "{direction:?}: {d}");
+    }
+}
+
+/// 見出しの位置の指定：`offset` は行取りの始めから見出しの始めまで（はみ出せば後ろに重ねる）、副題の `gap` は
+/// 主見出しの終わりから副題の始めまで。
+#[test]
+fn heading_offset_and_subtitle_gap() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let layout = |offset: Option<Length>, gap: Option<Length>| {
+            let Block::Heading(mut h) = heading_of("見", 4, Scaled(65536 * 2)) else { unreachable!() };
+            h.offset = offset;
+            h.subtitle = Some(crate::Subtitle { paragraph: para_of(vec![text("副")]), size: Scaled::ONE, gap });
+            let doc = Document {
+                settings: settings(f.clone(), direction, 20),
+                blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+            };
+            Engine::new().layout(&doc, Mode::Preview { focus: None })
+        };
+        // 行送りの方向の位置（横組は y の下向き、縦組は x の左向きを正にする）。
+        let block = |l: &crate::Layout, t: &str| {
+            let g = glyph_of(l, t);
+            if direction == Direction::Yoko { g.2 } else { Sp(-g.1.0) }
+        };
+        let abs = |p: i64| Some(Length::Abs(Sp(p * pt)));
+        // 始めから 0 と 5 pt：見出しは 5 pt 動く。中央に置いたものより前。
+        let (zero, five, center) = (layout(abs(0), None), layout(abs(5), None), layout(None, None));
+        assert_eq!(block(&five, "見") - block(&zero, "見"), Sp(5 * pt), "{direction:?}");
+        assert!(block(&zero, "見") < block(&center, "見"), "{direction:?}");
+        // 本文の位置は変わらない（行取りは増やさない）。行取りより遠くへ置いても同じ。
+        let far = layout(abs(200), None);
+        assert_eq!(block(&far, "本"), block(&center, "本"), "{direction:?}");
+        assert!(block(&far, "見") > block(&center, "本"), "はみ出して後ろに重ねる：{direction:?}");
+        // 副題の間：既定（主見出し 20 pt の二分 = 10 pt）から 3 pt にすると、主見出しと副題の間が 7 pt 縮む。
+        let (wide, near) = (layout(abs(0), None), layout(abs(0), abs(3)));
+        let d = |l: &crate::Layout| block(l, "副") - block(l, "見");
+        assert_eq!(d(&wide) - d(&near), Sp(7 * pt), "{direction:?}");
     }
 }
 
@@ -1980,7 +2021,7 @@ fn columns() {
     let pt = 65536;
     let pitch = 175 * pt / 10;
     // 一段 3 字（30 pt）、段間 2 字（20 pt）の 2 段組。右ページ（横組の 1 ページ目）の版面は x = 10 から。
-    let layout = |direction, lines: u32, blocks: Vec<Block>| {
+    let layout_with = |direction, lines: u32, balance: bool, blocks: Vec<Block>| {
         let mut s = settings(f.clone(), direction, 3);
         s.rules.indent = Length::Abs(Sp::ZERO);
         s.page.mode = PageMode::Paged {
@@ -1989,10 +2030,11 @@ fn columns() {
             head: Sp(10 * pt),
             gutter: Sp(10 * pt),
             pagination: Pagination::for_direction(direction),
-            columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)) },
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)), balance },
         };
         Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
     };
+    let layout = |direction, lines, blocks| layout_with(direction, lines, true, blocks);
     let paras =
         |ts: &str| ts.chars().map(|c| Block::Paragraph(para_of(vec![text(&c.to_string())]))).collect::<Vec<_>>();
     let at = |l: &crate::Layout, t: &str| {
@@ -2031,6 +2073,32 @@ fn columns() {
         assert_eq!((three.1, three.2), expected, "{d:?}");
         assert_eq!(at(&l, "後").0, 1);
     }
+
+    // 改段のある帯と、そろえを切った文書は揃えない：最後の段を空けられる（一二三｜空）。
+    let col = || Block::PageBreak(PageBreak::Column);
+    let page = || Block::PageBreak(PageBreak::Page);
+    let mut b = paras("一");
+    b.push(col());
+    b.extend(paras("二三"));
+    b.push(page());
+    b.extend(paras("後"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!((at(&l, "三").0, at(&l, "三").1), (0, at(&l, "一").1 + Sp(50 * pt)), "改段の後ろは 2 段目に続ける");
+    let mut b = paras("一二三");
+    b.push(page());
+    b.extend(paras("後"));
+    let l = layout_with(Direction::Yoko, 3, false, b);
+    assert_eq!(at(&l, "三").1, at(&l, "一").1, "揃えなければ 1 段目に三行");
+    assert_eq!(at(&l, "後").0, 1);
+    // 続けた改段は段を空ける：一｜空｜（次のページ）二。ページの先頭の改段は何もしない。
+    let mut b = vec![col()];
+    b.extend(paras("一"));
+    b.extend([col(), col()]);
+    b.extend(paras("二"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!(at(&l, "一").0, 0);
+    let first = l.pages[1].region(crate::Region::Column(0)).unwrap();
+    assert_eq!((at(&l, "二").0, at(&l, "二").1), (1, first.x), "次のページの 1 段目");
 
     // 段抜きの見出し：前の本文は見出しの前で折り返し（一二｜三四）、見出しはその後ろに版面の全体の幅で置く。
     let heading = |t: &str| {
@@ -2468,6 +2536,94 @@ fn interlinear_mark_at_line_start() {
     }
 }
 
+/// 欧文用の括弧（`(`・`)`）：内側の和字との間に和欧間の空きを入れず、行の調整でも延ばさない。外側には入れる。
+/// `)` の前・`(` の後ろでは改行しない。
+#[test]
+fn western_brackets_with_japanese() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 40);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("あ(い)う")]))] };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let x = |t: &str| glyph_of(&l, t).1;
+    let size = glyph_of(&l, "い").3;
+    // 「い」の直後に「)」：字の幅だけ離れる（空きなし）。
+    assert_eq!(x(")") - x("い"), size);
+    // 「(」と「い」の間も空きなし：「(」の送り幅だけ。外側の「あ」と「(」の間には和欧間（四分）がある。
+    assert!(x("(") - x("あ") > size, "{:?}", x("(") - x("あ"));
+}
+
+/// 傍線・打ち消し線：傍線は横組で字の下、縦組で字の右、打ち消し線は字の中央を通す。続く要素の同じ線は一本に
+/// つなぎ、波線は `Wave` にする。
+#[test]
+fn text_lines() {
+    use crate::display::DisplayItem;
+    use crate::{InlineStyle, LineStyle, Rect};
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let styled = |t: &str, style: InlineStyle| Inline {
+            kind: InlineKind::Text(t.into()),
+            source: SourceSpan::default(),
+            style,
+        };
+        let side = |l| InlineStyle { side_line: Some(l), ..Default::default() };
+        let strike = InlineStyle { strike: Some(LineStyle::Solid), ..Default::default() };
+        let doc = Document {
+            settings: settings(f.clone(), dir, 20),
+            blocks: vec![Block::Paragraph(para_of(vec![
+                text("前"),
+                styled("一二", side(LineStyle::Solid)),
+                styled("三", side(LineStyle::Solid)),
+                styled("波", side(LineStyle::Wavy)),
+                styled("消", strike),
+                styled("Ab", side(LineStyle::Solid)),
+            ]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+        let rules: Vec<Rect> =
+            items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(*r) } else { None }).collect();
+        let waves: Vec<crate::Wave> =
+            items.iter().filter_map(|i| if let DisplayItem::Wave(w) = i { Some(*w) } else { None }).collect();
+        assert_eq!((rules.len(), waves.len()), (3, 1), "{dir:?}: {rules:?}");
+        // 傍線（一二三、Ab）、打ち消し線（消）の順。行の方向の長さ：一二三は 3 字、消は 1 字。
+        let len = |r: &Rect| if dir == Direction::Yoko { r.width } else { r.height };
+        assert_eq!(len(&rules[0]), Sp(30 * pt), "{dir:?}");
+        let latin = rules[1];
+        let rules = [rules[0], rules[2]];
+        assert_eq!(len(&rules[1]), Sp(10 * pt), "{dir:?}");
+        // 欧文の傍線は字の下：横組は下、縦組（回した欧文）は左。
+        let (_, ax, ay, ..) = glyph_of(&l, "A");
+        match dir {
+            Direction::Yoko => assert!(latin.y > ay, "{latin:?} {ay:?}"),
+            Direction::Tate => assert!(latin.x + latin.width < ax, "{latin:?} {ax:?}"),
+        }
+        // 位置：傍線は字の枠の外（横組は下、縦組は右）、打ち消し線は字の枠の中。
+        let (_, gx, gy, size, _) = glyph_of(&l, "一");
+        let (_, cx, cy, ..) = glyph_of(&l, "消");
+        match dir {
+            Direction::Yoko => {
+                // 基準線（y）は字の枠の下端の少し上。傍線はそれより下、打ち消し線は字の枠の中。
+                assert!(rules[0].y > gy, "{:?} {gy:?}", rules[0]);
+                assert!(rules[1].y < cy && rules[1].y > cy - size, "{:?} {cy:?}", rules[1]);
+            }
+            Direction::Tate => {
+                // 字の x は字の枠の中心。傍線は右（字の枠の右端 x + size/2 より右）。
+                assert!(rules[0].x > gx + size.half(), "{:?} {gx:?}", rules[0]);
+                assert!((rules[1].x - cx).0.abs() < size.half().0, "{:?} {cx:?}", rules[1]);
+            }
+        }
+        // 波線の点は矩形の中。
+        let w = waves[0];
+        assert!(w.centerline().iter().all(|&(x, y)| x >= w.rect.x
+            && x <= w.rect.x + w.rect.width
+            && y >= w.rect.y
+            && y <= w.rect.y + w.rect.height));
+    }
+}
+
 /// 書体（[`crate::InlineStyle`]）：ファミリー・ウェイト・シェイプでフォントを引き、なければ近いものに替えて
 /// 診断を返す。大きさは字の大きさを変え、位置は行送りの方向に動かす（行送りは変えない）。
 #[test]
@@ -2521,6 +2677,20 @@ fn inline_styles() {
         let l = layout(vec![styled("Ab", InlineStyle { family: "none".into(), ..Default::default() })]);
         assert_ne!(run_of(&l, "Ab").font, alt.id());
         assert!(l.diagnostics.iter().all(|d| d.message.contains("ファミリー")), "{:?}", l.diagnostics);
+
+        // 従属フォント：「sans」に欧文の書体がなければ、「alt」の欧文で組む（診断はない）。
+        let mut linked = s.clone();
+        linked.fonts.links.push(crate::FamilyLink { family: "sans".into(), script: Script::Latin, to: "alt".into() });
+        let sans = InlineStyle { family: "sans".into(), weight: FontWeight::BOLD, ..Default::default() };
+        let l = Engine::new().layout(
+            &Document { settings: linked, blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", sans.clone())]))] },
+            Mode::Preview { focus: None },
+        );
+        assert_eq!(run_of(&l, "Ab").font, alt.id());
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // 従属の指定がなければ主のファミリー。
+        let l = layout(vec![styled("Ab", sans)]);
+        assert_ne!(run_of(&l, "Ab").font, alt.id());
 
         // 大きさと位置。
         let big = InlineStyle { size: Scaled(65536 * 3 / 2), ..Default::default() };
@@ -2696,9 +2866,10 @@ fn block_objects() {
         |key: &str, name: Option<&str>| Object { key: key.into(), name: name.map(Into::into), ..Object::default() };
     let figure = Block::Object(BlockObject {
         object: obj("fig.png", Some("fig")),
-        lines: 2,
+        lines: crate::BlockLines::Lines(2),
         length: Some(Length::Zw(Scaled(3 * 65536))),
         align: Align::Center,
+        float: None,
     });
     let blocks = vec![
         Block::Paragraph(para_of(vec![text("前")])),
@@ -2722,9 +2893,10 @@ fn block_objects() {
                 }),
                 TitleItem::Object(BlockObject {
                     object: obj("logo", None),
-                    lines: 3,
+                    lines: crate::BlockLines::Lines(3),
                     length: None,
                     align: Align::Start,
+                    float: None,
                 }),
             ],
             kind: TitlePageKind::Half,
@@ -2758,6 +2930,192 @@ fn block_objects() {
     assert_eq!(title.iter().map(|o| (o.key.as_str(), o.depth)).collect::<Vec<_>>(), [("cover", -1), ("logo", 0)]);
     assert_eq!(title[0].rect, l.pages[2].region(Region::Paper).unwrap());
     assert_eq!(title[1].rect.y, b.y + Sp(pitch.0 * 2));
+}
+
+/// 分割禁止のまとまり：今のページに入らなければ次のページから置く（プレビュー・コンパイルとも）。段より長い
+/// まとまりは分けて置き、診断を返す。
+#[test]
+fn keep_groups() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let para = |t: String| Block::Paragraph(para_of(vec![text(&t)]));
+    // 6 行の段落の後ろに 3 行の段落（「終」で終わる）：まとめなければ 2 行がページに残る。
+    let blocks = |keep: bool, rest: usize| {
+        let mut v = vec![para("あ".repeat(60))];
+        if keep {
+            v.push(Block::KeepStart);
+        }
+        v.push(para(format!("{}終", "い".repeat(rest))));
+        if keep {
+            v.push(Block::KeepEnd);
+        }
+        v
+    };
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let layout =
+            |keep, rest| Engine::new().layout(&Document { settings: s.clone(), blocks: blocks(keep, rest) }, mode);
+        let l = layout(false, 29);
+        assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
+        let l = layout(true, 29);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!((glyph_of(&l, "い").0, glyph_of(&l, "終").0), (1, 1), "{mode:?}");
+        // 9 行のまとまりは 8 行の段に入らない：分けて置く。
+        let l = layout(true, 89);
+        assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
+        assert!(l.diagnostics.iter().any(|d| d.message.contains("分割禁止")), "{:?}", l.diagnostics);
+    }
+}
+
+/// 見開きの浮動体：参照の位置より後ろの最初の見開き（偶数ページから二枚）の、二ページの版面にわたる矩形の中央に
+/// 置き、両方のページに描いてそれぞれの紙の中だけを描く。参照の位置が偶数ページなら、次の奇数ページは本文を続ける。
+#[test]
+fn spread_floats() {
+    use crate::{Align, BlockObject, DisplayItem, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    let paper = crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) };
+    s.page.mode = PageMode::Paged {
+        paper,
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = Block::Object(BlockObject {
+        object: crate::Object { key: "s.png".into(), ..Default::default() },
+        lines: crate::BlockLines::Lines(4),
+        length: None,
+        align: Align::Center,
+        float: Some(Float { area: FloatArea::Spread, ..Float::default() }),
+    });
+    let para = |t: String| Block::Paragraph(para_of(vec![text(&t)]));
+    // 後ろの本文は 16 行（参照のページに 7 行、次の本文のページに 8 行、その次に 1 行）。
+    // 参照が 1 ページ目（奇数）：見開きは 2・3 ページ、本文は 4・5 ページ。
+    // 参照が 2 ページ目（偶数）：3 ページは本文、見開きは 4・5 ページ、本文の残りは 6 ページ。
+    for (before, pages, last) in [(1, [1, 2], 4), (9, [3, 4], 5)] {
+        let blocks =
+            vec![para("あ".repeat(10 * before)), figure.clone(), para(format!("{}終", "い".repeat(10 * 15 + 5)))];
+        for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+            let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+            assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+            let objs: Vec<(usize, crate::PlacedObject)> = l
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(n, p)| {
+                    p.all_items().filter_map(move |i| match i {
+                        DisplayItem::Object(o) => Some((n, o.clone())),
+                        _ => None,
+                    })
+                })
+                .collect();
+            assert_eq!(objs.iter().map(|o| o.0).collect::<Vec<_>>(), pages, "{mode:?}");
+            let (a, b) = (&objs[0].1, &objs[1].1);
+            // 左のページ（偶数）の座標で、二ページの版面（各 100pt、ノド 10pt ずつ）にわたる。
+            let block_w = l.pages[pages[0]].region(crate::Region::TextBlock).unwrap().width;
+            assert_eq!(a.rect.width, paper.width + Sp(10 * 65536) + block_w - (paper.width - Sp(10 * 65536) - block_w));
+            assert_eq!(b.rect.x, a.rect.x - paper.width);
+            assert_eq!(a.clip.map(|c| c.width), Some(paper.width));
+            assert_eq!(glyph_of(&l, "終").0, last, "{mode:?}");
+        }
+    }
+}
+
+/// 浮動体の窓：置き待ちの天地の浮動体が、置いてよい最後の見開きまで来たら、本文より先に置く（本文は浮動体の後ろへ
+/// 送る）。窓が広ければ、本文と交互に置く。
+#[test]
+fn float_window() {
+    use crate::{Align, BlockObject, DisplayItem, Float};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str, window| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(7),
+            length: None,
+            align: Align::Center,
+            float: Some(Float { window, ..Float::default() }),
+        })
+    };
+    let pages_of = |l: &crate::Layout, t: &str| -> Vec<usize> {
+        let has = |p: &crate::Page| {
+            p.all_items().any(
+                |i| matches!(i, DisplayItem::Glyphs(r) if (0..r.glyphs.len()).any(|k| r.glyph_text(k).contains(t))),
+            )
+        };
+        l.pages.iter().enumerate().filter(|(_, p)| has(p)).map(|(n, _)| n).collect()
+    };
+    // 1 ページ目の 1 行目の後ろに、7 行の図を三つ（どれも 1 ページ目には入らない）。2 ページ目から一つずつ天に置く。
+    for (window, body) in [(9, vec![0, 1, 2, 3]), (1, vec![0, 3, 4])] {
+        let blocks = vec![
+            Block::Paragraph(para_of(vec![text("前")])),
+            figure("a.png", window),
+            figure("b.png", window),
+            figure("c.png", window),
+            Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 9))])),
+        ];
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        assert_eq!(pages_of(&l, "い"), body, "window {window}");
+    }
+}
+
+/// 長さで指定したブロックの外部オブジェクト：収まる最小の行数の行取りに切り上げ、行取りの中央に置く。
+#[test]
+fn block_object_by_length() {
+    use crate::{Align, BlockLines, BlockObject, DisplayItem, Length, Object};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let (em, pitch) = (Sp(10 * 65536), Sp(10 * 65536 * 7 / 4));
+    // 30pt：1 行取りは 10pt、2 行取りは 27.5pt、3 行取りは 45pt なので 3 行取り。
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Object(BlockObject {
+            object: Object { key: "fig.png".into(), ..Object::default() },
+            lines: BlockLines::Length(Length::Zw(Scaled(3 * 65536))),
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ];
+    let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
+    let fig = l.pages[0]
+        .all_items()
+        .find_map(|i| match i {
+            DisplayItem::Object(o) => Some(o.clone()),
+            _ => None,
+        })
+        .expect("図版");
+    let top = l.pages[0].region(crate::Region::TextBlock).unwrap().y + pitch;
+    assert_eq!(fig.rect.height, Sp(em.0 * 3));
+    assert_eq!(fig.rect.y, top + (Sp(pitch.0 * 2) + em - Sp(em.0 * 3)).half());
+    // 後 は 5 行目。
+    assert_eq!(glyph_of(&l, "後").2 - glyph_of(&l, "前").2, Sp(pitch.0 * 4));
 }
 
 /// インラインの外部オブジェクト：行の方向に指定の長さ、行送り方向に 2 行分。置いた行の行送りを広げ、箱の後ろの
@@ -3048,7 +3406,7 @@ fn layout_diff() {
     let d = b.diff(&a);
     assert_eq!((d.page_count, d.changed, d.new_fonts.len(), d.diagnostics_changed), (4, vec![2], 0, false));
     // 前の結果がなければ（空なら）、全ページとフォントが新しい。ページが減れば `page_count` で分かる。
-    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![] };
+    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![], anchors: vec![] };
     let d = a.diff(&empty);
     assert_eq!((d.changed, d.new_fonts.len()), (vec![0, 1, 2, 3], a.fonts.len()));
     let c = e.layout(&doc("三", 2), Mode::Preview { focus: None });
@@ -3067,8 +3425,13 @@ fn serialize_pages() {
     );
     let page = serde_json::to_value(&l.pages[0]).unwrap();
     assert!(page["items"].as_array().is_some_and(|i| !i.is_empty()));
-    let diff =
-        serde_json::to_value(l.diff(&crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![] })).unwrap();
+    let diff = serde_json::to_value(l.diff(&crate::Layout {
+        pages: vec![],
+        fonts: vec![],
+        diagnostics: vec![],
+        anchors: vec![],
+    }))
+    .unwrap();
     assert!(diff["new_fonts"][0].as_str().is_some_and(|s| s.len() == 32));
 }
 
@@ -3241,4 +3604,761 @@ fn no_break_inline() {
     let kept = layout(true);
     assert_eq!(line(&kept, "い"), line(&kept, "お"));
     assert_ne!(line(&kept, "あ"), line(&kept, "い"));
+}
+
+/// タブ処理（JLReq §3.6）：タブ種ごとのそろえ、はみ出した後ろのタブ位置、タブ位置が残っていないときの次行、
+/// リーダー（字・途中で断つ画像）。
+#[test]
+fn tab_settings() {
+    use crate::display::{DisplayItem, RunRole};
+    use crate::{Leader, ParagraphStyle, TabAlign, TabStop};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    let tab = || Inline { kind: InlineKind::Tab, source: SourceSpan::default(), style: Default::default() };
+    let stop = |n: i32, align, leader| TabStop { position: Length::Zw(Scaled(n * 65536)), align, leader };
+    let image = Leader::Image {
+        object: crate::Object { key: "dots.png".into(), ..Default::default() },
+        length: Length::Zw(Scaled(3 * 65536)),
+        cut: Some(Length::Zw(Scaled::ONE)),
+    };
+    let para = |inlines, tabs| Paragraph {
+        inlines,
+        style: ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+        tabs,
+    };
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 30),
+        blocks: vec![
+            Block::Paragraph(para(
+                vec![text("あ"), tab(), text("一二"), tab(), text("三四"), tab(), text("1.5")],
+                vec![
+                    stop(5, TabAlign::Start, None),
+                    stop(15, TabAlign::End, Some(Leader::Char('・'))),
+                    stop(18, TabAlign::Char('.'), None),
+                ],
+            )),
+            // 「甲」は 5 字目から 16 字目まではみ出す。次の「乙」は 15 字目を飛ばし 20 字目に、タブ位置の残って
+            // いない「丙」は次の行の 5 字目に。
+            Block::Paragraph(para(
+                vec![text("い"), tab(), text("甲二三四五六七八九十一"), tab(), text("乙"), tab(), text("丙")],
+                vec![
+                    stop(5, TabAlign::Start, None),
+                    stop(15, TabAlign::Start, None),
+                    stop(20, TabAlign::Start, Some(image)),
+                ],
+            )),
+        ],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, x0, y0, ..) = glyph_of(&l, "あ");
+    let at = |t| {
+        let (_, x, y, ..) = glyph_of(&l, t);
+        (x - x0, y)
+    };
+    assert_eq!(at("一").0, zw(5));
+    assert_eq!(at("三").0, zw(13), "右そろえ：末尾を 15 字目に");
+    let (dot, _) = at(".");
+    assert_eq!(dot, zw(18), "指定文字そろえ");
+    // 字のリーダー：7 字目から 13 字目までの 6 字。
+    let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+    let leaders: usize = items
+        .iter()
+        .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+        .filter(|r| r.role == RunRole::Leader)
+        .map(|r| r.glyphs.len())
+        .sum();
+    assert_eq!(leaders, 6);
+    // はみ出し・次の行。
+    let (_, x1, y1, ..) = glyph_of(&l, "い");
+    assert_eq!(glyph_of(&l, "乙").1 - x1, zw(20));
+    let (_, hx, hy, ..) = glyph_of(&l, "丙");
+    assert_eq!(hx - x1, zw(5));
+    assert!(hy > y1);
+    // 画像のリーダー：「乙」の前の 16 字目から 20 字目。単位（3 字）の位置は 3 字の倍数なので 18 字目から。
+    // 残りの 2 字に単位は収まらず、断つ位置の 1 字までを描く。
+    let objects: Vec<&crate::PlacedObject> =
+        items.iter().filter_map(|i| if let DisplayItem::Object(o) = i { Some(o) } else { None }).collect();
+    assert_eq!(objects.len(), 1, "{objects:?}");
+    let o = objects[0];
+    assert_eq!((o.rect.x - x1, o.rect.width), (zw(18), zw(3)));
+    assert_eq!(o.clip.map(|c| (c.x, c.width)), Some((o.rect.x, zw(1))));
+    let _ = y0;
+}
+
+/// 箇条書きのラベル：欄の中のそろえ、全行の下げ、欄より長いラベル、画像のラベル。
+#[test]
+fn list_labels() {
+    use crate::display::DisplayItem;
+    use crate::{LabelAlign, LabelContent, ListLabel, TcyPart};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    let half = Sp(5 * 65536);
+    let label = |content, width: i32, align| Inline {
+        kind: InlineKind::ListLabel(ListLabel {
+            content,
+            width: Length::Zw(Scaled(width * 65536)),
+            gap: Length::Zw(Scaled(32768)),
+            align,
+        }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let txt = |s: &str| LabelContent::Text(vec![crate::LabelPart::Plain(TcyPart::Text(s.into()))]);
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 10),
+        blocks: vec![
+            Block::Paragraph(para_of(vec![label(txt("・"), 1, LabelAlign::Start), text("甲二三四五六七八九十乙")])),
+            Block::Paragraph(para_of(vec![label(txt("10"), 2, LabelAlign::End), text("丙")])),
+            Block::Paragraph(para_of(vec![label(txt("一二三"), 2, LabelAlign::Start), text("丁")])),
+            Block::Paragraph(para_of(vec![
+                label(
+                    LabelContent::Object {
+                        object: crate::Object { key: "b.png".into(), ..Default::default() },
+                        length: Length::Zw(Scaled::ONE),
+                    },
+                    1,
+                    LabelAlign::Start,
+                ),
+                text("戊"),
+            ])),
+        ],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let x = |t| glyph_of(&l, t).1;
+    // 欄の始まり：行頭そろえのラベル「一二三」の最初の字（中点は字形が箱より前に出るので基準にしない）。
+    let left = x("一");
+    // 本文は欄（1 字）と間（二分）の後ろ。2 行目（九から）も同じ位置から（行長は 10 - 1.5 = 8.5 字で、8 字ずつ）。
+    assert_eq!(x("甲") - left, zw(1) + half);
+    assert_eq!(x("九") - left, zw(1) + half);
+    // 行末そろえ：「10」は欄の終わりに寄る。
+    assert!(x("1") > left + half);
+    assert_eq!(x("丙") - left, zw(2) + half);
+    // 欄より長いラベルは 1 行目の本文を送る。
+    assert_eq!(x("丁") - left, zw(3) + half);
+    // 画像のラベル。
+    let o = l.pages[0]
+        .all_items()
+        .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.clone()) } else { None })
+        .expect("画像のラベル");
+    assert_eq!((o.rect.x, o.rect.width), (left, zw(1)));
+    assert_eq!(x("戊") - left, zw(1) + half);
+}
+
+/// 文書全体最適化（`Mode::Compile`）：ページの問題がなければ段落最適化と同じに組み、孤立行を避ける罰なら、段落の
+/// 最終行だけが次のページへ出るとき前の行も一緒に送る。結果は毎回同じ。
+#[test]
+fn compile_mode() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    let paged = |lines: u32| {
+        let mut s = settings(f.clone(), Direction::Yoko, 10);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+            lines_per_page: lines,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(Direction::Yoko),
+            columns: crate::Columns::default(),
+        };
+        s
+    };
+    // 本文の字の行（ページごとの行の位置の数）。
+    let lines_of = |l: &crate::Layout| -> Vec<usize> {
+        l.pages
+            .iter()
+            .map(|p| {
+                let mut ys: Vec<Sp> = p
+                    .all_items()
+                    .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+                    .filter(|r| r.role == crate::display::RunRole::Text)
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.y))
+                    .collect();
+                ys.sort();
+                ys.dedup();
+                ys.len()
+            })
+            .collect()
+    };
+    let text50: String = "あいうえおかきくけこ".repeat(5);
+    let doc = |lines, body: &str| Document {
+        settings: paged(lines),
+        blocks: vec![Block::Paragraph(Paragraph {
+            inlines: vec![text(body)],
+            style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+            tabs: Vec::new(),
+        })],
+    };
+    // 一ページに入る：段落最適化と同じ。
+    let d = doc(8, &text50);
+    let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
+    let compile = Engine::new().layout(&d, Mode::Compile);
+    assert_eq!(preview.pages, compile.pages);
+    // 6 行の段落を 5 行のページに：先頭から詰めると 2 ページ目は 1 行。孤立行を避ける罰（Strict）では 4 行と 2 行に
+    // し（空き行一つ）、避けない罰（Loose、既定）では先頭から詰めたまま。
+    let d = doc(5, &format!("{text50}さしすせそたちつ"));
+    let preview = Engine::new().layout(&d, Mode::Preview { focus: None });
+    assert_eq!(lines_of(&preview), [5, 1]);
+    let strict = || Engine::with_penalties(crate::CompileStyle::Strict.penalties());
+    let compile = strict().layout(&d, Mode::Compile);
+    assert_eq!(lines_of(&compile), [4, 2]);
+    assert!(compile.diagnostics.is_empty(), "{:?}", compile.diagnostics);
+    assert_eq!(lines_of(&Engine::new().layout(&d, Mode::Compile)), [5, 1]);
+    // 毎回同じ。
+    assert_eq!(strict().layout(&d, Mode::Compile).pages, compile.pages);
+}
+
+/// 全面の浮動体：参照の位置のページの次のページを一枚使い、本文はその次のページへ続く。続けて書けば一枚ずつ。
+#[test]
+fn full_page_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 4,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(2),
+            length: None,
+            align: Align::Center,
+            float: Some(Float { area: FloatArea::Page, ..Float::default() }),
+        })
+    };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("一")])),
+        figure("a.png"),
+        figure("b.png"),
+        Block::Paragraph(para_of(vec![text("二")])),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let page_of = |key: &str| {
+            l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(o) if o.key == key)))
+        };
+        // 「一」と「二」は同じページに入るが、浮動体は「一」のページの次から一枚ずつ。
+        assert_eq!(glyph_of(&l, "一").0, 0);
+        assert_eq!(glyph_of(&l, "二").0, 0);
+        assert_eq!((page_of("a.png"), page_of("b.png")), (Some(1), Some(2)), "{mode:?}");
+        assert_eq!(l.pages.len(), 3);
+    }
+}
+
+/// 天地の浮動体（JLReq §4.3.4）：今の段の本文の後ろに入れば地に、入らなければ次のページの天に置き、本文は
+/// 浮動体を避けて続ける。
+#[test]
+fn top_bottom_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str, lines| {
+        Block::Object(BlockObject {
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(lines),
+            length: None,
+            align: Align::Center,
+            float: Some(Float::default()),
+        })
+    };
+    let para = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    // 1 ページ 8 行：本文 2 行の後ろに 3 行の図（地に入る）、本文 1 行、5 行の図（入らない：次のページの天）、本文。
+    let blocks = vec![
+        para(&"あ".repeat(18)),
+        figure("a.png", 3),
+        para("い"),
+        figure("b.png", 5),
+        para("う"),
+        para(&format!("{}え", "お".repeat(40))),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let rect_of = |key: &str| {
+            l.pages.iter().enumerate().find_map(|(n, p)| {
+                p.all_items().find_map(|i| match i {
+                    DisplayItem::Object(o) if o.key == key => Some((n, o.rect)),
+                    _ => None,
+                })
+            })
+        };
+        let (pa, ra) = rect_of("a.png").expect("a");
+        let (pb, rb) = rect_of("b.png").expect("b");
+        let (_, _, yi, ..) = glyph_of(&l, "い");
+        let (pu, _, yu, ..) = glyph_of(&l, "う");
+        // a は 1 ページ目の地（「い」「う」より下）。b は入らないので 2 ページ目の天で、そのページの本文はその下。
+        assert_eq!((pa, pu), (0, 0), "{mode:?}");
+        assert!(ra.y > yi && ra.y > yu, "{mode:?}: {ra:?} {yi:?} {yu:?}");
+        assert_eq!(pb, 1, "{mode:?}");
+        let ys: Vec<Sp> = l.pages[1]
+            .all_items()
+            .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+            .filter(|r| r.role == crate::display::RunRole::Text)
+            .flat_map(|r| r.glyphs.iter().map(|g| g.y))
+            .collect();
+        assert!(!ys.is_empty() && ys.iter().all(|&y| y > rb.y + rb.height), "{mode:?}: {rb:?} {ys:?}");
+    }
+}
+
+/// 回り込む浮動体（JLReq §4.3.3・§4.3.4）：横組の天の右寄せの図版の横の行は行末が短くなり、地の左寄せの図版の
+/// 横の行は行頭が下がる。縦組の天地の浮動体は回り込む。プレビューとコンパイルの方式のどちらも。
+#[test]
+fn wrapping_floats() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea, WrapSide};
+    let Some(f) = fonts() else { return };
+    let zw = |n: i64| Sp(n * 10 * 65536);
+    for dir in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), dir, 20);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(300 * 65536), height: Sp(300 * 65536) },
+            lines_per_page: 10,
+            head: Sp(10 * 65536),
+            gutter: Sp(10 * 65536),
+            pagination: crate::Pagination::for_direction(dir),
+            columns: crate::Columns::default(),
+        };
+        let figure = |key: &str, area, wrap| {
+            Block::Object(BlockObject {
+                object: crate::Object { key: key.into(), ..Default::default() },
+                lines: crate::BlockLines::Lines(3),
+                length: Some(Length::Zw(Scaled(6 * 65536))),
+                align: Align::Center,
+                float: Some(Float { area, wrap: Some(wrap), ..Float::default() }),
+            })
+        };
+        let blocks = vec![
+            figure("a.png", FloatArea::Top, WrapSide::Right),
+            Block::Paragraph(para_of(vec![text(&"あ".repeat(120))])),
+        ];
+        for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+            let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+            assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+            let page = &l.pages[0];
+            let o = page
+                .all_items()
+                .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.clone()) } else { None })
+                .unwrap_or_else(|| panic!("{dir:?} {mode:?}: 図版が 1 ページ目にない（{} ページ）", l.pages.len()));
+            // 本文の字の、行ごとの行の方向の広がり（横組は x、縦組は y）。
+            let mut lines: std::collections::BTreeMap<i64, (Sp, Sp)> = Default::default();
+            for r in page.all_items().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None }) {
+                for g in &r.glyphs {
+                    let (along, across) = if dir == Direction::Yoko { (g.x, g.y) } else { (g.y, g.x) };
+                    let e = lines.entry(across.0).or_insert((along, along));
+                    e.0 = e.0.min(along);
+                    e.1 = e.1.max(along);
+                }
+            }
+            let lens: Vec<Sp> = lines.values().map(|(a, b)| *b - *a).collect();
+            let (short, long) = (lens.iter().min().copied(), lens.iter().max().copied());
+            // 横の行は 7 字分（図版 6 字と全角の空き）短い。
+            let (short, long) = (short.expect("行"), long.expect("行"));
+            assert!(long - short >= zw(6), "{dir:?} {mode:?}: {lens:?}");
+            // 段落の最終行（短い）を除いて、図版の横の 3 行。
+            let body = &lens[..lens.len() - 1];
+            assert_eq!(body.iter().filter(|&&l| l < long - zw(3)).count(), 3, "{dir:?} {mode:?}: {lens:?} {o:?}");
+        }
+    }
+}
+
+/// 図版の前後に本文が数行だけ挟まるときの罰（`Rules::figure_lines`）：図版の後ろ、段の地までに本文が 2 行だけ
+/// 残るとき、罰を課せばコンパイルの方式はその 2 行を次のページへ送り、課さなければ送らない。
+#[test]
+fn figure_lines_penalty() {
+    use crate::{Align, BlockObject, FigureLines};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 6,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let para = |t: &str| {
+        Block::Paragraph(Paragraph {
+            inlines: vec![text(t)],
+            style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+            tabs: Vec::new(),
+        })
+    };
+    let blocks = vec![
+        para(&"あ".repeat(30)),
+        Block::Object(BlockObject {
+            object: crate::Object { key: "fig.png".into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(1),
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+        para(&format!("い{}", "う".repeat(19))),
+    ];
+    let page_of_i = |s: &Settings| {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, Mode::Compile);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        glyph_of(&l, "い").0
+    };
+    assert_eq!(page_of_i(&s), 0);
+    s.rules.figure_lines = Some(FigureLines { lines: 2, penalty: 3000 });
+    assert_eq!(page_of_i(&s), 1);
+}
+
+/// 浮動体の強制排出（`Block::FloatBarrier`）：次の段の天へ送られた図版を、後ろの本文より前に置く。
+#[test]
+fn float_barrier() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = Block::Object(BlockObject {
+        object: crate::Object { key: "fig.png".into(), ..Default::default() },
+        lines: crate::BlockLines::Lines(3),
+        length: None,
+        align: Align::Center,
+        float: Some(Float { area: FloatArea::Top, ..Float::default() }),
+    });
+    let layout = |barrier: bool| {
+        let mut blocks = vec![Block::Paragraph(para_of(vec![text("前")])), figure.clone()];
+        if barrier {
+            blocks.push(Block::FloatBarrier);
+        }
+        blocks.push(Block::Paragraph(para_of(vec![text("後")])));
+        Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None })
+    };
+    let fig_page = |l: &crate::Layout| {
+        l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(_)))).expect("図版")
+    };
+    // 排出しなければ「後」は 1 ページ目のまま、図版は 2 ページ目の天。
+    let l = layout(false);
+    assert_eq!((glyph_of(&l, "後").0, fig_page(&l)), (0, 1));
+    // 排出すれば「後」は図版の後ろ（2 ページ目の図版の下）。
+    let l = layout(true);
+    assert_eq!((glyph_of(&l, "後").0, fig_page(&l)), (1, 1));
+}
+
+/// アンカーとページ参照：`Layout::anchors` にアンカーのページとノンブルが入り、ページ参照の箱にはそのノンブルが
+/// 入る。箱の幅は決まっているので、参照のない組み方と行の位置が変わらない。参照先がなければ「??」と診断。
+#[test]
+fn anchors_and_page_refs() {
+    use crate::{LabelAlign, PageRef};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 3,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let inline = |kind| Inline { kind, source: SourceSpan::default(), style: Default::default() };
+    let page_ref = |name: &str, format: Option<&str>| {
+        inline(InlineKind::PageRef(PageRef {
+            name: name.into(),
+            width: Length::Zw(Scaled(2 * 65536)),
+            align: LabelAlign::End,
+            tcy: false,
+            format: format.map(Into::into),
+            text: None,
+        }))
+    };
+    let blocks_with = |target: &str, format: Option<&str>| {
+        vec![
+            Block::Paragraph(para_of(vec![text("参照"), page_ref(target, format), text("頁")])),
+            Block::PageBreak(crate::PageBreak::Page),
+            Block::PageBreak(crate::PageBreak::Page),
+            Block::Paragraph(para_of(vec![text("前"), inline(InlineKind::Anchor("x".into())), text("的")])),
+        ]
+    };
+    let blocks = |target: &str| blocks_with(target, None);
+    let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks("x") }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let a = l.anchors.iter().find(|a| a.name == "x").expect("アンカー");
+    assert_eq!(a.page, glyph_of(&l, "的").0);
+    let label = a.folio.expect("ノンブル").label();
+    // 参照の箱の中にノンブルの字。「頁」の位置は箱の幅だけ「照」の後ろ（番号によらない）。
+    let (_, x_ref, ..) = glyph_of(&l, &label);
+    let (_, x_ka, ..) = glyph_of(&l, "照");
+    let (_, x_page, ..) = glyph_of(&l, "頁");
+    assert!(x_ref > x_ka && x_ref < x_page);
+    assert_eq!(x_page - x_ka, Sp(30 * 65536));
+    // 書式：ノンブルの番号を漢数字で。
+    let number = a.folio.expect("ノンブル").number;
+    let doc = Document { settings: s.clone(), blocks: blocks_with("x", Some("一")) };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    glyph_of(&l, &crate::format_number("一", number).1);
+    // 参照先がない。
+    let l = Engine::new().layout(&Document { settings: s, blocks: blocks("y") }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.iter().any(|d| d.message.contains("`y`")), "{:?}", l.diagnostics);
+    glyph_of(&l, "?");
+}
+
+/// 回り込む浮動体の横には、行長を決め直せない要素（見出しなど）を置かない：浮動体の占める行の後ろから置く。
+#[test]
+fn wrapping_float_skips_fixed_pieces() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea, WrapSide};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(300 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 10,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let blocks = vec![
+        Block::Object(BlockObject {
+            object: crate::Object { key: "a.png".into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(3),
+            length: Some(Length::Zw(Scaled(6 * 65536))),
+            align: Align::Center,
+            float: Some(Float { area: FloatArea::Top, wrap: Some(WrapSide::Right), ..Float::default() }),
+        }),
+        heading_of("見出し", 2, Scaled::ONE),
+        Block::Paragraph(para_of(vec![text(&"あ".repeat(40))])),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let r = l.pages[0]
+            .all_items()
+            .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.rect) } else { None })
+            .expect("図版");
+        let (_, _, y, ..) = glyph_of(&l, "見");
+        assert!(y > r.y + r.height, "{mode:?}: {y:?} {r:?}");
+    }
+}
+
+/// 浮動体の版面の辺からのずれ（`Float::offset`）：負なら版面の外へずらし、本文の避ける範囲もその分狭くなる。
+#[test]
+fn float_offset_bleeds() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea, FloatOffset, WrapSide};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(300 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 10,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let em = Sp(10 * 65536);
+    let minus_em = Length::Zw(Scaled(-65536));
+    let blocks = vec![
+        Block::Object(BlockObject {
+            object: crate::Object { key: "a.png".into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(3),
+            length: Some(Length::Zw(Scaled(6 * 65536))),
+            align: Align::Center,
+            float: Some(Float {
+                area: FloatArea::Top,
+                wrap: Some(WrapSide::Right),
+                offset: FloatOffset { head: minus_em, side: minus_em },
+                ..Float::default()
+            }),
+        }),
+        // 図版の横の行は 14 字（20 字から図版の 6 字と全角の空きを引き、外へずらした 1 字を戻す）。3 行取りの図版を
+        // 1 字分上へずらしたので、横の行は 2 行。
+        Block::Paragraph(para_of(vec![text(&format!("{}{}{}え", "あ".repeat(14), "い".repeat(14), "う".repeat(20)))])),
+    ];
+    for mode in [Mode::Preview { focus: None }, Mode::Compile] {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks.clone() }, mode);
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let b = l.pages[0].region(crate::Region::TextBlock).unwrap();
+        let r = l.pages[0]
+            .all_items()
+            .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.rect) } else { None })
+            .expect("図版");
+        assert_eq!((r.y, r.x + r.width), (b.y - em, b.x + b.width + em), "{mode:?}");
+        let (_, x_i, y_i, ..) = glyph_of(&l, "い");
+        let (_, x_e, y_e, ..) = glyph_of(&l, "え");
+        assert_eq!((x_e, y_e - y_i), (x_i, Sp(em.0 * 7 / 4 * 2)), "{mode:?}");
+    }
+}
+
+/// 位置に依存する文言：参照先が同じページの前（上）・後ろ（下）、同じ見開きの別のページ、別の見開きのどこに
+/// あるかで文言を選ぶ。参照先がなければ `after` と診断。
+#[test]
+fn place_refs() {
+    use crate::{Align, BlockObject, PlaceRef};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = || {
+        Block::Object(BlockObject {
+            object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+            lines: crate::BlockLines::Lines(2),
+            length: None,
+            align: Align::Center,
+            float: None,
+        })
+    };
+    let refer = |target: &str| {
+        let r = PlaceRef {
+            name: "r".into(),
+            target: target.into(),
+            before: "上図".into(),
+            after: "下図".into(),
+            spread_before: None,
+            spread_after: Some("左ページの図".into()),
+            earlier: None,
+            later: Some("次ページの図".into()),
+            text: None,
+        };
+        let place = Inline { kind: InlineKind::PlaceRef(r), source: SourceSpan::default(), style: Default::default() };
+        Block::Paragraph(para_of(vec![text("本文"), place, text("参照")]))
+    };
+    let brk = || Block::PageBreak(crate::PageBreak::Page);
+    let front = || Block::Paragraph(para_of(vec![text("前")]));
+    // 1 ページ目は奇数（見開き 0）、2・3 ページ目が見開き 1。
+    let cases = [
+        (vec![figure(), refer("fig")], "上"),
+        (vec![refer("fig"), figure()], "下"),
+        (vec![refer("fig"), brk(), figure()], "次"),
+        (vec![front(), brk(), refer("fig"), brk(), figure()], "左"),
+    ];
+    for (blocks, head) in cases {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{head}: {:?}", l.diagnostics);
+        glyph_of(&l, head);
+    }
+    let l = Engine::new().layout(&Document { settings: s, blocks: vec![refer("none")] }, Mode::Preview { focus: None });
+    assert!(l.diagnostics.iter().any(|d| d.message.contains("`none`")), "{:?}", l.diagnostics);
+    glyph_of(&l, "下");
+}
+
+/// 参照の費用（[`crate::Reference`]）：文書全体最適化は、参照先の浮動体を費用の小さいページ（ここでは偶数ページ）へ送る。
+/// プレビューは参照を見ない。
+#[test]
+fn reference_costs() {
+    use crate::{Align, BlockObject, Reference};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let blocks = |side: [u32; 2]| {
+        let r = Reference { target: "fig".into(), by_spread: vec![0, 0, 0], side };
+        let at = Inline { kind: InlineKind::Reference(r), source: SourceSpan::default(), style: Default::default() };
+        vec![
+            Block::Paragraph(para_of(vec![text("本文"), at, text("参照")])),
+            Block::Object(BlockObject {
+                object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+                lines: crate::BlockLines::Lines(2),
+                length: None,
+                align: Align::Center,
+                float: Some(crate::Float::default()),
+            }),
+            Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 12))])),
+        ]
+    };
+    let page = |side, mode| {
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: blocks(side) }, mode);
+        l.anchors.iter().find(|a| a.name == "fig").unwrap().page
+    };
+    assert_eq!(page([0, 0], Mode::Compile), 0);
+    assert_eq!(page([0, 100_000], Mode::Compile), 1, "奇数ページに費用");
+    assert_eq!(page([0, 100_000], Mode::Preview { focus: None }), 0);
+    // 参照先が窓（見開きの差 1）の外にしか置けなければ、参照の費用を除いて組む。
+    let far = |refer: bool| {
+        let mut b = blocks([0, 0]);
+        b.insert(1, Block::Paragraph(para_of(vec![text(&"う".repeat(10 * 8 * 5))])));
+        if !refer {
+            b[0] = Block::Paragraph(para_of(vec![text("本文参照")]));
+        }
+        let l = Engine::new().layout(&Document { settings: s.clone(), blocks: b }, Mode::Compile);
+        l.anchors.iter().find(|a| a.name == "fig").unwrap().page
+    };
+    assert!(far(true) >= 4);
+    assert_eq!(far(true), far(false));
+}
+
+/// 組み直しの打ち切り（[`crate::Relayout`]）：同じページなら長い文言、次のページなら短い文言を選ぶと、長い文言で
+/// 図が次のページへ出て、短い文言で戻るので振動する。`stop_on_cycle` なら振動を見つけて打ち切る。
+#[test]
+fn relayout_stops_on_cycle() {
+    use crate::{Align, BlockObject, PlaceRef, Relayout};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let r = PlaceRef {
+        name: "r".into(),
+        target: "fig".into(),
+        before: "上".into(),
+        after: "下".repeat(5),
+        spread_before: None,
+        spread_after: None,
+        earlier: None,
+        later: Some("次".into()),
+        text: None,
+    };
+    let place = Inline { kind: InlineKind::PlaceRef(r), source: SourceSpan::default(), style: Default::default() };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 6 + 7)), place])),
+        Block::Object(BlockObject {
+            object: crate::Object { key: "f.png".into(), name: Some("fig".into()), ..Default::default() },
+            lines: crate::BlockLines::Lines(1),
+            length: None,
+            align: Align::Center,
+            float: None,
+        }),
+    ];
+    let doc = Document { settings: s, blocks };
+    let messages = |stop_on_cycle| {
+        let mut e = Engine::new();
+        e.set_relayout(Relayout { passes: 3, stop_on_cycle });
+        let l = e.layout(&doc, Mode::Preview { focus: None });
+        l.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n")
+    };
+    assert!(messages(false).contains("定まらない"), "{}", messages(false));
+    assert!(messages(true).contains("振動"), "{}", messages(true));
 }

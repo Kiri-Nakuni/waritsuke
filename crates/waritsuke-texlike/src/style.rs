@@ -3,7 +3,7 @@
 //! 命令は、段落の既定の書体（本文なら主の書体、見出しなら階層の書体）からの差分（[`StyleDelta`]）を重ねて
 //! いき、段落の終わりに既定の書体に当てて組版の書体（[`InlineStyle`]）にする。
 
-use waritsuke_core::{FontShape, FontWeight, FontWidth, InlineStyle, Length, Scaled, Sp};
+use waritsuke_core::{FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp};
 
 use crate::dimen::{parse_length, parse_scaled};
 
@@ -18,6 +18,9 @@ pub(crate) struct StyleDelta {
     raise: Option<Length>,
     /// 中で改行しない（`\mbox`）。内側に重ねても消えない。
     no_break: bool,
+    /// 傍線・打ち消し線（`Some(None)` は引かない）。
+    side_line: Option<Option<LineStyle>>,
+    strike: Option<Option<LineStyle>>,
 }
 
 /// どのキーを読むか。見出しの引数では、大きさ（`size`）は見出しの字の大きさを表し、位置は動かせない。
@@ -31,7 +34,7 @@ impl StyleDelta {
     /// `\textstyle` の引数：`キー=値` をコンマで区切った列。`family`（ファミリーの名前。`rm` は主のファミリー）、
     /// `weight`（`100`〜`900`、`regular`、`bold`）、`width`（`50`〜`200`。100 が普通の幅）、`shape`
     /// （`upright`・`italic`・`oblique`）、`size`（今の大きさに掛ける比）、`raise`（行と直角の方向に動かす量。
-    /// 横組では上、縦組では右が正。今の量に足す）。
+    /// 横組では上、縦組では右が正。今の量に足す）、`sideline`・`strike`（傍線・打ち消し線：`solid`・`wavy`・`none`）。
     pub fn parse(arg: &str, keys: StyleKeys) -> Result<StyleDelta, String> {
         let mut d = StyleDelta::default();
         for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -74,13 +77,27 @@ impl StyleDelta {
             }
             "size" if keys == StyleKeys::All => self.size = Some(parse_scaled(value)?),
             "raise" if keys == StyleKeys::All => self.raise = Some(parse_length(value)?),
+            "sideline" | "strike" if keys == StyleKeys::All => {
+                let line = match value {
+                    "solid" => Some(LineStyle::Solid),
+                    "wavy" => Some(LineStyle::Wavy),
+                    "none" => None,
+                    _ => return Err(format!("`{key}` は `solid`・`wavy`・`none`：`{value}`")),
+                };
+                if key == "sideline" {
+                    self.side_line = Some(line);
+                } else {
+                    self.strike = Some(line);
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
     /// 略記の命令（`\textbf` など）の差分。略記でなければ `None`。`\textsf`・`\texttt`・`\textgt` はファミリー
-    /// `sans`・`mono`・`gothic`、`\textrm`・`\textmc` は主のファミリー。
+    /// `sans`・`mono`・`gothic`、`\textrm`・`\textmc` は主のファミリー。`\uline`・`\uwave` は傍線（直線・波線）、
+    /// `\sout` は打ち消し線（ulem パッケージの名前）。
     pub fn shorthand(name: &str) -> Option<StyleDelta> {
         let mut d = StyleDelta::default();
         match name {
@@ -93,6 +110,9 @@ impl StyleDelta {
             "textgt" => d.family = Some("gothic".into()),
             "textsf" => d.family = Some("sans".into()),
             "texttt" => d.family = Some("mono".into()),
+            "uline" => d.side_line = Some(Some(LineStyle::Solid)),
+            "uwave" => d.side_line = Some(Some(LineStyle::Wavy)),
+            "sout" => d.strike = Some(Some(LineStyle::Solid)),
             _ => return None,
         }
         Some(d)
@@ -114,6 +134,8 @@ impl StyleDelta {
                 (a, b) => b.or(a),
             },
             no_break: self.no_break || inner.no_break,
+            side_line: inner.side_line.or(self.side_line),
+            strike: inner.strike.or(self.strike),
         })
     }
 
@@ -133,6 +155,8 @@ impl StyleDelta {
             // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
             raise: self.raise.unwrap_or(base.raise),
             no_break: self.no_break || base.no_break,
+            side_line: self.side_line.unwrap_or(base.side_line),
+            strike: self.strike.unwrap_or(base.strike),
         }
     }
 }

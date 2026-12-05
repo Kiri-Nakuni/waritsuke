@@ -3,6 +3,100 @@
 版の付け方は [要件定義 §4.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)：0.x の間は、互換を壊す変更で 0.y の y を、
 それ以外で z を上げる。組版の結果が変わる変更は必ずここに書く。
 
+## 未公開
+
+## 0.11.0（2026-12-05）
+
+### 追加
+
+- 別行見出しの行取りの中の位置 `Heading::offset`（行取りの始めからの距離。はみ出すなら後ろに重ねる）と、副題の
+  主見出しとの間 `Subtitle::gap`。テスト用の記法の見出しのキー `offset`・`subgap` と、副題の書体
+  `subfamily`・`subweight`・`subwidth`・`subshape`。
+- 従属フォント：`FontSet::links`（`FamilyLink`）。ファミリーにない部分（和文・欧文）を、指定したファミリーの書体で組む。
+  テスト用の記法の `facelink`（既定は `sans` の和文を `gothic`、`gothic` の欧文を `sans`）。
+- 段組の行数をそろえるかの指定 `Columns::balance`（テスト用の記法の `columnbalance`）。
+- 傍線（下線）と打ち消し線：`InlineStyle::side_line`・`strike`（`LineStyle`：直線・波線）。直線は `DisplayItem::Rule`、
+  波線は新しい `DisplayItem::Wave`（`Wave`、点の列は `Wave::centerline`）。傍線は横組で字の下、縦組で字の右（回した
+  欧文は左）。テスト用の記法の `\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`。SVG と Qt で描く。
+- タブ処理（JLReq §3.6）：`InlineKind::Tab` と `Paragraph::tabs`（`TabStop`、タブ種 `TabAlign`、リーダー `Leader`：字の
+  繰り返しと、途中で断てる画像の繰り返し）。画像を断つ範囲は `PlacedObject::clip`、リーダーの字は `RunRole::Leader`。
+  テスト用の記法の `\tab`・`\tabstop`。SVG と Qt で断った画像を描く。
+- 箇条書き：`InlineKind::ListLabel`（`ListLabel`、中身 `LabelContent`：文字列（`LabelPart`：縦中横の部分を含められる）
+  か画像、欄の中のそろえ `LabelAlign`）。
+  段落の全行を欄と間の分だけ下げ、1 行目の前の欄にラベルを置く。ラベルは行の途中と同じ空きで組み（中点の前後の
+  四分など）、欄より長ければ 1 行目の本文を送る。テスト用の記法の `itemize`・`enumerate`（番号の書式、番号の縦中横 `tcy`（直後のピリオドを含む）、
+  入れ子）と `\item[…]`（ラベルの上書き。縦中横・ルビを書ける）。
+
+- 文書全体最適化（コンパイルの方式、要件 §3.4）：`Mode::Compile`。本文の段落の行分割と、ページ・段への割り付けを
+  行単位の動的計画法で同時に決める。費用は行の demerits（段落最適化と同じ）、孤立行（段落の最初の行だけが段の
+  末尾に残る、最終行だけが次の段へ出る）の罰、段を移るときに残した空き行の罰。見出し・引用・注・中扉の中の
+  段落、回り込ませる行、タブのある段落の行分割は段落最適化のまま。浮動体はまだない。`waritsuke-render --compile`。
+  孤立行の罰と空き行の罰は、エンジンを作るときに決める `CompilePenalties`（`Engine::with_penalties`）。既定の
+  組み合わせは `CompileStyle::Strict`（孤立行 3250、空き行 3000、段落末尾処理 4 字で使う）と
+  `CompileStyle::Loose`（孤立行 0、空き行 150。`Engine::new` の既定）。`waritsuke-render --compile[=strict]`。
+
+- 浮動体（JLReq §4.3）：`BlockObject::float`（`Float`、置き場所 `FloatArea`）。全面の浮動体は、参照の位置のページの
+  次のページを一枚使う。横組の天地の浮動体は、今の段の地に入れば地に、入らなければ次の段・ページの天に置く
+  （文書全体最適化では地か次の天かを選び、参照の見開きより後ろに置く罰 `CompilePenalties::float_away`）。回り込む
+  浮動体（`Float::wrap`、`WrapSide`：横組は天地の図版を行の左右・小口・のどに寄せ、縦組の天地は常に回り込み）は、
+  置いたページの行の行長を短くする。回り込む浮動体のある文書は、プレビューも行と割り付けを一緒に決める。テスト用の
+  記法の `\blockobject[float=page|top|bottom|topbottom, window=…, wrap=left|right|foreedge|gutter]`。
+- 浮動体の強制排出 `Block::FloatBarrier`（テスト用の記法の `\floatbarrier`）。
+- 長さで指定するブロックの外部オブジェクトの行取り：`BlockObject::lines` を `BlockLines`（`Lines`・`Length`）にした
+  （互換を壊す）。長さは収まる最小の行数に切り上げ、オブジェクトを行取りの中央に置く。テスト用の記法の
+  `\blockobject[height=…]`。
+- 分割禁止のまとまり（JLReq §4.5.3）：`Block::KeepStart`・`Block::KeepEnd`。間のブロックを段・ページで分けず、
+  今の段に入らなければ次の段から置く。テスト用の記法の `\begin{keep}`・`\end{keep}`。
+- 見開きの浮動体 `FloatArea::Spread`（JLReq §4.4.4）：参照の位置より後ろの最初の見開き（偶数ページから二ページ）を
+  使い、二ページの版面にわたる矩形に置く。同じ図版を両方のページに置き、紙の外を `PlacedObject::clip` で断つ。
+  テスト用の記法の `float=spread`。
+- 浮動体の窓 `Float::window` を守る：置き待ちの天地・回り込む浮動体が窓の最後の見開きまで来たら、本文より先に段を
+  進めて置く（浮動体が混み合う文書の割り付けが変わる）。
+- 天地の浮動体の版面の辺からの位置 `Float::offset`（`FloatOffset`：天地の辺から・寄せた側の辺から。JLReq §4.3.5）。
+  負なら版面の外（裁ち切りの側）へずらし、本文の避ける範囲もずらした分だけ変わる。テスト用の記法の
+  `headoffset`・`sideoffset`。
+- 位置に依存する文言（要件 §3.7.1）：`InlineKind::PlaceRef`（`PlaceRef`）。参照先が同じページの前・後ろ、同じ見開きの
+  別のページ、別の見開きのどこにあるかで候補の文言を選ぶ。文言の幅が変われば組み直し、選び直すのは二度まで（定まら
+  なければ診断）。アンカーの位置 `AnchorPlace` に段と版面の中の位置 `column`・`offset` を足した。テスト用の記法の
+  `\placeref`。
+- 文書全体最適化の段落の変種の制限 `CompilePenalties::looseness`：段落の行数を段落最適化の行数から何行まで増減して
+  よいか（`Strict` は 2、`Loose` は 1）。和文の段落ごとの行数の揺れが積み重なって状態の数が行数倍になっていた
+  のを抑え、段組の見本で 12 秒から 0.07 秒になった。見本と孤立行の比較の文章では、制限しないときと同じ組み方。
+- 参照の費用：`InlineKind::Reference`（`Reference`）。文書全体最適化で、参照の位置と参照先（アンカー、名前の付いた
+  外部オブジェクト）の見開きの差ごとの費用 `by_spread`（窓の外には置かない）と、参照先のページの偶奇の費用 `side`
+  を課す。同時にぶら下がる参照の数は `CompilePenalties::dangling` まで（既定 2）。満たす組み方がなければ参照の
+  費用を除いて組む。プレビューと、参照のない文書の組み方は変わらない。
+- 組み直しの打ち切り方 `Relayout`（`Engine::set_relayout`）：ページ参照・位置に依存する文言の組み直しの回数の上限
+  `passes`（既定 3、これまでと同じ）と、振動（決め直した文言が前に組んだ文言に戻る）したら打ち切ってその組版を
+  返す `stop_on_cycle`（既定 `false`）。打ち切ったときは診断を返す。`Mode::Compile` と `Reference` の説明に、
+  重いので余程こだわるのでなければ勧めない旨を書いた。
+- アンカーとページ参照：`InlineKind::Anchor`、`InlineKind::PageRef`（`PageRef`：幅の決まった箱にノンブルを入れる）、
+  組んだ結果の `Layout::anchors`（`AnchorPlace`）。ページ参照のある文書は二度組む。テスト用の記法の `\label`・
+  `\pageref`。`PageRef::format`（`\pageref[format=第一頁]`）で番号を箇条書きの番号と同じ書式で書ける
+  （`format_number`。漢数字・ローマ数字・欧字・丸数字）。
+- 回り込む浮動体の横には、行長を決め直せない要素（見出し・引用・タブのある段落など）を置かず、浮動体の占める行の
+  後ろから置く。
+- 図版の前後に本文が数行だけ挟まるときの罰 `Rules::figure_lines`（`FigureLines`、文書全体最適化。テスト用の記法の
+  `figurelines`・`figurelinespenalty`）。
+
+### 変更（互換を壊す）
+
+- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
+  フィールド `balance` を、`InlineStyle` にフィールド `side_line`・`strike` を、`DisplayItem` に `Wave` を足した。
+  `Paragraph` にフィールド `tabs` を、`PlacedObject` にフィールド `clip` を、`RunRole` に `Leader` を、`InlineKind` に `Tab`・`ListLabel` を、`Mode` に `Compile` を、エンジンの設定 `CompilePenalties`・`CompileStyle` を、`BlockObject` にフィールド `float` を、`Rules` にフィールド `figure_lines` を、`Block` に `FloatBarrier` を、`InlineKind` に `Anchor`・`PageRef` を、`Layout` に `anchors` を、`LabelAlign` に `Center` を足した。
+
+### 変更（組版の結果が変わる）
+
+- テスト用の記法で、`face` に和文の `sans` がなく `gothic` があれば、`\textsf` の和文を `gothic` で組む（今までは主の
+  フォント）。`gothic` の欧文も同じに `sans` で組む。
+- 字のクラス：附属書 A がプロポーショナルの字形のまま cl-01〜cl-19 に挙げる字（° U+00B0 の cl-13）を、欧文用文字
+  （cl-27）でなくそのクラスにする（「25°」の ° の前で改行しない）。
+- 欧文用の括弧と約物：`)`・`]`・`}`・`,`・`.`・`;`・`:`・`!`・`?` の前と、`(`・`[`・`{` の後ろでは、和字との間でも改行しない
+  （今までは「す)」の間で改行できた）。欧文用の括弧の内側（`(` の後ろ、`)` の前）の和字・和文の括弧・句読点との間には、
+  和欧間の空きを入れず、行の調整でも延ばさない（pTeX の扱いにならう）。
+- 改段（`PageBreak::Column`）：空の段でも次の段へ移り、続けて書けばその数だけ段を空ける（今までは空の段では何も
+  しなかった）。改段のある帯は、横組でも各段の行数をそろえない（最後の段を空けられる）。
+
 ## 0.10.0（2026-12-05）
 
 ### 追加

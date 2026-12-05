@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod compile;
 mod decor;
 mod display;
 mod doc;
@@ -19,6 +20,7 @@ mod jlreq;
 mod length;
 mod line;
 mod notes;
+mod numbering;
 mod page;
 mod para;
 mod parallel;
@@ -31,23 +33,27 @@ mod tests;
 
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace, PageSide,
-    PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole,
+    AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace,
+    PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole, Wave,
 };
 pub use doc::{
-    Align, Anchor, Block, BlockObject, Bracket, BracketKind, Document, Edge, Furiwake, Heading, HeadingForm,
-    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, Layer, Note, NoteKind, Object,
-    ObjectWrap, Overlay, PageBreak, Paragraph, ParagraphStyle, Placement, Plane, Quote, Ruby, RubyKind, RubyPair,
-    RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Document, Edge, Float, FloatArea, FloatOffset,
+    Furiwake, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle,
+    LabelAlign, LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap,
+    Overlay, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby,
+    RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop,
+    TcyPart, TitleItem, TitlePage, TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
+pub use numbering::{NUMBER_TOKENS, format_number};
 pub use settings::{
-    Binding, BracketOverhang, Columns, Direction, FolioMark, FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet,
-    FontShape, FontWeight, FontWidth, GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking,
-    LineSpacing, MarkPlacement, NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering,
-    PageMode, PageSpec, Pagination, PaperSize, ParallelArea, ParallelNotes, RubyLineEdge, RubyOverhang, RubyReach,
-    RubyRules, Rules, Script, Settings, SidenoteSide, StyledFont, TcyFit,
+    Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
+    FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,
+    HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
+    NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize,
+    ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
+    SidenoteSide, StyledFont, TcyFit,
 };

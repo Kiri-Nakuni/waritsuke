@@ -5,7 +5,7 @@ members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuk
 default-members = ["crates/waritsuke-core", "crates/waritsuke-texlike", "crates/waritsuke-svg"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -14,6 +14,10 @@ rust-version = "1.85"
 waritsuke-core = { path = "crates/waritsuke-core" }
 unicode-segmentation = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# 開発時のデバッグ情報は行番号だけにする（target/debug の大半はデバッグ情報。バックトレースの行番号は残る）。
+[profile.dev]
+debug = "line-tables-only"
 
 # 整形（harfrust）は最適化しないと遅いので、開発時も依存クレートだけは最適化する。
 [profile.dev.package."*"]

@@ -125,6 +125,9 @@ pub(crate) fn prepare(
             Block::BlankLines(_)
             | Block::PageBreak(_)
             | Block::NoFolio
+            | Block::FloatBarrier
+            | Block::KeepStart
+            | Block::KeepEnd
             | Block::Overlay(_)
             | Block::OverlayEnd(_)
             | Block::Object(_) => {
@@ -294,6 +297,7 @@ fn note_block(
             };
             paragraphs.push(Paragraph {
                 inlines,
+                tabs: Vec::new(),
                 style: ParagraphStyle {
                     start_indent: Length::Abs(hang),
                     end_indent: Length::Abs(Sp::ZERO),

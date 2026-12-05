@@ -225,6 +225,9 @@ pub struct Rules {
     /// これより短くなる改行を避ける。0 なら処理しない（既定。JLReq は、最終行が一字だけになるのを許容する
     /// 例が多いとする）。
     pub widow: u32,
+    /// 文書全体最適化で、図版（その場に置くブロックの外部オブジェクトと、天地の浮動体）と、段の天地や別の図版との
+    /// 間に、本文が数行だけ挟まるのを避ける罰（JLReq §4.3.3・§4.3.4 は一行だけを避けるとする）。`None` は課さない。
+    pub figure_lines: Option<FigureLines>,
     /// 欧文の語をハイフネーションする（英語の Liang のパターン）。
     pub hyphenate: bool,
     /// 割注を括弧で囲まずに、本文との間に決まった空きを取る（JLReq §3.4.2 の注）。`None` なら空けない（括弧を
@@ -403,6 +406,7 @@ impl Default for Rules {
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
             widow: 0,
+            figure_lines: None,
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
@@ -465,6 +469,18 @@ pub struct FontSet {
     /// 書体を変えた部分（[`crate::InlineStyle`]）のフォント。`ja`・`latin` は、ファミリー `""`、ウェイト 400、
     /// 幅 100、立体の書体として、ここに並べなくても候補に入る。
     pub faces: Vec<StyledFont>,
+    /// 従属フォント：ファミリーにない部分（和文・欧文）を組むファミリー。
+    pub links: Vec<FamilyLink>,
+}
+
+/// 従属フォント：ファミリー `family` に `script` の部分の書体がないとき、その部分をファミリー `to` の書体で組む
+/// （欧文のファミリー `sans` の和文をファミリー `gothic` で組む、など）。たどるのは一段だけ。`to` が `""` なら
+/// 主のファミリー（従属の指定がないときと同じ）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FamilyLink {
+    pub family: String,
+    pub script: Script,
+    pub to: String,
 }
 
 /// 書体の一つ：ファミリー・ウェイト・幅・シェイプ（NFSS のファミリー・シリーズ・シェイプに当たる。シリーズは
@@ -528,7 +544,7 @@ pub enum Script {
 impl FontSet {
     /// 和文と欧文のフォントだけで、上書き・代替のフォントはない。
     pub fn new(ja: FontData, latin: FontData) -> FontSet {
-        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new() }
+        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new(), links: Vec::new() }
     }
 }
 
@@ -592,12 +608,15 @@ pub struct Columns {
     pub count: u32,
     /// 段間（本文の字の大きさで解決する）。
     pub gap: Length,
+    /// 横組で、改ページの前と最後のページの各段の行数をそろえるか（JLReq §4.1.5）。改段（[`crate::PageBreak::Column`]）
+    /// のある帯は、これに関わらずそろえない。
+    pub balance: bool,
 }
 
 impl Default for Columns {
     /// 1 段組。段間は JLReq §2.4.2 の例と同じ本文の字の大きさの 2 倍。
     fn default() -> Columns {
-        Columns { count: 1, gap: Length::Zw(Scaled(2 * 65536)) }
+        Columns { count: 1, gap: Length::Zw(Scaled(2 * 65536)), balance: true }
     }
 }
 
@@ -763,4 +782,96 @@ pub enum LineSpacing {
     Pitch(Length),
     /// 行間（隣り合う行の、字面の外側の間の距離。行送り＝和文の字の大きさ＋行間）。
     Leading(Length),
+}
+
+/// 図版の前後に挟まる本文の行が `lines` 行以下のときの罰（[`Rules::figure_lines`]）。罰は行の費用と同じ尺度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FigureLines {
+    pub lines: u32,
+    pub penalty: u32,
+}
+
+/// ページ参照・位置に依存する文言の組み直し（[`crate::Engine::layout_with`]）の打ち切り方。組み直しは文書の
+/// 設定によらないので、エンジンに持たせる（[`crate::Engine::set_relayout`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Relayout {
+    /// 組み直す回数の上限（最初の組版を除く）。既定は 3。
+    pub passes: u8,
+    /// 振動したら打ち切るか：決め直した文言が、前に組んだどれかの組版の文言と同じになったら、組み直さずにその
+    /// 組版を返す（文言は定まっていないので診断を足す）。`false` なら上限まで組み直す。既定は `false`。
+    pub stop_on_cycle: bool,
+}
+
+impl Default for Relayout {
+    fn default() -> Relayout {
+        Relayout { passes: 3, stop_on_cycle: false }
+    }
+}
+
+/// 文書全体最適化（[`crate::Mode::Compile`]）の罰。エンジンを作るときに決め（[`crate::Engine::with_penalties`]）、
+/// 文書の設定からは変えない。値は行の費用（段落最適化の demerits：調整のない行で 100、悪い行で 1 万程度）と同じ
+/// 尺度。既定は [`CompileStyle::Loose`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CompilePenalties {
+    /// 段落の最初の行だけが段の末尾に残るとき。
+    pub lone_first: u32,
+    /// 段落の最終行だけが次の段へ出るとき。
+    pub lone_last: u32,
+    /// 段を移るときに残した空き行一行（改ページの指定による空きと、最後のページには課さない）。
+    pub empty_line: u32,
+    /// 天地の浮動体を、参照の位置の見開きより一つ後ろの見開きに置くごと。
+    pub float_away: u32,
+    /// 段落の変種の制限：段落の行数を、段落最適化の行数から何行まで増やし・減らしてよいか（TeX の looseness に
+    /// 当たる。回り込む浮動体に行長を削られた行の数だけ広げる）。大きいほど調べる組み方が増え、時間がかかる。
+    pub looseness: u8,
+    /// 参照の費用（[`crate::Reference`]）で、同時にぶら下がってよい参照の数（研究の宣言 D2 の `k`）。
+    pub dangling: u8,
+}
+
+impl Default for CompilePenalties {
+    fn default() -> CompilePenalties {
+        CompileStyle::Loose.penalties()
+    }
+}
+
+/// 文書全体最適化の罰の既定の組み合わせ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompileStyle {
+    /// 孤立行を避ける：孤立行の罰 3250、空き行の罰 3000、浮動体を次の見開きへ送る罰 5000、段落の行数の増減 2 行まで（孤立行一つより、空き行一つを残す方を選ぶ）。短い最終行が
+    /// 出ないよう、段落末尾処理を [`CompileStyle::widow`]（4 字）にして使う。
+    Strict,
+    /// 孤立行を避けない：孤立行の罰 0、空き行の罰 150、浮動体を次の見開きへ送る罰 5000、段落の行数の増減 1 行まで。段落を一行増やすと行の費用が 100 以上増えるので、空き行を
+    /// 埋めるための組み直しはほとんど起きず、改行は段落最適化とほぼ同じになる。段落末尾処理は 0。
+    Loose,
+}
+
+impl CompileStyle {
+    pub fn penalties(self) -> CompilePenalties {
+        match self {
+            CompileStyle::Strict => CompilePenalties {
+                lone_first: 3250,
+                lone_last: 3250,
+                empty_line: 3000,
+                float_away: 5000,
+                looseness: 2,
+                dangling: 2,
+            },
+            CompileStyle::Loose => CompilePenalties {
+                lone_first: 0,
+                lone_last: 0,
+                empty_line: 150,
+                float_away: 5000,
+                looseness: 1,
+                dangling: 2,
+            },
+        }
+    }
+
+    /// この組み合わせで使う、段落末尾処理の字数（[`Rules::widow`] の値）。
+    pub fn widow(self) -> u32 {
+        match self {
+            CompileStyle::Strict => 4,
+            CompileStyle::Loose => 0,
+        }
+    }
 }
