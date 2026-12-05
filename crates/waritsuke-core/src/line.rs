@@ -479,6 +479,11 @@ pub(crate) fn transition_demerits(prev: (u8, bool), next: (u8, bool), final_line
     t
 }
 
+/// 箱 `start..=last` を一行に組んだときの、調整しない長さ（行頭・行末の空きを含む）。
+pub(crate) fn range_natural_width(p: &Para, start: usize, last: usize) -> Sp {
+    Prefix::new(p).line(p, start, last, Sp(i64::MAX / 4)).natural
+}
+
 /// 段落の全体を一行に組んだときの、調整しない長さ（割注・ぶら下げは考えない。ページの飾りの短い文字列用）。
 pub(crate) fn natural_width(p: &Para) -> Sp {
     let n = p.units.len();

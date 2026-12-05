@@ -130,8 +130,18 @@ impl Engine {
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
         // 注の番号と後注のブロック。文書の段落は、下の並べ方と同じ順に数える。
         let mut notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
-        // 同行見出し（JLReq §4.1.9）は、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
-        let run_ins = run_in_paragraphs(doc);
+        // 窓見出し（JLReq §4.1.10）の見出しの行と領域（ブロックの番号ごと）。
+        let cut_ins: HashMap<usize, CutIn> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::Heading(h) if h.form == HeadingForm::CutIn => Some((bi, cut_in(h, s, &faces))),
+                _ => None,
+            })
+            .collect();
+        // 同行見出し（JLReq §4.1.9）と窓見出しは、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
+        let run_ins = run_in_paragraphs(doc, &cut_ins);
         {
             // 一つにする段落の注を、後ろの段落にまとめる（文書の段落の番号は下の並べ方と同じに数える）。
             let mut k = 0;
@@ -159,6 +169,8 @@ impl Engine {
         // 同行見出しと一つにした段落のブロックの番号と、同行見出しの段落（`paragraphs` の番号）の見出し。
         let mut joined: Vec<usize> = Vec::new();
         let mut run_in_marks: HashMap<usize, &Heading> = HashMap::new();
+        // 窓見出しと一つにした段落（`paragraphs` の番号）の窓見出し。
+        let mut cut_in_of: HashMap<usize, &CutIn> = HashMap::new();
         for (bi, b) in doc.blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
@@ -167,7 +179,7 @@ impl Engine {
                     paragraphs.push((p, Kind::Body, Some(doc_para)));
                     doc_para += 1;
                 }
-                Block::Heading(h) if h.form == HeadingForm::RunIn => {
+                Block::Heading(h) if matches!(h.form, HeadingForm::RunIn | HeadingForm::CutIn) => {
                     // 段落の番号は、見出しと後ろの段落の二つ分を数える（後ろの段落の番号で組む）。
                     let (p, with_next) = &run_ins[&bi];
                     // 副題は使わない（段落の番号だけ数える）。
@@ -179,6 +191,9 @@ impl Engine {
                         doc_para - h.paragraphs().count()
                     };
                     run_in_marks.insert(paragraphs.len(), h);
+                    if let Some(c) = cut_ins.get(&bi) {
+                        cut_in_of.insert(paragraphs.len(), c);
+                    }
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((p, Kind::Body, Some(k)));
                 }
@@ -698,6 +713,25 @@ impl Engine {
                         }
                         let (origin, center) = geometry.line_origin(page_no, column, start + at);
                         for (inline, rect) in emit.line(para, p, set, (origin + shapes[*pi].1, center), size, items) {
+                            if let Some(c) = cut_in_of.get(pi).filter(|_| inline == 0) {
+                                // 窓見出しの領域：外部オブジェクトの代わりに、見出しの行を置く。
+                                items.retain(
+                                    |i| !matches!(i, DisplayItem::Object(o) if o.rect == rect && o.key.is_empty()),
+                                );
+                                let em = s.ja_font_size();
+                                let n = c.sets.len() as i64;
+                                let gap = Sp(c.size.0 / 4);
+                                let total = Sp(c.size.0 * n) + Sp(gap.0 * (n - 1));
+                                for (k, hs) in c.sets.iter().enumerate() {
+                                    let off = (geometry.block_extent(c.take) - total).half()
+                                        + c.size.half()
+                                        + Sp((c.size.0 + gap.0) * k as i64);
+                                    let (o, ctr) = geometry.line_origin(page_no, column, start + off);
+                                    let at = (o + shapes[*pi].1 + em.half(), ctr);
+                                    emit.line(&c.para, &c.paragraph, hs, at, c.size, items);
+                                }
+                                continue;
+                            }
                             if let InlineKind::Object(o) = &p.inlines[inline as usize].kind
                                 && let Some(name) = &o.object.name
                             {
@@ -951,10 +985,35 @@ impl Kind<'_> {
 
 /// 同行見出しのブロックの番号ごとの、組む段落と、すぐ後ろの段落と一つにしたか。段落は、見出しの文字列（字の
 /// 大きさを見出しの大きさにする）、本文の字の大きさの全角の空き、後ろの段落の要素の順で、後ろの段落の整形を使う。
-fn run_in_paragraphs(doc: &Document) -> HashMap<usize, (Paragraph, bool)> {
+///
+/// 窓見出し（`cut_ins` にあるもの）の段落は、見出しの領域と本文との空きの幅の、回り込ませる外部オブジェクト
+/// （鍵は空。表示リストを作るときに見出しの行に替える）、後ろの段落の要素の順で、先頭行の字下げは本文の字の
+/// 大きさの二分。
+fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap<usize, (Paragraph, bool)> {
     let mut out = HashMap::new();
     for (bi, b) in doc.blocks.iter().enumerate() {
         let Block::Heading(h) = b else { continue };
+        let next = match doc.blocks.get(bi + 1) {
+            Some(Block::Paragraph(p)) => Some(p),
+            _ => None,
+        };
+        if let Some(c) = cut_ins.get(&bi) {
+            let source = h.paragraph.inlines.first().map_or(SourceSpan::default(), |i| i.source);
+            let object = crate::InlineObject {
+                object: crate::Object { alt: HeadingMark::text_of(&h.paragraph), ..crate::Object::default() },
+                length: Length::Abs(c.width + c.body),
+                lines: c.take as u32,
+                wrap: crate::ObjectWrap::RunAround,
+            };
+            let mut inlines = vec![crate::Inline::new(InlineKind::Object(object), source)];
+            let mut style = next.map_or(h.paragraph.style, |p| p.style);
+            if let Some(p) = next {
+                inlines.extend(p.inlines.iter().cloned());
+            }
+            style.first_indent = Some(Length::Abs(c.body.half()));
+            out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
+            continue;
+        }
         if h.form != HeadingForm::RunIn {
             continue;
         }
@@ -969,10 +1028,6 @@ fn run_in_paragraphs(doc: &Document) -> HashMap<usize, (Paragraph, bool)> {
                 i
             })
             .collect();
-        let next = match doc.blocks.get(bi + 1) {
-            Some(Block::Paragraph(p)) => Some(p),
-            _ => None,
-        };
         let style = match next {
             Some(p) => {
                 let end = inlines
@@ -987,6 +1042,74 @@ fn run_in_paragraphs(doc: &Document) -> HashMap<usize, (Paragraph, bool)> {
         out.insert(bi, (Paragraph { inlines, style }, next.is_some()));
     }
     out
+}
+
+/// 窓見出しの、組んだ見出しの行と領域。
+struct CutIn {
+    /// 見出しの段落（そろえは行頭、字下げなし）と、その中間表現・行。
+    paragraph: Paragraph,
+    para: Para,
+    sets: Vec<SetLine>,
+    /// 見出しの字の大きさ、本文の字の大きさ。
+    size: Sp,
+    body: Sp,
+    /// 領域の字詰め方向の幅（本文の字の大きさの整数倍）と、取る本文の行数（2 か 3）。
+    width: Sp,
+    take: usize,
+}
+
+/// 窓見出しを組む（[`HeadingForm::CutIn`]）。
+fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
+    let scale = Kind::Heading(h).scale();
+    let mut paragraph = h.paragraph.clone();
+    paragraph.style.align = crate::Align::Start;
+    paragraph.style.first_indent = Some(Length::Abs(Sp::ZERO));
+    let cx = Ctx {
+        fonts: faces.view(),
+        direction: s.direction,
+        ja_size: s.ja_font_size().scale(scale),
+        latin_size: s.font_size.scale(scale),
+        rules: Rules { indent: Length::Abs(Sp::ZERO), ..s.rules },
+        notes: &s.notes,
+        numbers: &[],
+        heading_punctuation: h.punctuation,
+    };
+    let para = para::build(&paragraph, &cx);
+    let n = para.units.len();
+    // 行数（JIS X 4051 の既定）と、字数の 1/2・1/3 と 2/3 に最も近い改行できる位置。
+    let chars = para.text.chars().filter(|c| !c.is_whitespace()).count();
+    let lines = match chars {
+        0..=6 => 1,
+        7..=20 => 2,
+        _ => 3,
+    }
+    .min(n.max(1));
+    let mut ends = Vec::new();
+    for i in 1..lines {
+        let target = (n * i + lines / 2) / lines;
+        let lo = ends.last().map_or(0, |&e: &usize| e + 1);
+        let found = (0..n)
+            .flat_map(|d| [target.checked_sub(1 + d), Some(target - 1 + d)])
+            .flatten()
+            .find(|&k| k >= lo && k + 1 < n && para.seams[k].breakable);
+        if let Some(k) = found {
+            ends.push(k);
+        }
+    }
+    if n > 0 {
+        ends.push(n - 1);
+    }
+    let body = s.ja_font_size();
+    let mut start = 0;
+    let mut widest = Sp::ZERO;
+    for &last in &ends {
+        widest = widest.max(line::range_natural_width(&para, start, last));
+        start = last + 1;
+    }
+    let width = Sp(((widest.0 + body.0 - 1) / body.0).max(1) * body.0);
+    let sets = line::set_lines(&para, &ends, width);
+    let take = if ends.len() <= 1 { 2 } else { 3 };
+    CutIn { paragraph, para, sets, size: cx.ja_size, body, width, take }
 }
 
 /// 見出しの行（`main` 行）と副題の行（`sub` 行）を行送りの方向に積んだときの、各行の中心の位置（積んだ全体の

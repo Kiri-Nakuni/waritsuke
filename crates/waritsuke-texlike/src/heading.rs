@@ -110,6 +110,7 @@ impl HeadingSpec {
                     self.form = match value {
                         "block" => HeadingForm::Block,
                         "runin" => HeadingForm::RunIn,
+                        "cutin" => HeadingForm::CutIn,
                         _ => return Err(format!("`form` は `block`・`runin` のどちらか：`{value}`")),
                     }
                 }

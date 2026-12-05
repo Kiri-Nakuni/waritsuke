@@ -1276,6 +1276,50 @@ fn run_in_heading() {
     assert!(all.contains('1') && all.contains('2'), "{all}");
 }
 
+/// 窓見出し（JLReq §4.1.10）：本文の段落の先頭に、本文の字の大きさの二分下げて置き、本文は見出しの領域と
+/// 全角の空きだけ下げて回り込む。7 字以上は 2 行に分けて 3 行取り。
+#[test]
+fn cut_in_heading() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let head = |t: &str| {
+            Block::Heading(crate::Heading {
+                paragraph: para_of(vec![text(t)]),
+                form: crate::HeadingForm::CutIn,
+                ..Default::default()
+            })
+        };
+        let mut s = settings(f.clone(), direction, 20);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        let body = "本".to_string() + &"文".repeat(60) + "終";
+        let doc = Document {
+            settings: s.clone(),
+            blocks: vec![head("見出しの文字列が長い"), Block::Paragraph(para_of(vec![text(&body)]))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // (字詰め方向, 行送り方向)。縦組は行送りを左向きを正にする。
+        let pos = |t: &str| {
+            let g = glyph_of(&l, t);
+            if direction == Direction::Yoko { (g.1, g.2) } else { (g.2, Sp(-g.1.0)) }
+        };
+        let (mi, no, ga, hon) = (pos("見"), pos("の"), pos("長"), pos("本"));
+        let near = |a: Sp, b: f64| (a.0 as f64 / pt as f64 - b).abs() < 1.0;
+        // 見出しは 2 行（10 字を 5 字ずつ）、行の間は字の大きさの四分（2.5 pt）。
+        assert_eq!((no.1, ga.0), (mi.1, no.0), "{direction:?}");
+        assert_eq!(ga.1 - mi.1, Sp(125 * pt / 10), "{direction:?}");
+        // 見出しの字下げは二分（5 pt）、本文は 二分＋領域（5 字＝ 50 pt）＋全角（10 pt）。
+        assert!(near(hon.0 - mi.0, 60.0), "{direction:?}: {mi:?} {hon:?}");
+        assert!(direction == Direction::Tate || near(mi.0, 5.0), "{mi:?}");
+        // 2 行は 3 行取り（行送り 17.5 pt）の中央：2 行の中心は本文の 2 行目の中心。
+        assert!(near(mi.1 + ga.1 - hon.1 - hon.1, 2.0 * 17.5), "{direction:?}: {mi:?} {ga:?} {hon:?}");
+        // 4 行目からは行頭から：最後の字の行（5 行目）は行頭から組まれている。
+        let fin = pos("終");
+        assert!(near(fin.1 - hon.1, 4.0 * 17.5), "{direction:?}: {fin:?}");
+    }
+}
+
 /// 見出しの中の約物の空き（JLReq §4.1.2）：始め括弧類の前と、終わり括弧類・読点類の後ろの二分を、四分か
 /// ベタにできる。
 #[test]
