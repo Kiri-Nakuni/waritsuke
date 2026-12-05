@@ -26,9 +26,9 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Heading, Inline, InlineKind, InlineStyle, Leader, Length, Note, NoteKind, Object, PageBreak,
-    Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn, ScriptedBase,
-    SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
+    Align, Block, Heading, Inline, InlineKind, InlineStyle, LabelPart, Leader, Length, Note, NoteKind, Object,
+    PageBreak, Paragraph, ParagraphStyle, Quote, Ruby, RubyKind, RubyPair, RubyPosition, Scaled, ScriptColumn,
+    ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -388,11 +388,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             Ok(())
         }
         "item" => {
-            let opts = read_option(sc)?;
+            let opts = item_label(sc)?;
             let Some(level) = b.lists.last_mut() else {
                 return Err(ParseError::new(at, sc.pos, "`\\item` は `itemize`・`enumerate` の中に書く"));
             };
-            let label = level.label(opts.as_deref(), span(at, sc.pos));
+            let label = level.label(opts, span(at, sc.pos));
             b.end_paragraph();
             b.pending_label = Some(label);
             Ok(())
@@ -752,6 +752,60 @@ fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
     }
     sc.bump();
     Ok(Some(value))
+}
+
+/// `\item[…]` のラベル。文字列（エスケープを含む）と `\tatechuyoko{…}`・`\ruby` を書ける。`[` がなければ `None`。
+fn item_label(sc: &mut Scanner<'_>) -> Result<Option<Vec<LabelPart>>, ParseError> {
+    let at = sc.pos;
+    if sc.peek() != Some('[') {
+        return Ok(None);
+    }
+    sc.bump();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let flush = |text: &mut String, parts: &mut Vec<LabelPart>| {
+        if !text.is_empty() {
+            parts.push(LabelPart::Plain(TcyPart::Text(std::mem::take(text))));
+        }
+    };
+    loop {
+        let here = sc.pos;
+        match sc.bump() {
+            None | Some('\n' | '\r') => return Err(ParseError::new(at, sc.pos, "`[` に対応する `]` がない")),
+            Some(']') => break,
+            Some('{' | '}') => return Err(ParseError::new(here, sc.pos, "`\\item[…]` の中に `{`・`}` は書けない")),
+            Some('\\') => match sc.peek() {
+                Some(e) if is_escapable(e) => {
+                    sc.bump();
+                    text.push(e);
+                }
+                Some(e) if e.is_ascii_alphabetic() => {
+                    while sc.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        sc.bump();
+                    }
+                    flush(&mut text, &mut parts);
+                    match &sc.src[here + 1..sc.pos] {
+                        "tatechuyoko" => parts.push(LabelPart::TateChuYoko(tcy_arg(sc)?)),
+                        "ruby" => parts.push(LabelPart::Plain(TcyPart::Ruby(ruby_args(sc, here)?.0))),
+                        _ => {
+                            return Err(ParseError::new(
+                                here,
+                                sc.pos,
+                                "`\\item[…]` の中に書ける命令は `\\tatechuyoko`・`\\ruby` だけ",
+                            ));
+                        }
+                    }
+                }
+                _ => return Err(ParseError::new(here, sc.pos, "知らないエスケープ")),
+            },
+            Some(c) => text.push(c),
+        }
+    }
+    flush(&mut text, &mut parts);
+    if parts.is_empty() {
+        return Err(ParseError::new(at, sc.pos, "`\\item[…]` のラベルが空"));
+    }
+    Ok(Some(parts))
 }
 
 /// `\ruby` の後ろの `[kata]`・`[naka]`。なければ `None`。

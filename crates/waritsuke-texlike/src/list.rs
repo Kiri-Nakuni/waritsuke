@@ -117,14 +117,21 @@ impl ListLevel {
     }
 
     /// 次の項目のラベル。`text` は `\item[…]` の上書き（番号を進めない）。
-    pub fn label(&mut self, text: Option<&str>, source: SourceSpan) -> Inline {
+    pub fn label(&mut self, text: Option<Vec<LabelPart>>, source: SourceSpan) -> Inline {
         let content = match (text, &self.mark) {
-            (Some(t), _) => plain(t.to_string()),
+            (Some(parts), _) => LabelContent::Text(parts),
             (None, Some(m)) => m.clone(),
             (None, None) => {
                 let n = self.next;
                 self.next += 1;
-                let (before, number, after) = format_parts(&self.format, n);
+                let (before, mut number, mut after) = format_parts(&self.format, n);
+                // 縦中横の番号の直後のピリオド（半角・全角）は、番号と一緒に縦中横にする。
+                if self.tcy
+                    && let Some(rest) = after.strip_prefix('.').or_else(|| after.strip_prefix('．'))
+                {
+                    number.push('.');
+                    after = rest;
+                }
                 let text = |t: &str| LabelPart::Plain(TcyPart::Text(t.into()));
                 let number = if self.tcy {
                     LabelPart::TateChuYoko(vec![TcyPart::Text(number)])
