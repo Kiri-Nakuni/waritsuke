@@ -26,8 +26,8 @@ mod tests;
 
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PageSide, PlacedObject,
-    PositionedGlyph, Rect, Region, Rotation, Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace, PageSide,
+    PlacedObject, PositionedGlyph, Rect, Region, Rotation, Rule, RunRole,
 };
 pub use doc::{
     Align, Anchor, Block, BlockObject, Document, Edge, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline,

@@ -2927,3 +2927,51 @@ fn overlay_placement_from_regions() {
     );
     assert!(l.diagnostics.iter().any(|d| d.message.contains("Column(3)")));
 }
+
+/// 差分：番号ごとに `Page::fingerprint` で比べる。最後のページだけを変えれば、最後のページだけが変わる。
+#[test]
+fn layout_diff() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(300 * 65536) },
+        lines_per_page: 1,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let doc = |last: &str, n: usize| Document {
+        settings: s.clone(),
+        blocks: ["一", "二", last, "四"][..n].iter().map(|t| Block::Paragraph(para_of(vec![text(t)]))).collect(),
+    };
+    let mut e = Engine::new();
+    let a = e.layout(&doc("三", 4), Mode::Preview { focus: None });
+    let b = e.layout(&doc("参", 4), Mode::Preview { focus: None });
+    assert_eq!(b.diff(&b), crate::LayoutDiff { page_count: 4, ..Default::default() });
+    let d = b.diff(&a);
+    assert_eq!((d.page_count, d.changed, d.new_fonts.len(), d.diagnostics_changed), (4, vec![2], 0, false));
+    // 前の結果がなければ（空なら）、全ページとフォントが新しい。ページが減れば `page_count` で分かる。
+    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![] };
+    let d = a.diff(&empty);
+    assert_eq!((d.changed, d.new_fonts.len()), (vec![0, 1, 2, 3], a.fonts.len()));
+    let c = e.layout(&doc("三", 2), Mode::Preview { focus: None });
+    assert_eq!(c.diff(&a), crate::LayoutDiff { page_count: 2, ..Default::default() });
+}
+
+/// `serde` feature：ページと差分を JSON にできる。フォントの識別子は 16 進の文字列。
+#[cfg(feature = "serde")]
+#[test]
+fn serialize_pages() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f.clone(), Direction::Yoko, 9);
+    let l = Engine::new().layout(
+        &Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("一")]))] },
+        Mode::Preview { focus: None },
+    );
+    let page = serde_json::to_value(&l.pages[0]).unwrap();
+    assert!(page["items"].as_array().is_some_and(|i| !i.is_empty()));
+    let diff =
+        serde_json::to_value(l.diff(&crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![] })).unwrap();
+    assert!(diff["new_fonts"][0].as_str().is_some_and(|s| s.len() == 32));
+}

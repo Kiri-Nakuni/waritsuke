@@ -736,6 +736,8 @@ version = "0.9.0"
 dependencies = [
  "harfrust",
  "hyphenation",
+ "serde",
+ "serde_json",
  "unicode-segmentation",
  "unicode-vo",
  "xxhash-rust",

@@ -4,14 +4,13 @@
 //! 結果を決める引数をすべて含むので、キャッシュがあってもなくても結果は同じになる（要件 §3.6）。
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::decor::{Canvas, Decorate, HeadingMark, PageInfo};
 use crate::display::{
-    Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, Page, PagePlace, PositionedGlyph, Rect, Rotation,
-    Rule, RunRole,
+    Diagnostic, DiagnosticKind, DisplayItem, GlyphRun, Layout, Page, PositionedGlyph, Rect, Rotation, Rule, RunRole,
 };
 use crate::doc::{
     Block, Document, Heading, HeadingForm, HeadingSpan, InlineKind, NoteKind, PageBreak, Paragraph, Quote, SourceSpan,
@@ -874,8 +873,7 @@ impl Engine {
                     o.depth = depth;
                 }
             }
-            let fingerprint = fingerprint((width, height, place, folio), items.iter().chain(&decorations));
-            pages.push(Page { width, height, items, decorations, place, folio, regions, fingerprint });
+            pages.push(Page { width, height, items, decorations, place, folio, regions });
         }
         Layout { pages, fonts, diagnostics }
     }
@@ -1295,30 +1293,4 @@ fn break_key(para: u128, measure: Sp, method: Method) -> u128 {
     measure.hash(&mut h);
     method.hash(&mut h);
     h.digest128()
-}
-
-/// ページの内容のハッシュ。`frame` はページの大きさ、本の中の位置、ノンブル。`items` は本文と飾り。
-fn fingerprint<'a>(
-    frame: (Sp, Sp, Option<PagePlace>, Option<Folio>),
-    items: impl Iterator<Item = &'a DisplayItem>,
-) -> u64 {
-    let mut h = Xxh3::new();
-    frame.hash(&mut h);
-    for item in items {
-        match item {
-            DisplayItem::Glyphs(r) => {
-                r.font.hash(&mut h);
-                r.size.hash(&mut h);
-                r.rotation.hash(&mut h);
-                r.x_scale.hash(&mut h);
-                r.glyphs.hash(&mut h);
-                r.text.hash(&mut h);
-                r.role.hash(&mut h);
-                r.source.hash(&mut h);
-            }
-            DisplayItem::Rule(r) => r.hash(&mut h),
-            DisplayItem::Object(o) => o.hash(&mut h),
-        }
-    }
-    h.finish()
 }

@@ -67,6 +67,7 @@ jobs:
           echo "WARITSUKE_TEST_JA_FONT=$dir/ja.otf" >> "$GITHUB_ENV"
           echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
       - run: cargo test --workspace
+      - run: cargo test -p waritsuke-core --features serde
 
   clippy:
     # コードに OS・Qt の版で分かれる所（cfg）がないので、一つの経路で足りる。

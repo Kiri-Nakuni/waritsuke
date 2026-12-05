@@ -20,6 +20,9 @@
   - 位置と大きさ `Overlay::place`（`Placement`）：ページの領域の辺（`Edge`・`Side`）からの距離で決める。
     `Placement::resolve` は飾りからも使える。
   - 扉の中身 `TitleItem::Object`・`TitleItem::Overlay`。飾りからは `Canvas::object` で描く。
+- 差分：`Layout::diff`（`LayoutDiff`：ページ数、描き直すページ、新しいフォント、診断が変わったか）と、ページの内容の
+  ハッシュ `Page::fingerprint()`（求め方を文書化した XXH3）。組版と表示が別のプロセスにある構成のため。
+- 任意の `serde` feature：表示リストの型と `LayoutDiff` に `Serialize`（`FontId` は 16 進の文字列）。
 - ページの領域 `Region`（紙、基本版面、段、ノンブル）と `Page::region`・`PageInfo::region`。
 - テスト用の記法：`\object[…]{パス}`・`\blockobject[…]{パス}`・`\overlay[…]{パス}`・`\endoverlay{名前}`。
 - Qt：外部オブジェクトを描く（画像のパスは原稿のフォルダから）。テスト用のエディタの「領域」（Ctrl+R）でページの領域の枠と名前、外部オブジェクトの箱の枠を重ねて描く（QML の項目は `showRegions`）。`TypesetDocument::paintPage` に引数 `regions` を足した。
@@ -29,6 +32,7 @@
 
 - `Block` に `Overlay`・`OverlayEnd`・`Object` を、`TitleItem` に `Object`・`Overlay` を、`InlineKind` に `Object` を、
   `DisplayItem` に `Object` を足した。`Page` にフィールド `regions` を足した。
+- `Page::fingerprint` をフィールドからメソッドにした（ページの中身から求める。領域も含める）。
 - `PageInfo::text_block` をフィールドからメソッドにした（領域は `PageInfo::regions`）。
 
 ## 0.9.0（2026-12-05）

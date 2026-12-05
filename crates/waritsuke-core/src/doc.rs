@@ -697,6 +697,7 @@ pub struct RubyPair {
 /// 原稿の範囲。コアは中身を解釈しない。
 ///
 /// 単位（バイトか文字か）と原点は入力の層が決める。コアはそのまま表示リストと診断へ引き継ぐ。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SourceSpan {
     pub start: u32,

@@ -727,6 +727,7 @@ pub enum Binding {
 }
 
 /// ノンブルの数字の書き方（JLReq §2.6.2）。
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FolioStyle {
     /// アラビア数字（1, 2, 3）。
