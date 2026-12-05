@@ -27,6 +27,8 @@ pub(crate) struct Geometry<'a> {
     /// 段数（1 以上）と段間。
     columns: usize,
     column_gap: Sp,
+    /// 横組の段組で、帯の各段の行数をそろえるか。
+    balance: bool,
     /// 基本版面の行送り。
     pitch: Sp,
     /// 基本版面の和文の字の大きさ。
@@ -67,6 +69,8 @@ pub(crate) struct Piece {
     pub keep_with_body: bool,
     /// この要素から新しいページ・段を始める（§4.1.4）。
     pub break_before: Option<PageBreak>,
+    /// 続けて書いた改段の数（`break_before` が改段のとき。1 以上）。二つ目からは段を一つずつ空ける。
+    pub column_breaks: u32,
     /// 段抜き：すべての段にわたって置く（§4.1.11）。1 段組では意味がない。
     pub span: bool,
 }
@@ -162,6 +166,7 @@ impl<'a> Geometry<'a> {
             parallel: Parallel { areas, gap, area: p.area, side: p.side },
             columns: (columns.count as usize).max(1),
             column_gap,
+            balance: columns.balance,
             pitch,
             ja_size,
             lines_per_page,
@@ -397,6 +402,7 @@ impl<'a> Geometry<'a> {
             band_first: 0,
             column_first: 0,
             end: None,
+            band_broken: false,
         };
         for n in 0..pieces.len() {
             flow.place(n);
@@ -438,6 +444,7 @@ impl<'a> Geometry<'a> {
             on_grid: true,
             keep_with_body: false,
             break_before: None,
+            column_breaks: 0,
             span: false,
         }
     }
@@ -478,6 +485,8 @@ struct Flow<'g, 'p> {
     column_first: usize,
     /// 今の段の最後の要素の終わり。段が空なら `None`。
     end: Option<Sp>,
+    /// 今の帯に改段があったか（あれば段の行数をそろえない）。
+    band_broken: bool,
 }
 
 impl Flow<'_, '_> {
@@ -487,8 +496,15 @@ impl Flow<'_, '_> {
         let capacity = g.capacity();
         if let Some(b) = piece.break_before.filter(|_| g.paged.is_some()) {
             match b {
-                PageBreak::Column if self.end.is_some() => self.next_column(n, false),
-                PageBreak::Column => {}
+                // 空の段でも次の段へ移る（続けて書けば段を空ける）。ページの先頭では何もしない。
+                PageBreak::Column => {
+                    for _ in 0..piece.column_breaks.max(1) {
+                        if !self.page_is_empty() {
+                            self.band_broken = true;
+                            self.next_column(n, false);
+                        }
+                    }
+                }
                 _ => {
                     if !self.page_is_empty() {
                         self.close_band_for_break(n);
@@ -569,6 +585,7 @@ impl Flow<'_, '_> {
         self.out.placed.push(Placed { page: self.page, column: 0, start });
         (self.floor, self.column, self.end) = (Some(start + piece.extent), 0, None);
         (self.band_first, self.column_first) = (n + 1, n + 1);
+        self.band_broken = false;
     }
 
     /// 脚注の領域に `k` 行置くときに、段の末尾から取る長さ。
@@ -692,6 +709,7 @@ impl Flow<'_, '_> {
         self.page += 1;
         (self.column, self.floor, self.end) = (0, None, None);
         (self.band_first, self.column_first) = (n, n);
+        self.band_broken = false;
         self.pull_carry();
     }
 
@@ -710,7 +728,7 @@ impl Flow<'_, '_> {
     fn balanced(&self, a: usize, b: usize) -> Vec<Placed> {
         let g = self.g;
         let current = self.out.placed[a..b].to_vec();
-        if g.columns == 1 || a == b {
+        if g.columns == 1 || a == b || !g.balance || self.band_broken {
             return current;
         }
         let floor = self.floor;

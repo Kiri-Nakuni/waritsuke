@@ -106,6 +106,7 @@ struct Raw {
     rev_folio_start: Option<u32>,
     columns: Option<u32>,
     column_gap: Option<Length>,
+    column_balance: Option<bool>,
     chars: Option<u32>,
     pitch: Option<Length>,
     leading: Option<Length>,
@@ -281,6 +282,11 @@ impl Raw {
                 n => put(&mut self.columns, n, dup),
             },
             "columngap" => put(&mut self.column_gap, parse_length(value).map_err(&err)?, dup),
+            "columnbalance" => put(
+                &mut self.column_balance,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
             "firstpage" => match uint()? {
                 0 => Err(err("`firstpage` は 1 以上".into())),
                 n => put(&mut self.first_page, n, dup),
@@ -577,6 +583,7 @@ impl Raw {
                 columns: Columns {
                     count: self.columns.unwrap_or(1),
                     gap: self.column_gap.unwrap_or(Columns::default().gap),
+                    balance: self.column_balance.unwrap_or(true),
                 },
             }
         } else {
@@ -598,6 +605,7 @@ impl Raw {
                 (self.rev_folio_start.is_some(), "revfoliostart"),
                 (self.columns.is_some(), "columns"),
                 (self.column_gap.is_some(), "columngap"),
+                (self.column_balance.is_some(), "columnbalance"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));

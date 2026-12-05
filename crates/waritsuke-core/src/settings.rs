@@ -604,12 +604,15 @@ pub struct Columns {
     pub count: u32,
     /// 段間（本文の字の大きさで解決する）。
     pub gap: Length,
+    /// 横組で、改ページの前と最後のページの各段の行数をそろえるか（JLReq §4.1.5）。改段（[`crate::PageBreak::Column`]）
+    /// のある帯は、これに関わらずそろえない。
+    pub balance: bool,
 }
 
 impl Default for Columns {
     /// 1 段組。段間は JLReq §2.4.2 の例と同じ本文の字の大きさの 2 倍。
     fn default() -> Columns {
-        Columns { count: 1, gap: Length::Zw(Scaled(2 * 65536)) }
+        Columns { count: 1, gap: Length::Zw(Scaled(2 * 65536)), balance: true }
     }
 }
 

@@ -12,15 +12,19 @@
   `subfamily`・`subweight`・`subwidth`・`subshape`。
 - 従属フォント：`FontSet::links`（`FamilyLink`）。ファミリーにない部分（和文・欧文）を、指定したファミリーの書体で組む。
   テスト用の記法の `facelink`（既定は `sans` の和文を `gothic`、`gothic` の欧文を `sans`）。
+- 段組の行数をそろえるかの指定 `Columns::balance`（テスト用の記法の `columnbalance`）。
 
 ### 変更（互換を壊す）
 
-- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を足した。
+- `Heading` にフィールド `offset` を、`Subtitle` にフィールド `gap` を、`FontSet` にフィールド `links` を、`Columns` に
+  フィールド `balance` を足した。
 
 ### 変更（組版の結果が変わる）
 
 - テスト用の記法で、`face` に和文の `sans` がなく `gothic` があれば、`\textsf` の和文を `gothic` で組む（今までは主の
   フォント）。`gothic` の欧文も同じに `sans` で組む。
+- 改段（`PageBreak::Column`）：空の段でも次の段へ移り、続けて書けばその数だけ段を空ける（今までは空の段では何も
+  しなかった）。改段のある帯は、横組でも各段の行数をそろえない（最後の段を空けられる）。
 
 ## 0.10.0（2026-12-05）
 

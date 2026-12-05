@@ -2021,7 +2021,7 @@ fn columns() {
     let pt = 65536;
     let pitch = 175 * pt / 10;
     // 一段 3 字（30 pt）、段間 2 字（20 pt）の 2 段組。右ページ（横組の 1 ページ目）の版面は x = 10 から。
-    let layout = |direction, lines: u32, blocks: Vec<Block>| {
+    let layout_with = |direction, lines: u32, balance: bool, blocks: Vec<Block>| {
         let mut s = settings(f.clone(), direction, 3);
         s.rules.indent = Length::Abs(Sp::ZERO);
         s.page.mode = PageMode::Paged {
@@ -2030,10 +2030,11 @@ fn columns() {
             head: Sp(10 * pt),
             gutter: Sp(10 * pt),
             pagination: Pagination::for_direction(direction),
-            columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)) },
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)), balance },
         };
         Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None })
     };
+    let layout = |direction, lines, blocks| layout_with(direction, lines, true, blocks);
     let paras =
         |ts: &str| ts.chars().map(|c| Block::Paragraph(para_of(vec![text(&c.to_string())]))).collect::<Vec<_>>();
     let at = |l: &crate::Layout, t: &str| {
@@ -2072,6 +2073,32 @@ fn columns() {
         assert_eq!((three.1, three.2), expected, "{d:?}");
         assert_eq!(at(&l, "後").0, 1);
     }
+
+    // 改段のある帯と、そろえを切った文書は揃えない：最後の段を空けられる（一二三｜空）。
+    let col = || Block::PageBreak(PageBreak::Column);
+    let page = || Block::PageBreak(PageBreak::Page);
+    let mut b = paras("一");
+    b.push(col());
+    b.extend(paras("二三"));
+    b.push(page());
+    b.extend(paras("後"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!((at(&l, "三").0, at(&l, "三").1), (0, at(&l, "一").1 + Sp(50 * pt)), "改段の後ろは 2 段目に続ける");
+    let mut b = paras("一二三");
+    b.push(page());
+    b.extend(paras("後"));
+    let l = layout_with(Direction::Yoko, 3, false, b);
+    assert_eq!(at(&l, "三").1, at(&l, "一").1, "揃えなければ 1 段目に三行");
+    assert_eq!(at(&l, "後").0, 1);
+    // 続けた改段は段を空ける：一｜空｜（次のページ）二。ページの先頭の改段は何もしない。
+    let mut b = vec![col()];
+    b.extend(paras("一"));
+    b.extend([col(), col()]);
+    b.extend(paras("二"));
+    let l = layout(Direction::Yoko, 3, b);
+    assert_eq!(at(&l, "一").0, 0);
+    let first = l.pages[1].region(crate::Region::Column(0)).unwrap();
+    assert_eq!((at(&l, "二").0, at(&l, "二").1), (1, first.x), "次のページの 1 段目");
 
     // 段抜きの見出し：前の本文は見出しの前で折り返し（一二｜三四）、見出しはその後ろに版面の全体の幅で置く。
     let heading = |t: &str| {

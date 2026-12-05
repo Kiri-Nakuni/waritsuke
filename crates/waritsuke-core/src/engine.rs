@@ -342,6 +342,7 @@ impl Engine {
             on_grid: true,
             keep_with_body: false,
             break_before: None,
+            column_breaks: 0,
             span: false,
         };
         // 段落 `i` の行を確定する（診断を足す）。
@@ -526,8 +527,14 @@ impl Engine {
             }
         }
 
+        // 続けて書いた改ページは後のものを使う。改段だけは続けた数を数える。
         for (n, b) in breaks {
             if let Some(piece) = pieces.get_mut(n) {
+                piece.column_breaks = match (piece.break_before, b) {
+                    (Some(PageBreak::Column), PageBreak::Column) => piece.column_breaks + 1,
+                    (_, PageBreak::Column) => 1,
+                    _ => 0,
+                };
                 piece.break_before = Some(b);
             }
         }

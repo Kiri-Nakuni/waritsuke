@@ -80,7 +80,7 @@ fn front_matter_full() {
                     .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
                     .to_vec(),
             },
-            columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)) },
+            columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)), balance: true },
         }
     );
     assert_eq!(s.page.chars_per_line, 40);
