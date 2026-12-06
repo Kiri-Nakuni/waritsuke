@@ -8,6 +8,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QFont>
 #include <QtGui/QImage>
+#include <QtCore/QtMath>
 #include <QtGui/QPen>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
@@ -84,7 +85,20 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
             }
             painter->scale(r.x_scale, r.y_scale);
         }
-        painter->drawGlyphRun(QPointF(0, 0), run);
+        // 大きい字（装置の上で 48px を超える）は、Qt が字形のキャッシュを使わずに描く経路で字が消えることがある
+        // （300dpi の画像の大きい見出しなど）。字の輪郭をパスにして塗る。
+        const QTransform& t = painter->deviceTransform();
+        const double device = r.size * qSqrt(qAbs(t.determinant()));
+        if (device > 48.0) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            for (qsizetype k = 0; k < ids.size(); ++k) {
+                painter->fillPath(raw.pathForGlyph(ids[k]).translated(positions[k]), Qt::black);
+            }
+            painter->restore();
+        } else {
+            painter->drawGlyphRun(QPointF(0, 0), run);
+        }
         if (transformed) {
             painter->restore();
         }
