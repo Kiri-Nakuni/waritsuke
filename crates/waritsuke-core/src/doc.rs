@@ -14,6 +14,32 @@ pub struct Document {
     pub blocks: Vec<Block>,
 }
 
+impl Document {
+    /// 段落の番号（[`crate::Mode::Preview`] の `focus`）の順に並べた段落。番号は並びの位置：ブロックの順に、段落、
+    /// 見出しの文字列と副題、引用の中の段落、扉の中の見出しと段落を一つずつ数える。後注・注の本文は数えない。
+    pub fn numbered_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        self.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+            match b {
+                Block::Paragraph(p) => Box::new(std::iter::once(p)),
+                Block::Heading(h) => Box::new(h.paragraphs()),
+                Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                Block::TitlePage(t) => Box::new(t.paragraphs()),
+                _ => Box::new(std::iter::empty()),
+            }
+        })
+    }
+
+    /// 原稿の範囲 `start..end`（[`SourceSpan`] と同じ単位）にかかる最初の段落の番号（[`Document::numbered_paragraphs`]）。
+    /// 段落の範囲は、段落の要素の原稿の範囲の最初から最後まで。エディタのカーソルの行から `focus` を決めるのに使う。
+    pub fn paragraph_in(&self, start: u32, end: u32) -> Option<usize> {
+        self.numbered_paragraphs().position(|p| {
+            let from = p.inlines.iter().map(|i| i.source.start).min();
+            let to = p.inlines.iter().map(|i| i.source.end).max();
+            matches!((from, to), (Some(a), Some(b)) if a <= end && start <= b)
+        })
+    }
+}
+
 /// ブロック。後の版で、見出し・引用・リスト等の種類を足す（PDF/UA の構造の役割もここから作る）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

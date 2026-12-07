@@ -1158,3 +1158,27 @@ fn placeref() {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
 }
+
+/// エディタのカーソルの行から段落の番号（`Mode::Preview` の `focus`）を引く：副題のある見出しは二つ、ブロックの
+/// 外部オブジェクト・改ページは数えない。
+#[test]
+fn paragraph_of_line() {
+    let body = "\\heading{level=1}題\\subtitle{副題}\n\n一つ目の\n段落。\n\n\\blockobject[lines=2]{a.png}\n\n\\newpage\n\n二つ目。\n\n\\begin{quote}\n引用。\n\\end{quote}\n\n三つ目。\n";
+    let src = format!("{FRONT}{body}");
+    let d = doc(&src);
+    let skip = FRONT.split('\n').count() - 1;
+    let line = |n: usize| {
+        let start: usize = src.split('\n').take(skip + n).map(|l| l.len() + 1).sum();
+        let len = src.split('\n').nth(skip + n).unwrap().len();
+        d.paragraph_in(start as u32, (start + len) as u32)
+    };
+    let got: Vec<_> = (0..body.split('\n').count()).map(line).collect();
+    // 行: 見出し（副題で二つ）、空、段落 2 行、空、図、空、改ページ、空、段落、空、引用、空、段落、末尾。
+    #[rustfmt::skip]
+    let want = vec![
+        Some(0), None, Some(2), Some(2), None, None, None, None, None, Some(3), None,
+        None, Some(4), None, None, Some(5), None,
+    ];
+    assert_eq!(got, want);
+    assert_eq!(d.numbered_paragraphs().count(), 6);
+}
