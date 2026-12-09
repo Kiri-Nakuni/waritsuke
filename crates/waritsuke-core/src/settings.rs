@@ -626,7 +626,8 @@ pub enum PageMode {
         /// 段組（JLReq §2.2.4）。`lines_per_page` は一段の行数、`PageSpec::chars_per_line` は一段の字詰め。
         columns: Columns,
     },
-    /// 行を途切れなく並べる（スクロール表示）。
+    /// 行を途切れなく並べる（スクロール表示）。出力はブロックごとの区画（[`crate::Page`]）。改ページ・改段の
+    /// 指定は区画を改めるだけ。
     Unpaged,
 }
 

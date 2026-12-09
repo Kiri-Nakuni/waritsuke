@@ -1,7 +1,8 @@
 //! テスト用の記法の原稿を組み、ページごとの SVG を書き出す。
 //!
 //! 使い方：`waritsuke-render <原稿> <出力のフォルダ> [カーソルの段落の番号]`
-//! `waritsuke-render --compile[=strict] <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化）で組む。罰は
+//! `waritsuke-render --compile[=strict] <原稿> <出力のフォルダ>`：コンパイルの方式（文書全体最適化、v0.12.0 から
+//! 非推奨）で組む。罰は
 //! `CompileStyle::Loose`（既定）か `Strict`。`strict` では、原稿の段落末尾処理（`widow`）が 0 なら 4 にする。
 //! 続けて `--empty-line=N` を書くと、空き行の罰を `N` にする（罰の値を比べるため）。
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）

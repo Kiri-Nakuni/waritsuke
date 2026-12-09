@@ -17,6 +17,11 @@
 
 ### 変更（互換を壊す）
 
+- ページなしのモードの出力の区画（`Page`）を、一定の行数（20 行）ごとから、ブロック一つずつに変えた。区画の
+  大きさは中身に合わせる（横組は高さ、縦組は幅）。文書の末尾にまとめる後注・脚注も一つの区画になる。ブロックを
+  またぐ行の位置は、区画を続けて並べれば前と同じ。
+- `Mode::Compile` を非推奨にした（文書の上だけ。外すのは後の版）。
+
 - `InlineStyle`・`ParagraphStyle` と、表示リストの `Layout`・`Page`・`GlyphRun`・`PositionedGlyph`・
   `PlacedObject`・`Wave` を `non_exhaustive` にした。`DisplayItem::Rule` は `RuleItem`（矩形と塗り）を持つ。
 

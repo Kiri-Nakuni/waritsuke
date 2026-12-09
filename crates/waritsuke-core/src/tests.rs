@@ -1142,7 +1142,6 @@ fn run_text() {
 /// 空き行（[`Block::BlankLines`]）は行の送りを n 行ぶん占める。
 #[test]
 fn blank_lines() {
-    use crate::display::DisplayItem;
     let Some(f) = fonts() else { return };
     let first_y = |blank: Option<u32>| {
         let mut blocks = vec![Block::Paragraph(para_of(vec![text("前")]))];
@@ -1150,15 +1149,7 @@ fn blank_lines() {
         blocks.push(Block::Paragraph(para_of(vec![text("後")])));
         let doc = Document { counters: vec![], settings: settings(f.clone(), Direction::Yoko, 9), blocks };
         let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
-        let ys: Vec<Sp> = layout.pages[0]
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                DisplayItem::Glyphs(r) => Some(r.glyphs[0].y),
-                _ => None,
-            })
-            .collect();
-        ys[ys.len() - 1].0 - ys[0].0
+        glyph_of(&layout, "後").2.0 - glyph_of(&layout, "前").2.0
     };
     let pitch = 10 * 65536 * 7 / 4;
     assert_eq!(first_y(None), pitch);
@@ -1205,14 +1196,37 @@ fn dashes() {
 /// 字の位置（本文の字形の中で、文字列が `t` で始まる最初の字形の（ページ、x、y、大きさ、回転））。
 fn glyph_of(layout: &crate::Layout, t: &str) -> (usize, Sp, Sp, Sp, crate::Rotation) {
     use crate::display::DisplayItem;
+    // ページなしのモードの区画（ブロックごと）は、続けて並べた位置にする：横組は下へ、縦組は左へ。
+    // 横組の区画は幅（行長）が、縦組の区画は高さがそろう。
+    // どちらもそろうとき（どの区画も同じ大きさ）は、行長のほうが長い向き。
+    let same = |f: fn(&crate::Page) -> Sp| layout.pages.iter().all(|p| f(p) == f(&layout.pages[0]));
+    let yoko = match (same(|p| p.width), same(|p| p.height)) {
+        (true, false) => true,
+        (false, _) => false,
+        (true, true) => layout.pages.first().is_some_and(|p| p.width > p.height),
+    };
+    let (mut dx, mut dy) = (Sp::ZERO, Sp::ZERO);
     for (n, page) in layout.pages.iter().enumerate() {
+        let unpaged = page.place.is_none() && page.folio.is_none();
+        // 縦組の区画の字の位置は区画の右端から測るので、最初の区画の右端にそろえるよう、二つ目からはこの区画の
+        // 幅まで含めて左へずらす。
+        if unpaged && !yoko && n > 0 {
+            dx += page.width;
+        }
         for item in page.all_items() {
             let DisplayItem::Glyphs(r) = item else { continue };
             for (k, g) in r.glyphs.iter().enumerate() {
                 if r.glyph_text(k).trim_start_matches(['\n', ' ']).starts_with(t) {
-                    return (n, g.x, g.y, r.size, r.rotation);
+                    return if unpaged {
+                        (0, g.x - dx, g.y + dy, r.size, r.rotation)
+                    } else {
+                        (n, g.x, g.y, r.size, r.rotation)
+                    };
                 }
             }
+        }
+        if unpaged && yoko {
+            dy += page.height;
         }
     }
     panic!("`{t}` がない");
@@ -1361,8 +1375,10 @@ fn run_in_heading() {
         blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本"), note("乙")]))],
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
-    let all: String = l.pages[0]
-        .all_items()
+    let all: String = l
+        .pages
+        .iter()
+        .flat_map(|p| p.all_items())
         .filter_map(|i| match i {
             crate::display::DisplayItem::Glyphs(r) => Some(r.text.clone()),
             _ => None,
@@ -3711,8 +3727,10 @@ fn furiwake() {
         assert!(direction == Direction::Tate || near(ko.0 - hon.0, 15.0), "{ko:?} {hon:?}");
         assert!(near(pos(&l, "後").0 - hon.0, 30.0), "{direction:?}");
         // 括弧の字形は全体の長さ（15 pt ＝ 1.5 em）に伸ばし、幅は半分。
-        let brace = l.pages[0]
-            .all_items()
+        let brace = l
+            .pages
+            .iter()
+            .flat_map(|p| p.all_items())
             .find_map(|i| match i {
                 crate::display::DisplayItem::Glyphs(r) if r.text.contains('｛') => Some(r.clone()),
                 _ => None,
@@ -3867,7 +3885,7 @@ fn tab_settings() {
     let (dot, _) = at(".");
     assert_eq!(dot, zw(18), "指定文字そろえ");
     // 字のリーダー：7 字目から 13 字目までの 6 字。
-    let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+    let items: Vec<&DisplayItem> = l.pages.iter().flat_map(|p| p.all_items()).collect();
     let leaders: usize = items
         .iter()
         .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
@@ -3945,8 +3963,10 @@ fn list_labels() {
     // 欄より長いラベルは 1 行目の本文を送る。
     assert_eq!(x("丁") - left, zw(3) + half);
     // 画像のラベル。
-    let o = l.pages[0]
-        .all_items()
+    let o = l
+        .pages
+        .iter()
+        .flat_map(|p| p.all_items())
         .find_map(|i| if let DisplayItem::Object(o) = i { Some(o.clone()) } else { None })
         .expect("画像のラベル");
     assert_eq!((o.rect.x, o.rect.width), (left, zw(1)));
@@ -5028,7 +5048,7 @@ fn colored_text() {
         styled("独", Some(hsv.clone()), false, false),
     ]);
     let mut e = Engine::new();
-    e.set_custom_colors(|space, _| (space == "x-hsv").then(|| Color::Gray(Scaled(32768))));
+    e.set_custom_colors(|space, _| (space == "x-hsv").then_some(Color::Gray(Scaled(32768))));
     let l = e.layout(&colored, Mode::Preview { focus: None });
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
     // 赤（塗りと線）と独自の色空間の二つ。
@@ -5059,4 +5079,43 @@ fn colored_text() {
     assert!(plain.colors.is_empty());
     assert!(l.diff(&plain).colors_changed);
     assert!(!l.diff(&l).colors_changed);
+}
+
+/// ページなしのモード：区画（[`crate::Page`]）はブロック一つずつ。長い段落も一つの区画に入れ、区画の大きさは
+/// 中身に合わせる（横組は高さ、縦組は幅）。文書の末尾にまとめる脚注も一つの区画。
+#[test]
+fn unpaged_sections_per_block() {
+    let Some(f) = fonts() else { return };
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(crate::Note { kind: crate::NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
+        ..text("")
+    };
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let long = "あ".repeat(10 * 30 - 1); // 字下げの 1 字と合わせて 30 行。
+        let doc = Document {
+            counters: vec![],
+            settings: settings(f.clone(), direction, 10),
+            blocks: vec![
+                Block::Paragraph(para_of(vec![text("一"), note("注")])),
+                heading_of("見", 3, Scaled::ONE),
+                Block::Paragraph(para_of(vec![text(&long)])),
+                Block::BlankLines(2),
+            ],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        // 4 つのブロックと、末尾にまとめた脚注（ページなしのモードの脚注は文書の末尾に置く）。
+        assert_eq!(l.pages.len(), 5, "{direction:?}");
+        let pitch = Sp(10 * 65536 * 7 / 4);
+        let extent = |p: &crate::Page| if direction == Direction::Yoko { p.height } else { p.width };
+        // 見出しは 3 行取り、長い段落は 30 行、空き行は 2 行（区画の端に行間の半分ずつ）。
+        let leading = Sp(pitch.0 - 10 * 65536);
+        assert_eq!(extent(&l.pages[1]), Sp(pitch.0 * 3 - leading.0) + leading, "{direction:?}");
+        assert_eq!(extent(&l.pages[2]), Sp(pitch.0 * 30 - leading.0) + leading, "{direction:?}");
+        assert_eq!(extent(&l.pages[3]), Sp(pitch.0 * 2 - leading.0) + leading, "{direction:?}");
+        assert_eq!(extent(&l.pages[0]), pitch, "{direction:?}");
+        let note_page =
+            l.pages[4].all_items().any(|i| matches!(i, crate::DisplayItem::Glyphs(r) if r.text.contains('注')));
+        assert!(note_page, "{direction:?}");
+    }
 }

@@ -79,7 +79,9 @@ pub struct LayoutDiff {
     pub colors_changed: bool,
 }
 
-/// ページ。ページなしのモードでは、一定の行数ごとの区画（区画の間に空きはない）。
+/// ページ。ページなしのモードでは、ブロック一つずつの区画（区画の間に空きはない）。区画の大きさは中身に合わせ、
+/// 横組は高さ、縦組は幅が変わる（縦組の字の位置は区画の右端から測る）。文書の末尾にまとめる後注・脚注も一つの
+/// 区画。区画を並べる・隠すのは使う側に任せる（隠しても組み直さずに済む）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]

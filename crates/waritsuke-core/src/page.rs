@@ -12,8 +12,9 @@ use crate::settings::{
     Binding, Columns, Direction, LineSpacing, PageMode, Pagination, ParallelArea, Settings, SidenoteSide,
 };
 
-/// ページなしのモードで、一つの区画に入れる行の数。
-const UNPAGED_CHUNK_LINES: usize = 20;
+/// ページなしのモードの、一つの区画（ブロック一つ）の行数の上限。ブロックはこれを超えない前提で、超えたら
+/// 区画を分ける。
+const UNPAGED_SECTION_LINES: usize = 1 << 20;
 
 /// 版面の寸法と、ページ・行の置き場所。
 pub(crate) struct Geometry<'a> {
@@ -36,6 +37,9 @@ pub(crate) struct Geometry<'a> {
     /// 一ページ（ページなしのモードでは一区画）の行数。
     lines_per_page: usize,
     paged: Option<Paged<'a>>,
+    /// ページなしのモードの、区画ごとの使った長さ（版面の始まりから最後の要素の終わりまで）。割り付けの後に
+    /// [`Geometry::set_sections`] で決める。縦組の区画の幅（行の位置の基準になる右端）に使う。
+    sections: std::cell::OnceCell<Vec<Sp>>,
 }
 
 /// 並列注の領域：文書にある種類ごとの、領域の行の方向の長さと、本文との空き・取る場所・横組の傍注の側。
@@ -189,7 +193,7 @@ impl<'a> Geometry<'a> {
                 *columns,
                 Some(Paged { width: paper.width, height: paper.height, head: *head, gutter: *gutter, pagination }),
             ),
-            PageMode::Unpaged => (UNPAGED_CHUNK_LINES, Columns::default(), None),
+            PageMode::Unpaged => (UNPAGED_SECTION_LINES, Columns::default(), None),
         };
         let n = (columns.count as i64).max(1);
         let column_gap = resolve(columns.gap);
@@ -218,6 +222,21 @@ impl<'a> Geometry<'a> {
             ja_size,
             lines_per_page,
             paged,
+            sections: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// ページなしのモードの、区画ごとの使った長さを決める（割り付けの後、表示リストを作る前に一度だけ）。
+    pub fn set_sections(&self, used: Vec<Sp>) {
+        assert!(self.sections.set(used).is_ok(), "区画の長さは一度だけ決める");
+    }
+
+    /// ページなしのモードで、区画が本当にある範囲の終わり（使った長さと行間の半分）。ページありのモードでは版面の
+    /// 終わり。
+    pub fn extent_of(&self, page_no: usize) -> Sp {
+        match &self.paged {
+            Some(_) => self.capacity(),
+            None => self.sections.get().and_then(|s| s.get(page_no)).copied().unwrap_or_default(),
         }
     }
 
@@ -415,12 +434,10 @@ impl<'a> Geometry<'a> {
             (Some(b), Direction::Tate) => (b.y + offset, b.x + b.width - center),
             // ページなしのモード：区画の端に行間の半分を空ける。
             (None, Direction::Yoko) => (Sp::ZERO, self.leading().half() + center),
-            (None, Direction::Tate) => (Sp::ZERO, self.unpaged_width() - self.leading().half() - center),
+            (None, Direction::Tate) => {
+                (Sp::ZERO, self.page_size(self.extent_of(page_no)).0 - self.leading().half() - center)
+            }
         }
-    }
-
-    fn unpaged_width(&self) -> Sp {
-        Sp(self.pitch.0 * self.lines_per_page as i64)
     }
 
     /// ページ（区画）の大きさ。`used` は版面の始まりから最後の要素の終わりまで。
@@ -428,7 +445,7 @@ impl<'a> Geometry<'a> {
         match (&self.paged, self.direction) {
             (Some(p), _) => (p.width, p.height),
             (None, Direction::Yoko) => (self.measure, used + self.leading()),
-            (None, Direction::Tate) => (self.unpaged_width(), self.measure),
+            (None, Direction::Tate) => (used + self.leading(), self.measure),
         }
     }
 
@@ -703,7 +720,12 @@ impl PageState {
             }
         }
         self.flush_overdue(cx, out.as_deref_mut());
-        if let Some(b) = piece.break_before.filter(|_| g.paged.is_some()) {
+        // ページなしのモード：改ページの指定は区画を改める（ブロックの始まりにも置いてある）。
+        if piece.break_before.is_some() && g.paged.is_none() {
+            if !self.page_is_empty() {
+                self.new_page(cx, out.as_deref_mut());
+            }
+        } else if let Some(b) = piece.break_before {
             match b {
                 // 空の段でも次の段へ移る（続けて書けば段を空ける）。ページの先頭では何もしない。
                 PageBreak::Column => {

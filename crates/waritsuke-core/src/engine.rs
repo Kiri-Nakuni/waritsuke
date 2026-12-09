@@ -40,6 +40,10 @@ pub enum Mode {
     /// プレビューよりずっと重い（文書の長さ・浮動体・参照の費用（[`crate::Reference`]）で時間とメモリが増える）。
     /// 孤立行・空き行・浮動体の位置に余程こだわるのでなければ勧めない。位置に依存する文言だけなら、プレビューの
     /// 組み直し（[`crate::Relayout`]、振動したら打ち切る `stop_on_cycle`）で足りることが多い。
+    ///
+    /// **v0.12.0 から非推奨。** 文書全体の行分割とページ分割を一度に決めるので、一か所の変更が文書全体の結果を
+    /// 変えうる。差分の組み直しや、ブロックを畳む・開くといった動く表示とは両立しない。重さも文書の長さで増える。
+    /// 今の版では外さないが、新しい機能（表、Markdown の方言など）はこの方式に合わせない。
     Compile,
 }
 
@@ -98,7 +102,8 @@ struct Cached<T> {
 }
 
 impl Engine {
-    /// 文書全体最適化の罰を既定（[`crate::CompileStyle::Loose`]）にしたエンジン。
+    /// 文書全体最適化の罰を既定（[`crate::CompileStyle::Loose`]）にしたエンジン。文書全体最適化
+    /// （[`Mode::Compile`]）は v0.12.0 から非推奨。
     pub fn new() -> Engine {
         Engine::default()
     }
@@ -349,15 +354,24 @@ impl Engine {
         let mut run_in_marks: HashMap<usize, &Heading> = HashMap::new();
         // 窓見出しと一つにした段落（`paragraphs` の番号）の窓見出し。
         let mut cut_in_of: HashMap<usize, &CutIn> = HashMap::new();
+        // ページなしのモードでは、ブロックごとに区画を改める（[`crate::Page`]）。
+        let unpaged = matches!(s.page.mode, crate::PageMode::Unpaged);
+        let section = |order: &mut Vec<Slot<'_>>| {
+            if unpaged {
+                order.push(Slot::Break(PageBreak::Page));
+            }
+        };
         for (bi, b) in doc.blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
                 Block::Paragraph(p) => {
+                    section(&mut order);
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((p, Kind::Body, Some(doc_para)));
                     doc_para += 1;
                 }
                 Block::Heading(h) if matches!(h.form, HeadingForm::RunIn | HeadingForm::CutIn) => {
+                    section(&mut order);
                     // 段落の番号は、見出しと後ろの段落の二つ分を数える（後ろの段落の番号で組む）。
                     let (p, with_next) = &run_ins[&bi];
                     // 副題は使わない（段落の番号だけ数える）。
@@ -376,6 +390,7 @@ impl Engine {
                     paragraphs.push((p, Kind::Body, Some(k)));
                 }
                 Block::Heading(h) => {
+                    section(&mut order);
                     order.push(Slot::Para(paragraphs.len()));
                     paragraphs.push((&h.paragraph, Kind::Heading(h), Some(doc_para)));
                     doc_para += 1;
@@ -386,6 +401,7 @@ impl Engine {
                     }
                 }
                 Block::Quote(q) => {
+                    section(&mut order);
                     for p in &q.paragraphs {
                         order.push(Slot::Para(paragraphs.len()));
                         paragraphs.push((p, Kind::Quote(q), Some(doc_para)));
@@ -393,6 +409,7 @@ impl Engine {
                     }
                 }
                 Block::Endnotes => {
+                    section(&mut order);
                     if let Some(q) = notes.endnotes(endnotes) {
                         for p in &q.paragraphs {
                             order.push(Slot::Para(paragraphs.len()));
@@ -401,7 +418,10 @@ impl Engine {
                     }
                     endnotes += 1;
                 }
-                Block::BlankLines(n) => order.push(Slot::Blank(*n)),
+                Block::BlankLines(n) => {
+                    section(&mut order);
+                    order.push(Slot::Blank(*n))
+                }
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
                 Block::FloatBarrier => order.push(Slot::FloatBarrier),
@@ -409,7 +429,10 @@ impl Engine {
                 Block::KeepEnd => order.push(Slot::KeepEnd),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
-                Block::Object(o) => order.push(Slot::object(o, &mut paragraphs, &mut caption_note)),
+                Block::Object(o) => {
+                    section(&mut order);
+                    order.push(Slot::object(o, &mut paragraphs, &mut caption_note));
+                }
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
                     order.push(Slot::TitleStart);
@@ -440,7 +463,9 @@ impl Engine {
                 }
             }
         }
+        // 文書の末尾の後注（ページなしのモードの脚注も）は、まとめて一つのブロックとして扱う。
         for q in notes.endnotes(endnotes).into_iter().chain(notes.trailing_footnotes()) {
+            section(&mut order);
             for p in &q.paragraphs {
                 order.push(Slot::Para(paragraphs.len()));
                 paragraphs.push((p, Kind::Quote(q), None));
@@ -1102,6 +1127,7 @@ impl Engine {
             blank[l.page] = false;
         }
 
+        geometry.set_sections(used.clone());
         // 表示リストを作る。
         let pitch = geometry.block_extent(2) - geometry.ja_size();
         let palette = std::cell::RefCell::new(crate::color::Palette::default());
@@ -1362,9 +1388,9 @@ impl Engine {
         // 脚注の区切りの罫（行長の 1/3、段の行頭に揃える）と、脚注の行（本文の後ろ。文字の選択は表示リストの順）。
         // 罫から段の末尾までを、段の末尾の注の領域（`Region::Notes`）として公開する。
         let mut note_regions: Vec<Vec<(Region, Rect)>> = vec![Vec::new(); items_of.len()];
-        let capacity = geometry.block_extent(geometry.lines_per_page());
         for &Placed { page, column, start } in &paginated.foot_rules {
-            let area = geometry.area(page, column, start, capacity - start, Sp::ZERO, geometry.measure());
+            let area =
+                geometry.area(page, column, start, geometry.extent_of(page) - start, Sp::ZERO, geometry.measure());
             note_regions[page].push((Region::Notes(column as u32), area));
             let (x, y) = geometry.line_origin(page, column, start);
             let (len, thick) = (Sp(geometry.measure().0 / 3), foot.rule);
