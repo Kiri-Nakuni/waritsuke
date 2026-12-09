@@ -85,11 +85,40 @@ pub(crate) struct Seam {
 #[derive(Clone, Debug)]
 pub(crate) struct Disc {
     /// 前の行の末尾に、改行しないときの箱（`nobreak`）の代わりに置く字形と幅。
-    pub pre: (Range<u32>, Sp),
+    pub pre: DiscSide,
     /// 次の行の先頭に置く字形と幅。
-    pub post: (Range<u32>, Sp),
+    pub post: DiscSide,
     /// 改行の罰（[`crate::InlineKind::Discretionary::penalty`]）。
     pub penalty: Option<u32>,
+}
+
+/// 任意の改行位置の `pre`・`post` の、組んだ形。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DiscSide {
+    /// 字形（[`Para::glyphs`] の範囲。位置は `pre`・`post` の始まりから）。
+    pub glyphs: Range<u32>,
+    /// 全体の幅。
+    pub width: Sp,
+    /// 外部オブジェクト（[`crate::DiscPart::Object`] の、部分の番号・始まりからの位置・幅・深さ）。
+    pub objects: Vec<DiscObject>,
+}
+
+impl DiscSide {
+    /// 字形だけの形（字形の範囲と幅）。
+    fn text((glyphs, width): (Range<u32>, Sp)) -> Self {
+        DiscSide { glyphs, width, objects: Vec::new() }
+    }
+}
+
+/// 任意の改行位置の `pre`・`post` の中の外部オブジェクト。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DiscObject {
+    /// `pre`・`post` の中の部分の番号。
+    pub part: usize,
+    pub offset: Sp,
+    pub width: Sp,
+    /// [`crate::InlineObject::descent`]。
+    pub descent: Option<Sp>,
 }
 
 /// 箱の中の字形一つ。位置は箱の始まりと行の中心線からの距離。
@@ -215,6 +244,10 @@ pub(crate) struct Para {
     pub furiwake: Vec<FuriwakeBox>,
     /// アンカー（インライン要素の番号と、名前を付けた箱の番号）。
     pub anchors: Vec<(u32, usize)>,
+    /// 基準線に置くインラインの外部オブジェクト（[`crate::InlineObject::descent`]）の、要素の番号と深さ。
+    pub descents: Vec<(u32, Sp)>,
+    /// 横組の、行の中心線から基準線までの距離（[`crate::InlineObject::descent`] を置くのに使う）。縦組では 0。
+    pub baseline: Sp,
     /// タブ処理（タブ記号のある段落だけ）。
     pub tabs: Option<Tabs>,
 }
@@ -471,7 +504,7 @@ struct Atom {
     /// 字取りの番号（`Builder::jidori` の番号）。
     jidori: Option<u32>,
     /// この箱は任意の改行位置の `nobreak` で、後ろで改行したら [`Disc`] に替える。
-    disc: Option<Disc>,
+    disc: Option<Box<Disc>>,
 }
 
 /// 字形の置き方（`Builder::place`）。
@@ -518,6 +551,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         extents: Vec::new(),
         furiwake: Vec::new(),
         anchors: Vec::new(),
+        descents: Vec::new(),
     };
     let mut tab_inline = None;
     // 箇条書きのラベル：（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）。
@@ -573,6 +607,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Furiwake(f) => b.furiwake(f, idx),
             InlineKind::Object(o) => {
                 let width = cx.resolve(o.length).max(Sp::ZERO);
+                if let Some(d) = o.descent.filter(|_| o.wrap == crate::ObjectWrap::Expand) {
+                    b.descents.push((idx, cx.resolve(d)));
+                }
                 let unit = Unit { width, glyphs: 0..0, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
                 let class = Class::IDEOGRAPHIC;
                 b.push_atom(unit, class, class, cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
@@ -633,6 +670,8 @@ struct Builder<'b> {
     furiwake: Vec<FuriwakeBox>,
     /// アンカー（インライン要素の番号と、その後ろの最初の箱の番号）。
     anchors: Vec<(u32, usize)>,
+    /// [`Para::descents`]。
+    descents: Vec<(u32, Sp)>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, String)>,
@@ -818,7 +857,8 @@ impl Builder<'_> {
                 .find_map(|((i, c), next)| (next == '々' && is_han(c)).then_some((i + c.len_utf8(), c)))
         {
             self.text_runs(&text[..i], idx);
-            self.discretionary("", prev.encode_utf8(&mut [0; 4]), "々", None, idx);
+            let post = [crate::DiscPart::Text(prev.to_string())];
+            self.discretionary(&[], &post, "々", None, idx);
             self.text(&text[i + '々'.len_utf8()..], idx);
             return;
         }
@@ -944,14 +984,14 @@ impl Builder<'_> {
                 pre.push('-');
             }
             let post = plain(&word[after(end).min(ce)..ce]);
-            let pre = self.latin_glyphs(&pre, size, how);
-            let post = self.latin_glyphs(&post, size, how);
+            let pre = DiscSide::text(self.latin_glyphs(&pre, size, how));
+            let post = DiscSide::text(self.latin_glyphs(&post, size, how));
             let (glyphs, width) = self.place(&shaped[li..to], size, (Sp::ZERO, Sp::ZERO), how, src);
             let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
             self.push_atom(unit, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
             self.mark_chars(&word[cs..ce]);
             if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
-                a.disc = Some(Disc { pre, post, penalty: None });
+                a.disc = Some(Box::new(Disc { pre, post, penalty: None }));
             }
             while k < ends.len() && ends[k] < ce {
                 k += 1;
@@ -1423,9 +1463,16 @@ impl Builder<'_> {
     /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）。`nobreak` を一つの箱にし、改行したときの `pre`・
     /// `post` の字形を付ける。`nobreak` が空なら幅 0 の箱（前の箱の後ろのクラスを両側に使い、前後の字間を
     /// 変えない）。
-    fn discretionary(&mut self, pre: &str, post: &str, nobreak: &str, penalty: Option<u32>, idx: u32) {
-        let pre = self.detached(pre, idx);
-        let post = self.detached(post, idx);
+    fn discretionary(
+        &mut self,
+        pre: &[crate::DiscPart],
+        post: &[crate::DiscPart],
+        nobreak: &str,
+        penalty: Option<u32>,
+        idx: u32,
+    ) {
+        let pre = self.disc_side(pre, idx);
+        let post = self.disc_side(post, idx);
         let p0 = self.pieces.len();
         self.text(nobreak, idx);
         let mut atom = match self.merge_atoms(p0) {
@@ -1443,8 +1490,34 @@ impl Builder<'_> {
                 a
             }
         };
-        atom.disc = Some(Disc { pre, post, penalty });
+        atom.disc = Some(Box::new(Disc { pre, post, penalty }));
         self.pieces.push(Piece::Atom(atom));
+    }
+
+    /// `pre`・`post` を組む（箱は置かない）。部分ごとに組んで順に並べ、部分の間の字間の空きは数えない。
+    fn disc_side(&mut self, parts: &[crate::DiscPart], idx: u32) -> DiscSide {
+        let mut side = DiscSide { glyphs: self.glyphs.len() as u32..self.glyphs.len() as u32, ..DiscSide::default() };
+        for (part, p) in parts.iter().enumerate() {
+            match p {
+                crate::DiscPart::Text(text) => {
+                    let (glyphs, width) = self.detached(text, idx);
+                    for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+                        g.inline += side.width;
+                    }
+                    if !glyphs.is_empty() {
+                        side.glyphs.end = glyphs.end;
+                    }
+                    side.width += width;
+                }
+                crate::DiscPart::Object(o) => {
+                    let width = self.cx.resolve(o.length).max(Sp::ZERO);
+                    let descent = o.descent.map(|d| self.cx.resolve(d));
+                    side.objects.push(DiscObject { part, offset: side.width, width, descent });
+                    side.width += width;
+                }
+            }
+        }
+        side
     }
 
     /// 文字列を組み、一つの箱の字形と幅にして返す（箱は置かない）。
@@ -2391,13 +2464,13 @@ impl Builder<'_> {
             if let Some(d) = &a.disc
                 && !forced
             {
-                seam.end.kern += d.pre.1 - a.unit.width;
-                seam.head.kern += d.post.1;
+                seam.end.kern += d.pre.width - a.unit.width;
+                seam.head.kern += d.post.width;
                 seam.breakable = d.penalty.is_none_or(|p| p < InlineKind::FORBID_BREAK);
                 // 前の行が字で終わる（`pre` が空でない）なら、ハイフンで終わる行と同じに数える。
-                seam.hyphen = !d.pre.0.is_empty();
+                seam.hyphen = !d.pre.glyphs.is_empty() || !d.pre.objects.is_empty();
                 seam.disc = Some(discs.len() as u32);
-                discs.push(d.clone());
+                discs.push(Disc::clone(d));
             }
             if in_warichu {
                 // 割注の中の字間：一行の中の量を記録し、行分割には半分（二行で分け合う）を数える。
@@ -2530,6 +2603,11 @@ impl Builder<'_> {
             glyph_text,
             run_around: None,
             furiwake: self.furiwake,
+            descents: self.descents,
+            baseline: match self.cx.direction {
+                crate::Direction::Yoko => self.base.ja_baseline(self.base.ja_size),
+                crate::Direction::Tate => Sp::ZERO,
+            },
             anchors: {
                 let last = units_len.saturating_sub(1);
                 self.anchors.iter().filter(|_| units_len > 0).map(|&(i, u)| (i, u.min(last))).collect()

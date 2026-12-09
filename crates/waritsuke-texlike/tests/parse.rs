@@ -1,9 +1,9 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Length,
-    LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition,
-    Scaled, Sp, TcyPart,
+    Binding, Block, Columns, Direction, DiscPart, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    InlineKind, Length, LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind,
+    RubyPair, RubyPosition, Scaled, Sp, TcyPart,
 };
 use waritsuke_texlike::{FontSpec, Lang, ParseError, parse};
 
@@ -313,7 +313,12 @@ fn v040_commands() {
         body(r"佐\disc{}{佐}{々}木"),
         vec![vec![
             t("佐"),
-            InlineKind::Discretionary { pre: "".into(), post: "佐".into(), nobreak: "々".into(), penalty: None },
+            InlineKind::Discretionary {
+                pre: vec![],
+                post: DiscPart::from_text("佐"),
+                nobreak: "々".into(),
+                penalty: None
+            },
             t("木"),
         ]]
     );
@@ -321,7 +326,12 @@ fn v040_commands() {
         body(r"a\disc[penalty=200]{k-}{k}{ck}b"),
         vec![vec![
             t("a"),
-            InlineKind::Discretionary { pre: "k-".into(), post: "k".into(), nobreak: "ck".into(), penalty: Some(200) },
+            InlineKind::Discretionary {
+                pre: DiscPart::from_text("k-"),
+                post: DiscPart::from_text("k"),
+                nobreak: "ck".into(),
+                penalty: Some(200)
+            },
             t("b"),
         ]]
     );

@@ -16,10 +16,16 @@
 - 行の調整の方針 `Rules::adjust`（`LineAdjust`：追い込み優先（既定、これまでと同じ）・追い出し限定。JLReq §3.8.2）。
   追い出し限定は字間を詰めず（欧文間隔も詰めない）、空けて揃える。テスト用の記法の `adjust = pushin|pushout`。
   `Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
+- 基準線に置くインラインの外部オブジェクト `InlineObject::descent`（数式の深さ）。`Some` なら、箱の後ろの端を基準線
+  （横組は和文の基準線、縦組は行の中心線）から深さだけ後ろに置く。`None` はこれまでと同じ。
+- 外部オブジェクトの中身の種類 `Object::media`（MIME の型。表示リストの `PlacedObject::media` に渡す。コアは使わない）。
+- 任意の改行位置の `pre`・`post` に外部オブジェクトを置ける（`DiscPart`）。改行した行に置き、`lines` で行送りを広げる。
 - `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
 
 ### 変更（互換を壊す）
 
+- `InlineKind::Discretionary` の `pre`・`post` を `Vec<DiscPart>` にした（文字列は `DiscPart::from_text`）。
+  `InlineObject`・`Object`・`PlacedObject` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - `Rules`・`HeadingRules`・`RubyRules`・`Numbering`・`Relayout`・`CompilePenalties` を `#[non_exhaustive]` にした。
   これからはフィールドを足しても互換を壊さない。クレートの外では構造体リテラル（`..Default::default()` を含む）で
   作れないので、`Default::default()` から作ってフィールドを書き換える。

@@ -294,6 +294,8 @@ impl Wave {
 pub struct PlacedObject {
     pub key: String,
     pub alt: String,
+    /// 中身の種類（[`crate::Object::media`]）。
+    pub media: Option<String>,
     pub rect: Rect,
     /// 重なりの順（[`Page::all_items`]）。本文の層は 0、本文の下に重ねるものは負、上に重ねるものは正。
     pub depth: i32,

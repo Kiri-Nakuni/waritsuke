@@ -1005,6 +1005,7 @@ impl Engine {
                             items.push(DisplayItem::Object(crate::PlacedObject {
                                 key: o.object.key.clone(),
                                 alt: o.object.alt.clone(),
+                                media: o.object.media.clone(),
                                 rect: Rect { x: rect.x - shift, ..rect },
                                 depth: 0,
                                 clip: Some(paper),
@@ -1067,6 +1068,7 @@ impl Engine {
                     items.push(DisplayItem::Object(crate::PlacedObject {
                         key: o.object.key.clone(),
                         alt: o.object.alt.clone(),
+                        media: o.object.media.clone(),
                         rect,
                         depth: 0,
                         clip: None,
@@ -1310,6 +1312,7 @@ impl Engine {
                 items.push(DisplayItem::Object(crate::PlacedObject {
                     key: o.object.key.clone(),
                     alt: o.object.alt.clone(),
+                    media: o.object.media.clone(),
                     rect,
                     depth: 0,
                     clip: None,
@@ -1349,6 +1352,12 @@ fn line_lines(para: &Para, p: &Paragraph, set: &SetLine, geometry: &Geometry) ->
             InlineKind::Object(o) if o.wrap == crate::ObjectWrap::Expand => Some(o.lines.max(1)),
             _ => None,
         })
+        .chain(line_discs(para, p, set).flat_map(|(_, parts, d)| {
+            d.objects.iter().filter_map(move |o| match &parts[o.part] {
+                crate::DiscPart::Object(obj) => Some(obj.lines.max(1)),
+                _ => None,
+            })
+        }))
         .max()
         .unwrap_or(1);
     let furiwake = para
@@ -1364,6 +1373,25 @@ fn line_lines(para: &Para, p: &Paragraph, set: &SetLine, geometry: &Geometry) ->
         .max()
         .unwrap_or(0);
     if furiwake >= objects { (furiwake, true) } else { (objects, false) }
+}
+
+/// 行 `set` に組む任意の改行位置の形：行頭の `post`（前の行がそこで改行したとき）と、行末の `pre`（この行が
+/// そこで改行するとき）。`pre` か、元の部分（[`crate::DiscPart`]）、組んだ形。
+fn line_discs<'a>(
+    para: &'a Para,
+    p: &'a Paragraph,
+    set: &SetLine,
+) -> impl Iterator<Item = (bool, &'a [crate::DiscPart], &'a crate::para::DiscSide)> {
+    let at = move |k: usize, pre: bool| {
+        let d = &para.discs[para.seams[k].disc? as usize];
+        let InlineKind::Discretionary { pre: a, post: b, .. } = &p.inlines[para.units[k].inline as usize].kind else {
+            return None;
+        };
+        Some(if pre { (true, a.as_slice(), &d.pre) } else { (false, b.as_slice(), &d.post) })
+    };
+    let head = set.start.checked_sub(1).and_then(|k| at(k, false));
+    let end = (set.last + 1 < para.units.len()).then(|| at(set.last, true)).flatten();
+    head.into_iter().chain(end)
 }
 
 /// 確定した行の並び（ページに分ける前）。
@@ -1796,6 +1824,7 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
                 length: Length::Abs(c.width + c.body),
                 lines: c.take as u32,
                 wrap: crate::ObjectWrap::RunAround,
+                descent: None,
             };
             let mut inlines = vec![crate::Inline::new(InlineKind::Object(object), source)];
             let mut style = next.map_or(h.paragraph.style, |p| p.style);
@@ -2079,6 +2108,7 @@ impl Emit<'_> {
                         items.push(DisplayItem::Object(crate::PlacedObject {
                             key: object.key.clone(),
                             alt: object.alt.clone(),
+                            media: object.media.clone(),
                             rect: rect(from, unit),
                             depth: 0,
                             clip: clip.map(|c| rect(from, c)),
@@ -2142,13 +2172,13 @@ impl Emit<'_> {
         let head_disc = set.start.checked_sub(1).and_then(|k| para.seams[k].disc).map(|d| &para.discs[d as usize]);
         let head = head_disc.map(|d| {
             let u = &para.units[set.start];
-            (set.positions[0] - d.post.1, u.inline, d.post.0.clone())
+            (set.positions[0] - d.post.width, u.inline, d.post.glyphs.clone())
         });
         let boxes = head
             .into_iter()
             .chain(para.units[set.start..=set.last].iter().enumerate().map(|(n, u)| {
                 let glyphs = match end_disc {
-                    Some(d) if set.start + n == set.last => d.pre.0.clone(),
+                    Some(d) if set.start + n == set.last => d.pre.glyphs.clone(),
                     _ => u.glyphs.clone(),
                 };
                 (set.positions[n], u.inline, glyphs)
@@ -2242,6 +2272,30 @@ impl Emit<'_> {
         self.leaders(para, p, set, (origin, center), ja_size, items);
         // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、
         // 回り込ませるものは後ろの行の側へ取る。
+        // 基準線に置くもの（`descent`）は、箱の後ろの端を基準線から深さだけ後ろに置く。
+        let rect_of = |at: Sp, width: Sp, lines: u32, later: bool, descent: Option<Sp>| {
+            let extent = Sp(self.pitch.0 * (i64::from(lines.max(1)) - 1)) + ja_size;
+            // 箱の後ろの端の、行の中心線からの距離（行送りの方向）。
+            let after = descent.map_or(ja_size.half(), |d| para.baseline + d);
+            match (self.direction, later) {
+                (Direction::Yoko, false) => Rect { x: at, y: center + after - extent, width, height: extent },
+                (Direction::Yoko, true) => Rect { x: at, y: center - ja_size.half(), width, height: extent },
+                (Direction::Tate, false) => Rect { x: center - after, y: at, width: extent, height: width },
+                (Direction::Tate, true) => {
+                    Rect { x: center + ja_size.half() - extent, y: at, width: extent, height: width }
+                }
+            }
+        };
+        let placed_object = |object: &crate::Object, rect| {
+            DisplayItem::Object(crate::PlacedObject {
+                key: object.key.clone(),
+                alt: object.alt.clone(),
+                media: object.media.clone(),
+                rect,
+                depth: 0,
+                clip: None,
+            })
+        };
         let mut placed = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
             let (object, lines, later) = match &p.inlines[u.inline as usize].kind {
@@ -2251,26 +2305,22 @@ impl Emit<'_> {
                 }) => (object, 1, false),
                 _ => continue,
             };
-            let extent = Sp(self.pitch.0 * (i64::from(lines.max(1)) - 1)) + ja_size;
-            let at = origin + set.positions[n];
-            let rect = match (self.direction, later) {
-                (Direction::Yoko, false) => {
-                    Rect { x: at, y: center + ja_size.half() - extent, width: u.width, height: extent }
-                }
-                (Direction::Yoko, true) => Rect { x: at, y: center - ja_size.half(), width: u.width, height: extent },
-                (Direction::Tate, false) => Rect { x: center - ja_size.half(), y: at, width: extent, height: u.width },
-                (Direction::Tate, true) => {
-                    Rect { x: center + ja_size.half() - extent, y: at, width: extent, height: u.width }
-                }
-            };
-            items.push(DisplayItem::Object(crate::PlacedObject {
-                key: object.key.clone(),
-                alt: object.alt.clone(),
-                rect,
-                depth: 0,
-                clip: None,
-            }));
+            let descent = para.descents.iter().find(|d| d.0 == u.inline).map(|d| d.1);
+            let rect = rect_of(origin + set.positions[n], u.width, lines, later, descent);
+            items.push(placed_object(object, rect));
             placed.push((u.inline, rect));
+        }
+        // 任意の改行位置の `pre`・`post` の外部オブジェクト：行頭の `post` は最初の箱の前、行末の `pre` は最後の
+        // 箱の位置から。
+        for (pre, parts, side) in line_discs(para, p, set) {
+            let start = if pre { set.positions[set.last - set.start] } else { set.positions[0] - side.width };
+            let inline = para.units[if pre { set.last } else { set.start - 1 }].inline;
+            for o in &side.objects {
+                let crate::DiscPart::Object(obj) = &parts[o.part] else { continue };
+                let rect = rect_of(origin + start + o.offset, o.width, obj.lines, false, o.descent);
+                items.push(placed_object(&obj.object, rect));
+                placed.push((inline, rect));
+            }
         }
         // 振分けの外部オブジェクトの括弧：全体の長さで、中央を行の中心に。
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
@@ -2285,6 +2335,7 @@ impl Emit<'_> {
                 items.push(DisplayItem::Object(crate::PlacedObject {
                     key: object.key.clone(),
                     alt: object.alt.clone(),
+                    media: object.media.clone(),
                     rect,
                     depth: 0,
                     clip: None,

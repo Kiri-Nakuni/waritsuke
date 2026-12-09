@@ -136,6 +136,9 @@ pub struct Object {
     pub name: Option<String>,
     /// 原稿の範囲（診断に使う）。
     pub source: SourceSpan,
+    /// 中身の種類（MIME の型。`"image/png"`、`"application/mathml+xml"` など）。表示の層が、中身を描けるかを
+    /// 見分けるのに使う（[`crate::PlacedObject::media`]）。`None` は、表示の層が鍵から決める。コアは使わない。
+    pub media: Option<String>,
 }
 
 /// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の行取り（`lines`）を
@@ -916,8 +919,8 @@ pub enum InlineKind {
     /// （中の字間の空きは数えない。空白を含めない）。`nobreak` の前後の字間は、`nobreak` の最初・最後の字で決める
     /// （空なら前の字で決める）。タブ記号のある段落では、改行しても `pre`・`post` の幅を数えない。
     Discretionary {
-        pre: String,
-        post: String,
+        pre: Vec<DiscPart>,
+        post: Vec<DiscPart>,
         nobreak: String,
         /// 改行の罰（行の費用に二乗して足す。TeX の `\penalty` と同じ尺度）。`None` は、`pre` が空でなければ
         /// ハイフンで終わる行の罰（50）、空なら 0。[`InlineKind::FORBID_BREAK`] 以上なら改行しない。
@@ -1002,6 +1005,25 @@ pub enum BracketKind {
     Object(Object),
 }
 
+/// 任意の改行位置（[`InlineKind::Discretionary`]）の `pre`・`post` の部分。部分ごとに組んで順に並べ、部分の
+/// 間の字間の空きは数えない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DiscPart {
+    /// 文字列（一つの箱にまとめて組む。空白を含めない）。
+    Text(String),
+    /// インラインの外部オブジェクト（改行したところで演算子を繰り返す数式など）。`lines` は行送りを決めるのに
+    /// 数え、[`ObjectWrap::RunAround`] は `Expand` と同じに扱う。
+    Object(InlineObject),
+}
+
+impl DiscPart {
+    /// 文字列だけの `pre`・`post`（空なら部分なし）。
+    pub fn from_text(text: &str) -> Vec<DiscPart> {
+        if text.is_empty() { Vec::new() } else { vec![DiscPart::Text(text.to_owned())] }
+    }
+}
+
 /// インラインの外部オブジェクト（インラインの数式・画像、JLReq §3.7）：行の方向に `length`、行送り方向に基本
 /// 版面の `lines` 行分（行取り）の大きさを取る箱。箱の行送り方向の後ろの端（横組は下、縦組は左）を、置いた行の
 /// 字の枠の後ろの端に揃え、前の行の側へ広げる。字間は漢字等（cl-19）と同じに扱い、中で改行しない。
@@ -1012,6 +1034,11 @@ pub struct InlineObject {
     /// 行送り方向に取る行数（0 は 1）。
     pub lines: u32,
     pub wrap: ObjectWrap,
+    /// 基準線より後ろに出す長さ（数式の深さ）。`Some` なら、箱の後ろの端を字の枠の後ろの端ではなく、基準線から
+    /// この長さだけ後ろに置く。基準線は、横組は和文のフォントの基準線、縦組は行の中心線。箱の大きさと行送りは
+    /// `None` と同じに `lines` で決まり、字の枠の後ろの端より後ろに出た分は、後ろの行の側にはみ出す。
+    /// [`ObjectWrap::RunAround`] では使わない。
+    pub descent: Option<Length>,
 }
 
 /// 2 行以上のインラインの外部オブジェクトの、行送り方向の扱い。

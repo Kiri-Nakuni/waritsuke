@@ -26,10 +26,10 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
-    Align, Block, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note, NoteKind,
-    Object, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Quote, Ruby, RubyKind, RubyPair, RubyPosition,
-    Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage,
-    TitlePageKind,
+    Align, Block, DiscPart, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note,
+    NoteKind, Object, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Quote, Ruby, RubyKind, RubyPair,
+    RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem,
+    TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -235,6 +235,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "`\\disc` の文字列に空白は書けない"));
             }
             let (first, last) = (nobreak.chars().next(), nobreak.chars().last());
+            let (pre, post) = (DiscPart::from_text(&pre), DiscPart::from_text(&post));
             b.push_inline(InlineKind::Discretionary { pre, post, nobreak, penalty }, span(at, sc.pos), first, last);
             Ok(())
         }

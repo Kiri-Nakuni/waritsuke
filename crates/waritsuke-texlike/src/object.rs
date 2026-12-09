@@ -220,6 +220,7 @@ impl ObjectOptions {
             length: self.length.unwrap_or(Length::Zw(Scaled::ONE)),
             lines: self.lines.unwrap_or(1),
             wrap: self.wrap,
+            descent: None,
         }
     }
 

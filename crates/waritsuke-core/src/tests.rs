@@ -3192,6 +3192,7 @@ fn inline_objects_expand_the_line() {
             length: Length::Zw(Scaled(2 * 65536)),
             lines: 2,
             wrap: ObjectWrap::Expand,
+            descent: None,
         }));
         let blocks = vec![
             Block::Paragraph(para_of(vec![text("一")])),
@@ -3230,6 +3231,112 @@ fn inline_objects_expand_the_line() {
     }
 }
 
+/// 基準線に置くインラインの外部オブジェクト（`descent`）：箱の後ろの端を基準線から深さだけ後ろに置く。横組の
+/// 基準線は和文の字の基準線、縦組は行の中心線。大きさは `descent` のないものと同じ。中身の種類はそのまま渡す。
+#[test]
+fn inline_object_descent() {
+    use crate::{DisplayItem, InlineObject, Length, Object, ObjectWrap};
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let depth = Sp(2 * 65536);
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let object = |key: &str, descent: Option<Length>| {
+            inline(InlineKind::Object(InlineObject {
+                object: Object {
+                    key: key.into(),
+                    media: Some("application/mathml+xml".into()),
+                    ..Object::default()
+                },
+                length: Length::Zw(Scaled(65536)),
+                lines: 1,
+                wrap: ObjectWrap::Expand,
+                descent,
+            }))
+        };
+        let inlines = vec![text("あ"), object("plain", None), object("math", Some(Length::Abs(depth))), text("い")];
+        let doc = Document {
+            settings: settings(f.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(para_of(inlines))],
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let rect = |key: &str| {
+            l.pages[0]
+                .all_items()
+                .find_map(|i| match i {
+                    DisplayItem::Object(o) if o.key == key => Some(o.clone()),
+                    _ => None,
+                })
+                .expect("外部オブジェクト")
+        };
+        let (plain, math) = (rect("plain"), rect("math"));
+        assert_eq!(math.media.as_deref(), Some("application/mathml+xml"));
+        assert_eq!((math.rect.width, math.rect.height), (plain.rect.width, plain.rect.height), "{direction:?}");
+        match direction {
+            Direction::Yoko => {
+                // 字形の y は基準線。
+                let (_, _, baseline, ..) = glyph_of(&l, "あ");
+                assert_eq!(math.rect.y + math.rect.height, baseline + depth);
+                assert_eq!(plain.rect.height, em);
+            }
+            Direction::Tate => {
+                // 字の枠の後ろの端（左）は中心線から半字、基準線に置くものは中心線から深さ。
+                assert_eq!(math.rect.x - plain.rect.x, Sp(em.0 / 2) - depth);
+            }
+        }
+    }
+}
+
+/// 任意の改行位置の `pre` の外部オブジェクト：そこで改行した行の末尾に置き、`lines` で行送りを広げる。改行
+/// しなければ置かない。
+#[test]
+fn discretionary_object() {
+    use crate::{DiscPart, DisplayItem, InlineObject, Length, Object, ObjectWrap, Region};
+    let Some(f) = fonts() else { return };
+    let em = Sp(10 * 65536);
+    let layout = |chars: u32, pre: Vec<DiscPart>| {
+        let mut s = settings(f.clone(), Direction::Yoko, chars);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        let inlines = vec![
+            text("あいうえ"),
+            inline(InlineKind::Discretionary { pre, post: Vec::new(), nobreak: "お".into(), penalty: None }),
+            text("かきく"),
+        ];
+        let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(inlines))] };
+        Engine::new().layout(&doc, Mode::Preview { focus: None })
+    };
+    let op = || {
+        vec![DiscPart::Object(InlineObject {
+            object: Object { key: "op".into(), ..Object::default() },
+            length: Length::Zw(Scaled(65536)),
+            lines: 2,
+            wrap: ObjectWrap::Expand,
+            descent: None,
+        })]
+    };
+    let objects = |l: &crate::Layout| {
+        l.pages[0]
+            .all_items()
+            .filter_map(|i| match i {
+                DisplayItem::Object(o) => Some(o.rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // 改行しなければ置かない。
+    assert!(objects(&layout(20, op())).is_empty());
+    // 5 字で改行：行末の「お」の位置に箱を置く。
+    let broken = layout(5, op());
+    let b = broken.pages[0].region(Region::TextBlock).unwrap();
+    let [rect] = objects(&broken)[..] else { panic!("箱が一つ") };
+    assert_eq!((rect.x, rect.width), (b.x + Sp(em.0 * 4), em));
+    // 箱の行は 2 行取り：文字列の `pre` のときより、字が 1 行送り後ろに下がる。
+    let text_pre = layout(5, DiscPart::from_text("お"));
+    let y = |l: &crate::Layout, t: &str| glyph_of(l, t).2;
+    let pitch = Sp(em.0 * 7 / 4);
+    assert_eq!(y(&broken, "あ") - y(&text_pre, "あ"), pitch);
+    assert_eq!(y(&broken, "か") - y(&text_pre, "か"), pitch);
+}
+
 /// 本文を回り込ませるインラインの外部オブジェクト：段落の先頭に置き、2 行目からの行を箱の分だけ下げる。
 /// 箱の行はページで分けない。
 #[test]
@@ -3256,6 +3363,7 @@ fn inline_objects_run_around() {
                 length: Length::Zw(Scaled(2 * 65536)),
                 lines: 3,
                 wrap: ObjectWrap::RunAround,
+                descent: None,
             }));
             let mut blocks: Vec<Block> = (0..before).map(|_| Block::Paragraph(para_of(vec![text("前")]))).collect();
             blocks.push(Block::Paragraph(para_of(vec![object, text(body)])));
@@ -4515,7 +4623,12 @@ fn hyphen_class_width() {
 fn discretionary() {
     let Some(f) = fonts() else { return };
     let disc = |pre: &str, post: &str, nobreak: &str| {
-        inline(InlineKind::Discretionary { pre: pre.into(), post: post.into(), nobreak: nobreak.into(), penalty: None })
+        inline(InlineKind::Discretionary {
+            pre: crate::DiscPart::from_text(pre),
+            post: crate::DiscPart::from_text(post),
+            nobreak: nobreak.into(),
+            penalty: None,
+        })
     };
     let texts_with = |chars: u32, inlines: Vec<Inline>, restore: bool| {
         let mut s = settings(f.clone(), Direction::Yoko, chars);
@@ -4552,8 +4665,8 @@ fn discretionary() {
     assert_eq!(texts_with(20, vec![text("あいうえ佐々木です")], true), ["あいうえ佐々木です"]);
     // 改行しない罰なら、ここで改行しない。
     let forbid = inline(InlineKind::Discretionary {
-        pre: "".into(),
-        post: "佐".into(),
+        pre: Vec::new(),
+        post: crate::DiscPart::from_text("佐"),
         nobreak: "々".into(),
         penalty: Some(InlineKind::FORBID_BREAK),
     });

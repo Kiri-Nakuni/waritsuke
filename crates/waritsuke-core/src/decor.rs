@@ -256,6 +256,7 @@ impl<'a> Canvas<'a> {
         self.items.push(DisplayItem::Object(crate::PlacedObject {
             key: object.key.clone(),
             alt: object.alt.clone(),
+            media: object.media.clone(),
             rect,
             depth: 0,
             clip: None,
