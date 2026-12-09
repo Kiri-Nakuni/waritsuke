@@ -627,14 +627,12 @@ impl Raw {
                 report("`revfoliopos` と `revfoliostart` は両方を指定する".into());
             }
             let mark = |position, numbering| {
-                let d = FolioMark::new(position);
-                FolioMark {
-                    size: self.folio_size.unwrap_or(d.size),
-                    distance: self.folio_distance.or(d.distance),
-                    indent: self.folio_indent.unwrap_or(d.indent),
-                    numbering,
-                    ..d
-                }
+                let mut m = FolioMark::new(position);
+                m.size = self.folio_size.unwrap_or(m.size);
+                m.distance = self.folio_distance.or(m.distance);
+                m.indent = self.folio_indent.unwrap_or(m.indent);
+                m.numbering = numbering;
+                m
             };
             let folio_marks = (self.folio_positions.iter().flatten().map(|&p| mark(p, None)))
                 .chain(self.rev_folio_positions.iter().flatten().map(|&p| mark(p, Some(reverse))))
@@ -644,11 +642,11 @@ impl Raw {
                 lines_per_page: required(self.lines, "lines", &mut report),
                 head: required(self.head, "head", &mut report),
                 gutter: required(self.gutter, "gutter", &mut report),
-                pagination: Pagination {
-                    binding: self.binding.unwrap_or(default.binding),
-                    first_page,
-                    folio,
-                    folio_marks,
+                pagination: {
+                    let mut p = default;
+                    p.binding = self.binding.unwrap_or(p.binding);
+                    (p.first_page, p.folio, p.folio_marks) = (first_page, folio, folio_marks);
+                    p
                 },
                 columns: Columns {
                     count: self.columns.unwrap_or(1),

@@ -116,14 +116,12 @@ impl Manuscript {
         let fonts =
             FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces, links: f.links };
         let page = PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing };
-        let settings = Settings {
-            font_size: f.font_size,
-            ja_font_scale: f.ja_font_scale,
-            rules: f.rules,
-            focus_breaking: f.focus_breaking,
-            notes: f.notes,
-            ..Settings::new(fonts, f.direction, page)
-        };
+        let mut settings = Settings::new(fonts, f.direction, page);
+        settings.font_size = f.font_size;
+        settings.ja_font_scale = f.ja_font_scale;
+        settings.rules = f.rules;
+        settings.focus_breaking = f.focus_breaking;
+        settings.notes = f.notes;
         Ok(Document { settings, blocks: self.blocks, counters: self.counters })
     }
 }

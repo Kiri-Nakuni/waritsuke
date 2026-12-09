@@ -72,13 +72,20 @@ fn front_matter_full() {
             lines_per_page: 16,
             head: Sp(2797019),   // TeX: 15mm
             gutter: Sp(2237615), // TeX: 12mm
-            pagination: Pagination {
-                binding: Binding::Right,
-                first_page: 2,
-                folio: numbering(2, FolioStyle::Kanji, FolioOrder::Descending),
-                folio_marks: [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
-                    .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
-                    .to_vec(),
+            pagination: {
+                let mut p = Pagination::for_direction(waritsuke_core::Direction::Tate);
+                p.binding = Binding::Right;
+                p.first_page = 2;
+                p.folio = numbering(2, FolioStyle::Kanji, FolioOrder::Descending);
+                p.folio_marks = [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
+                    .map(|p| {
+                        let mut m = FolioMark::new(p);
+                        m.size = Scaled(52429);
+                        m.indent = Length::Zw(Scaled::ONE);
+                        m
+                    })
+                    .to_vec();
+                p
             },
             columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)), balance: true },
         }

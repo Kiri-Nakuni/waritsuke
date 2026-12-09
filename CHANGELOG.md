@@ -31,6 +31,8 @@
 - `InlineKind::Discretionary` の `pre`・`post` を `Vec<DiscPart>` にした（文字列は `DiscPart::from_text`）。
   `InlineObject`・`Object`・`PlacedObject` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - 構造体リテラルに `Document::counters` と `BlockObject::caption` が必要になる。省略していた文書ではそれぞれ `vec![]` と `None` を指定する。
+- `Settings`・`NoteSettings`・`Pagination`・`FolioMark` を `#[non_exhaustive]` にした。`Settings::new`・
+  `NoteSettings::for_direction`・`Pagination::for_direction`・`FolioMark::new` で作ってフィールドを書き換える。
 - `Rules`・`HeadingRules`・`RubyRules`・`Numbering`・`Relayout`・`CompilePenalties` を `#[non_exhaustive]` にした。
   これからはフィールドを足しても互換を壊さない。クレートの外では構造体リテラル（`..Default::default()` を含む）で
   作れないので、`Default::default()` から作ってフィールドを書き換える。

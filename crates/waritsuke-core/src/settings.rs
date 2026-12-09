@@ -11,6 +11,7 @@ use crate::jlreq::{KinsokuLevel, Reduction};
 use crate::length::{Length, Scaled, Sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Settings {
     pub direction: Direction,
     pub fonts: FontSet,
@@ -29,6 +30,7 @@ pub struct Settings {
 
 /// 注の種類ごとの設定。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct NoteSettings {
     pub footnote: NoteStyle,
     pub endnote: NoteStyle,
@@ -438,9 +440,6 @@ impl Default for Rules {
 }
 
 impl Settings {
-    /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
-    ///
-    /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
     /// 既定の設定。既定のない値（フォント、書字方向、字詰めと行の間隔・ページのモード）だけを受け取る。ほかは：
     /// 欧文の字の大きさ 10 pt、和文の比 1、規則は [`Rules::default`]、プレビューの方式は
     /// [`LineBreaking::default`]、注は [`NoteSettings::for_direction`]。
@@ -457,6 +456,9 @@ impl Settings {
         }
     }
 
+    /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
+    ///
+    /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
     pub fn ja_font_size(&self) -> Sp {
         self.font_size.scale(self.ja_font_scale)
     }
@@ -648,6 +650,7 @@ impl Default for Columns {
 /// 綴じ方で決まる）で、もう一つはノンブル（ページに印刷する番号）。ノンブルは物理的な位置とは別に数える
 /// （別ノンブル、逆ノンブル、ノンブルを付けないページなどのため）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Pagination {
     pub binding: Binding,
     /// 最初のページの、本の中の物理的な位置（1 は最初の紙葉の表）。奇数なら表（おもて）のページ。
@@ -717,6 +720,7 @@ pub enum FolioOrder {
 /// 末尾を揃える。小口の余白に置くもの（`ForeEdgeSide*`）は縦組にする。版面と左右方向に `distance` だけ
 /// 空け、版面の天・地の端から `indent` だけ内側に先頭・末尾を揃える。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct FolioMark {
     pub position: FolioPosition,
     /// 字の大きさ（本文の和文の字の大きさに対する比）。
