@@ -532,6 +532,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         let cx = b.cx;
         match &inline.kind {
             InlineKind::Text(t) => b.text(t, idx),
+            InlineKind::Counter(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
+            InlineKind::CounterRef(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
+            InlineKind::Step { .. } => {}
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Anchor(_) | InlineKind::Reference(_) => {
                 let next = b.atoms() as usize;

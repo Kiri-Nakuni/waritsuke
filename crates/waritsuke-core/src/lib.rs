@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod compile;
+mod counters;
 mod decor;
 mod display;
 mod doc;
@@ -37,12 +38,13 @@ pub use display::{
     PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RunRole, Wave,
 };
 pub use doc::{
-    Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Document, Edge, Float, FloatArea, FloatOffset,
-    Furiwake, Heading, HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle,
-    LabelAlign, LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap,
-    Overlay, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby,
-    RubyKind, RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop,
-    TcyPart, TitleItem, TitlePage, TitlePageKind, WrapSide,
+    Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Caption, CaptionSide, CounterDef,
+    CounterRefText, CounterText, Document, Edge, Float, FloatArea, FloatOffset, Furiwake, Heading, HeadingForm,
+    HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign, LabelContent,
+    LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay, PageBreak, PageRef,
+    Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby, RubyKind, RubyPair, RubyPosition,
+    ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem, TitlePage,
+    TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

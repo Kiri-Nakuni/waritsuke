@@ -39,7 +39,12 @@ use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Vec<Block> {
+pub(crate) fn parse(
+    src: &str,
+    start: usize,
+    defaults: &BodyDefaults,
+    errors: &mut Vec<ParseError>,
+) -> (Vec<Block>, Vec<waritsuke_core::CounterDef>) {
     let mut sc = Scanner { src, pos: start };
     let mut b = Builder { levels: defaults.headings.clone(), align: defaults.align, ..Builder::default() };
     run(&mut sc, &mut b, errors);
@@ -58,7 +63,7 @@ pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &m
             errors.push(e);
         }
     }
-    b.blocks
+    (b.blocks, b.counters)
 }
 
 /// フロントマターで決まる本文の既定。
@@ -354,6 +359,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
+            b.counters.append(&mut nb.counters);
             let mut blocks = nb.blocks.into_iter();
             let (Some(Block::Paragraph(p)), None) = (blocks.next(), blocks.next()) else {
                 return Err(ParseError::new(at, sc.pos, "副題は空でない段落一つ"));
@@ -462,6 +468,54 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.push_inline(InlineKind::Anchor(name.trim().into()), span(at, sc.pos), None, None);
             Ok(())
         }
+        "newcounter" => {
+            let counter = counter_name(sc)?;
+            let parent = read_option(sc)?.map(|s| s.trim().to_owned());
+            if parent.as_deref() == Some("") {
+                return Err(ParseError::new(at, sc.pos, "親の名前が空"));
+            }
+            b.counters.push(waritsuke_core::CounterDef::new(counter, parent));
+            Ok(())
+        }
+        "step" | "counter" | "counterref" => {
+            let opts = read_option(sc)?;
+            let mut option = None;
+            let key = if name == "step" { "label" } else { "format" };
+            for item in crate::object::split_items(opts.as_deref().unwrap_or("")) {
+                let Some((k, v)) = item.split_once('=') else {
+                    return Err(ParseError::new(at, sc.pos, "キー=値 の形で書く"));
+                };
+                let value = crate::object::unquote(v.trim());
+                if k.trim() != key || value.is_empty() || option.is_some() {
+                    return Err(ParseError::new(at, sc.pos, format!("不正な指定：`{item}`")));
+                }
+                option = Some(value.to_owned());
+            }
+            let first = counter_name(sc)?;
+            let kind = match name {
+                "step" => InlineKind::Step { counter: first, label: option },
+                "counter" => InlineKind::Counter(waritsuke_core::CounterText {
+                    counter: first,
+                    format: option.unwrap_or_else(|| "1".into()),
+                    text: None,
+                }),
+                _ => InlineKind::CounterRef(waritsuke_core::CounterRefText {
+                    label: first,
+                    counter: counter_name(sc)?,
+                    format: option.unwrap_or_else(|| "1".into()),
+                    text: None,
+                }),
+            };
+            if name == "step" {
+                // 幅を持たない命令の前後でも、欧文の単語間の空白を保つ。
+                b.flush_text();
+                b.inlines.push(Inline::new(kind, span(at, sc.pos)));
+                b.styles.push(b.inline_style.clone());
+            } else {
+                b.push_inline(kind, span(at, sc.pos), Some('0'), Some('0'));
+            }
+            Ok(())
+        }
         "pageref" => {
             let opts = read_option(sc)?;
             let name = read_arg(sc, false)?.pieces.concat();
@@ -512,6 +566,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let mut nb = Builder { levels: b.levels.clone(), align: b.align, in_note: true, ..Builder::default() };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
+            b.counters.append(&mut nb.counters);
             let mut body = Vec::new();
             for block in nb.blocks {
                 match block {
@@ -532,6 +587,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 "blockobject" => ObjectCommand::Block,
                 _ => ObjectCommand::Overlay,
             };
+            let options_start = sc.pos + 1;
             let options = read_option(sc)?;
             let key = read_arg(sc, false)?.pieces.concat();
             let o =
@@ -545,7 +601,29 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             b.end_paragraph();
             b.blocks.push(match command {
-                ObjectCommand::Block => Block::Object(o.block()),
+                ObjectCommand::Block => {
+                    let caption = if let Some(range) = &o.caption_range {
+                        let mut inner =
+                            Scanner { src: &sc.src[..options_start + range.end], pos: options_start + range.start };
+                        let mut nb = Builder { align: b.align, levels: b.levels.clone(), ..Builder::default() };
+                        run(&mut inner, &mut nb, errors);
+                        nb.end_paragraph();
+                        b.counters.append(&mut nb.counters);
+                        let mut blocks = nb.blocks.into_iter();
+                        let paragraph = match (blocks.next(), blocks.next()) {
+                            (Some(Block::Paragraph(p)), None) => p,
+                            (None, None) => Paragraph::default(),
+                            _ => return Err(ParseError::new(at, sc.pos, "キャプションは段落一つ")),
+                        };
+                        let mut c = waritsuke_core::Caption::new(paragraph);
+                        c.side = o.caption_side;
+                        c.gap = o.caption_gap;
+                        Some(c)
+                    } else {
+                        None
+                    };
+                    Block::Object(o.block(caption))
+                }
                 _ => Block::Overlay(o.overlay()),
             });
             Ok(())
@@ -821,6 +899,16 @@ fn ruby_args(sc: &mut Scanner<'_>, at: usize) -> Result<(Ruby, String), ParseErr
         return Err(ParseError::new(at, sc.pos, "グループルビには位置（中付き・肩付き）を指定できない"));
     }
     Ok((Ruby { kind, position }, base_text))
+}
+
+fn counter_name(sc: &mut Scanner<'_>) -> Result<String, ParseError> {
+    let at = sc.pos;
+    let arg = read_arg(sc, false)?.pieces.concat();
+    let name = arg.trim();
+    if name.is_empty() {
+        return Err(ParseError::new(at, sc.pos, "カウンタかラベルの名前が空"));
+    }
+    Ok(name.into())
 }
 
 /// 命令の後ろの `[…]`。なければ `None`。
@@ -1307,6 +1395,7 @@ fn make_ruby(base: String, ruby: Arg) -> Result<RubyKind, String> {
 /// 段落とインライン要素を組み立てる。
 #[derive(Default)]
 struct Builder {
+    counters: Vec<waritsuke_core::CounterDef>,
     blocks: Vec<Block>,
     inlines: Vec<Inline>,
     /// 書きかけの文字列とその範囲。

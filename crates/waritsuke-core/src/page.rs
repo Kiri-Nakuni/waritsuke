@@ -316,6 +316,14 @@ impl<'a> Geometry<'a> {
         Some(Rect { x, y: p.head, width: w, height: h })
     }
 
+    /// 見開きの左右の版面とノドを合わせた矩形（左ページの座標）。
+    pub fn spread_block(&self) -> Option<Rect> {
+        let block = self.text_block(0)?;
+        let paper = self.paged.as_ref()?;
+        let width = Sp(2 * (block.width + paper.gutter).0);
+        Some(Rect { x: paper.width - paper.gutter - block.width, width, ..block })
+    }
+
     /// ページ `page_no` の領域（[`Region`]）：紙（ページありのモード）、版面、段。
     pub fn regions(&self, page_no: usize) -> Vec<(Region, Rect)> {
         let mut out = Vec::new();
@@ -348,8 +356,8 @@ impl<'a> Geometry<'a> {
     /// ページ `page_no` の段 `column` の、版面の始まりから `start` で行送り方向に `extent`、段の行頭から `inline`
     /// で行の方向に `length` の矩形（ページの座標）。
     pub fn area(&self, page_no: usize, column: usize, start: Sp, extent: Sp, inline: Sp, length: Sp) -> Rect {
-        let offset = Sp((self.measure.0 + self.column_gap.0) * column as i64) + self.body_offset(page_no) + inline;
-        let (a, b) = self.origin_at(page_no, offset, start);
+        let (a, b) = self.line_origin(page_no, column, start);
+        let a = a + inline;
         match self.direction {
             Direction::Yoko => Rect { x: a, y: b, width: length, height: extent },
             Direction::Tate => Rect { x: b - extent, y: a, width: extent, height: length },
@@ -651,8 +659,16 @@ impl<'p> Follow<'p> {
 impl PageState {
     /// 見積もり（結果を受け取らない割り付け）で、要素 `piece` を置き、要素の行に含まれる参照の端 `marks` を数える
     /// （[`PageState::take_ref_cost`]）。ほかは [`PageState::place`] と同じ。
-    pub fn place_marked(&mut self, cx: &FlowCtx<'_>, piece: &Piece, notes: &[usize], marks: &[Mark], next: Follow<'_>) {
-        self.place(cx, 0, piece, notes, next, None);
+    pub fn place_marked(
+        &mut self,
+        cx: &FlowCtx<'_>,
+        n: usize,
+        piece: &Piece,
+        notes: &[usize],
+        marks: &[Mark],
+        next: Follow<'_>,
+    ) {
+        self.place(cx, n, piece, notes, next, None);
         // 参照の端：流れの中の要素は置いたページで数える（浮動体は置いたときに数える）。
         if !cx.refs.is_empty() && piece.float.is_none() {
             let page = self.page;
@@ -742,7 +758,7 @@ impl PageState {
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
             // 脚注の行を `k` 行足しても行が入るか。
-            let fits = |k: usize| end <= capacity - self.reserve(cx, self.col_lines.len() + k) - self.bottom_used(cx);
+            let fits = |k: usize| self.notes_fit(cx, k, end + self.bottom_used(cx));
             let full = fits(new.len());
             let partial = !full && !new.is_empty() && fits(1);
             let overflow = !fresh && !full && !partial;
@@ -846,22 +862,14 @@ impl PageState {
             (self.page, self.column, self.end, self.floor) = (self.page + 1, 0, None, None);
             self.settle_spread(cx, true, out.as_deref_mut());
         }
-        // 回した脚注の行は、後ろの段・ページに置く。
-        while !self.carry.is_empty() {
-            if self.column + 1 < cx.g.columns {
-                self.column += 1;
-            } else {
-                (self.page, self.column) = (self.page + 1, 0);
-            }
-            self.pull_carry(cx);
-            self.flush_foot(cx, out.as_deref_mut());
-        }
+        self.finish_carry(cx, out.as_deref_mut());
         // 置き待ちの天の浮動体と回り込む浮動体は、後ろのページに置く。
         while !self.float_queue.is_empty() || !self.wrap_queue.is_empty() {
             self.wraps.clear();
             (self.page, self.column, self.end, self.floor) = (self.page + 1, 0, None, None);
             self.pull_floats(cx, out.as_deref_mut());
             self.pull_wraps(cx, out.as_deref_mut());
+            self.flush_foot(cx, out.as_deref_mut());
         }
         // 置き待ちの全面の浮動体は、最後のページの後ろに置く。
         if !self.float_pages.is_empty() {
@@ -874,6 +882,20 @@ impl PageState {
                 // 見開きの浮動体を置くための白ページ。
                 self.page += 1;
             }
+        }
+        self.finish_carry(cx, out);
+    }
+
+    /// 回した脚注を後ろの段・ページに置く。
+    fn finish_carry(&mut self, cx: &FlowCtx<'_>, mut out: Option<&mut Paginated>) {
+        while !self.carry.is_empty() {
+            if self.column + 1 < cx.g.columns {
+                self.column += 1;
+            } else {
+                (self.page, self.column) = (self.page + 1, 0);
+            }
+            self.pull_carry(cx);
+            self.flush_foot(cx, out.as_deref_mut());
         }
     }
 
@@ -955,6 +977,34 @@ impl PageState {
         {
             let l = self.carry.pop_front().expect("空でない");
             self.col_lines.push(l);
+        }
+    }
+
+    /// すでに取った行送り方向の長さを差し引き、脚注をさらに `count` 行置けるか調べる。
+    fn notes_fit(&self, cx: &FlowCtx<'_>, count: usize, occupied: Sp) -> bool {
+        self.reserve(cx, self.col_lines.len() + count) <= cx.g.capacity() - occupied
+    }
+
+    /// 浮動体を置いた段に合印のある脚注を入れる。本文と同じ脚注領域を使う。
+    /// 浮動体の配置が決まった後なので、注のために図を送り直さず、回り込む範囲も避けて残りを次の段へ回す。
+    fn float_notes(&mut self, cx: &FlowCtx<'_>, n: usize, occupied: Sp) {
+        let notes = &cx.foot.of_piece[n];
+        if notes.is_empty() {
+            return;
+        }
+        let pitch = cx.g.ja_size() + cx.g.leading();
+        let wrap_end = self.wraps.iter().map(|w| Sp(pitch.0 * w.end as i64) - cx.g.leading()).max().unwrap_or(Sp::ZERO);
+        let occupied = occupied.max(wrap_end);
+        for &note in notes {
+            for line in 0..cx.foot.lines[note] {
+                if self.at_area(cx) && self.carry.is_empty() && self.notes_fit(cx, 1, occupied) {
+                    // 地の浮動体の注は後から集まる。原稿順の後続の注より前に差し込む。
+                    let at = self.col_lines.iter().position(|&(id, _)| id > note).unwrap_or(self.col_lines.len());
+                    self.col_lines.insert(at, (note, line));
+                } else {
+                    self.carry.push_back((note, line));
+                }
+            }
         }
     }
 
@@ -1155,6 +1205,7 @@ impl PageState {
         let blocked = measure - cut < Sp(measure.0 / 4).max(Sp(g.ja_size().0 * 9));
         let (indent, reduce) = if indent_side { (cut, Sp::ZERO) } else { (Sp::ZERO, cut) };
         self.wraps.push(Wrap { first: range.start, end: range.end, indent, reduce, blocked });
+        self.float_notes(cx, n, self.end.or(self.floor).unwrap_or(Sp::ZERO) + self.bottom_used(cx));
         if let Some(o) = out {
             let pitch = g.block_extent(2) - g.block_extent(1);
             o.placed[n] = Placed { page: self.page, column: self.column, start: Sp(pitch.0 * range.start as i64) };
@@ -1228,6 +1279,7 @@ impl PageState {
             o.placed[n] = Placed { page: self.page, column: self.column, start };
         }
         self.end = Some(start + piece.extent);
+        self.float_notes(cx, n, start + piece.extent + self.bottom_used(cx));
         self.band_broken = true;
         (self.run_lines, self.run_after_figure) = (0, true);
         self.float_distance += (self.spread(cx).saturating_sub(from)) as u32;
@@ -1264,9 +1316,11 @@ impl PageState {
 
     /// 今の段の地の浮動体を、脚注の領域の上に、段の末尾から積んで置く。
     fn flush_bottoms(&mut self, cx: &FlowCtx<'_>, out: Option<&mut Paginated>) {
+        let occupied = self.end.or(self.floor).unwrap_or(Sp::ZERO) + self.bottom_used(cx);
         let bottoms = std::mem::take(&mut self.bottoms);
         self.close_run(cx, !bottoms.is_empty());
-        for (_, piece) in &bottoms {
+        for (n, piece) in &bottoms {
+            self.float_notes(cx, *n, occupied);
             self.mark_float(cx, piece, self.page);
         }
         if let Some(o) = out {
@@ -1379,6 +1433,11 @@ impl PageState {
             if let Some(o) = out.as_deref_mut() {
                 let start = (cx.g.capacity() - piece.extent).max(Sp::ZERO).half();
                 o.placed[n] = Placed { page: self.page, column: 0, start };
+            }
+            if !cx.foot.of_piece[n].is_empty() {
+                let start = (cx.g.capacity() - piece.extent).max(Sp::ZERO).half();
+                self.float_notes(cx, n, start + piece.extent);
+                self.flush_foot(cx, out.as_deref_mut());
             }
             self.mark_float(cx, &piece, self.page);
             self.page += if spread(&piece) { 2 } else { 1 };

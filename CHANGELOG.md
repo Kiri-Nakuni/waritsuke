@@ -7,6 +7,10 @@
 
 ### 追加
 
+- 原稿順のカウンタ、親を進めたときの従属カウンタのリセット、ラベルによる番号の前方・後方参照。
+- ブロックの外部オブジェクトに段落のキャプションを付けられる。浮動体と一緒に移動し、回り込みの行取りにも含める。キャプションの脚注は本文の脚注と同じ注領域に置く。
+  ページなしのモードでもブロックの外部オブジェクトの行方向の揃えを反映する。
+
 - 任意の改行位置 `InlineKind::Discretionary { pre, post, nobreak }`（TeX の `\discretionary`）。改行しなければ
   `nobreak`、改行すれば前の行の末尾に `pre`、次の行の先頭に `post` を組む。行頭の「々」を元の漢字に戻す、字の増える
   ハイフネーションに使う。改行の罰 `penalty` も書ける（`InlineKind::FORBID_BREAK` 以上は改行しない）。テスト用の
@@ -19,6 +23,8 @@
 - `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
 
 ### 変更（互換を壊す）
+
+- 構造体リテラルに `Document::counters` と `BlockObject::caption` が必要になる。省略していた文書ではそれぞれ `vec![]` と `None` を指定する。
 
 - `Rules`・`HeadingRules`・`RubyRules`・`Numbering`・`Relayout`・`CompilePenalties` を `#[non_exhaustive]` にした。
   これからはフィールドを足しても互換を壊さない。クレートの外では構造体リテラル（`..Default::default()` を含む）で

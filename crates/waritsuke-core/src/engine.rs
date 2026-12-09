@@ -97,16 +97,26 @@ impl Engine {
 
     /// 文書を組み、ページありのモードでは、各ページに組み込みのノンブルと `decorate` の飾り（柱など）を描く。
     ///
+    /// カウンタとその参照は原稿順で先に決め、ページ組版をやり直しても数え直さない。
     /// ページ参照（[`crate::PageRef`]）・位置に依存する文言（[`crate::PlaceRef`]）のある文書は、組んだ結果のアンカーの
     /// 位置から番号の字と文言を決めて組み直す。ページ参照の箱の幅は番号によらないので、組み方は変わらない。文言の
     /// 幅が変われば組み方も変わりうるので、決め直した文言が前と同じになるまで組み直す。回数の上限と、振動（前に
     /// 組んだ文言に戻る）したときに打ち切るかは [`crate::Relayout`]（既定は三度まで、打ち切らない）。最後の結果から
     /// 決めた文言が組んだ文言と違えば、診断を返す。
     pub fn layout_with(&mut self, doc: &Document, mode: Mode, decorate: &dyn Decorate) -> Layout {
-        if !has_unresolved_refs(doc) {
-            return self.layout_once(doc, mode, decorate);
+        let mut diagnostics = Vec::new();
+        let mut doc = std::borrow::Cow::Borrowed(doc);
+        if crate::counters::has_counters(&doc) {
+            crate::counters::resolve_counters(doc.to_mut(), &mut diagnostics);
+        } else if !doc.counters.is_empty() {
+            crate::counters::validate_declarations(&doc.counters, &mut diagnostics);
         }
-        let mut current = doc.clone();
+        if !has_unresolved_refs(&doc) {
+            let mut layout = self.layout_once(&doc, mode, decorate);
+            layout.diagnostics.extend(diagnostics);
+            return layout;
+        }
+        let mut current = doc.into_owned();
         let mut layout = self.layout_once(&current, mode, decorate);
         let mut missing = Vec::new();
         // 振動を見つけるための、組んだ組版と、それを組んだ文言。
@@ -129,6 +139,7 @@ impl Engine {
             }
             layout = self.layout_once(&current, mode, decorate);
         }
+        layout.diagnostics.extend(diagnostics);
         let unsettled = cycled || resolve_refs(&mut current.clone(), &layout, &mut Vec::new());
         missing.sort();
         missing.dedup();
@@ -208,6 +219,10 @@ impl Engine {
         let generation = self.generation;
         let latin_ex = latin.to_sp(latin.x_height(), s.font_size);
         let resolve = |l| crate::para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+        let object_cell = |lines| match lines {
+            crate::BlockLines::Lines(n) => geometry.block_extent(n.max(1) as usize),
+            crate::BlockLines::Length(l) => geometry.block_extent(geometry.lines_for(resolve(l))),
+        };
         // 注の番号と後注のブロック。文書の段落は、下の並べ方と同じ順に数える。
         let mut notes = crate::notes::prepare(doc, geometry.measure(), s.ja_font_size(), resolve, &mut diagnostics);
         // 窓見出し（JLReq §4.1.10）の見出しの行と領域（ブロックの番号ごと）。
@@ -245,6 +260,7 @@ impl Engine {
         // 行の並びの元（段落の番号か、空き行の数）。
         let mut order = Vec::with_capacity(doc.blocks.len());
         let mut doc_para = 0;
+        let mut caption_note = notes.caption_start;
         let mut endnotes = 0;
         // 同行見出しと一つにした段落のブロックの番号と、同行見出しの段落（`paragraphs` の番号）の見出し。
         let mut joined: Vec<usize> = Vec::new();
@@ -311,7 +327,7 @@ impl Engine {
                 Block::KeepEnd => order.push(Slot::KeepEnd),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
-                Block::Object(o) => order.push(Slot::Object(o)),
+                Block::Object(o) => order.push(Slot::object(o, &mut paragraphs, &mut caption_note)),
                 Block::TitlePage(t) => {
                     order.push(Slot::Break(PageBreak::Recto));
                     order.push(Slot::TitleStart);
@@ -332,7 +348,9 @@ impl Engine {
                                 doc_para += 1;
                             }
                             crate::TitleItem::BlankLines(n) => order.push(Slot::Blank(*n)),
-                            crate::TitleItem::Object(o) => order.push(Slot::Object(o)),
+                            crate::TitleItem::Object(o) => {
+                                order.push(Slot::object(o, &mut paragraphs, &mut caption_note))
+                            }
                             crate::TitleItem::Overlay(o) => order.push(Slot::Overlay(o)),
                         }
                     }
@@ -370,7 +388,25 @@ impl Engine {
                     start += resolve(q.start_indent);
                     end += resolve(q.end_indent);
                 }
-                let measure = if kind.spans(&geometry) { geometry.span_measure() } else { geometry.measure() };
+                let measure = match kind {
+                    Kind::Caption(o, _) => {
+                        let wide = o
+                            .float
+                            .is_some_and(|f| matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread));
+                        let wrap = !wide && o.float.is_some_and(|f| f.wrap.is_some() || s.direction == Direction::Tate);
+                        let measure = match (o.float.map(|f| f.area), geometry.spread_block()) {
+                            (Some(crate::FloatArea::Spread), Some(rect)) => match s.direction {
+                                Direction::Yoko => rect.width,
+                                Direction::Tate => rect.height,
+                            },
+                            _ if wide => geometry.span_measure(),
+                            _ => geometry.measure(),
+                        };
+                        o.length.map_or(if wrap { measure.half() } else { measure }, resolve).min(measure)
+                    }
+                    _ if kind.spans(&geometry) => geometry.span_measure(),
+                    _ => geometry.measure(),
+                };
                 (measure - start - end, start)
             })
             .collect();
@@ -381,7 +417,10 @@ impl Engine {
                 Kind::Heading(h) | Kind::Subtitle(h) => Some(h.punctuation),
                 _ => None,
             };
-            let numbers = doc_para.map_or(&[][..], |k| notes.numbers(k));
+            let numbers = match kind {
+                Kind::Caption(_, k) => notes.numbers(*k),
+                _ => doc_para.map_or(&[][..], |k| notes.numbers(k)),
+            };
             let key = paragraph_key(p, ctx_key, scale, heading, numbers);
             let entry = self.paras.entry(key).or_insert_with(|| {
                 // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
@@ -606,8 +645,8 @@ impl Engine {
                         for (n, _) in overlays.iter_mut().filter(|(n, _)| *n >= title_start) {
                             *n += k;
                         }
-                        piece_notes.resize(title_start, Vec::new());
-                        piece_notes.resize(pieces.len(), Vec::new());
+                        piece_notes.resize(pieces.len() - k, Vec::new());
+                        piece_notes.splice(title_start..title_start, std::iter::repeat_n(Vec::new(), k));
                         if !t.folio {
                             no_folio.push(title_start);
                         }
@@ -664,17 +703,30 @@ impl Engine {
                         overlays.push((pieces.len(), Err(name)));
                         continue;
                     }
-                    Slot::Object(o) => {
-                        rows.push(Row::Object(o));
-                        let lines = match o.lines {
-                            crate::BlockLines::Lines(n) => n.max(1) as usize,
-                            crate::BlockLines::Length(l) => {
-                                geometry.lines_for(para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex))
+                    Slot::Object(o, caption) => {
+                        let cell = object_cell(o.lines);
+                        let mut extent = cell;
+                        let caption = caption.zip(o.caption.as_ref()).map(|(para, c)| {
+                            let lines = set_lines_of(para, &mut diagnostics);
+                            if let Kind::Caption(_, k) = paragraphs[para].1 {
+                                piece_notes.resize(pieces.len(), Vec::new());
+                                piece_notes.push(notes.footnote_ids(k).iter().flatten().copied().collect());
                             }
-                        };
+                            let gap = resolve(c.gap);
+                            let height = geometry.block_extent(lines.len());
+                            let pitch = geometry.ja_size() + geometry.leading();
+                            extent = geometry
+                                .block_extent(geometry.lines_for(cell + gap + Sp(pitch.0 * lines.len() as i64)));
+                            let (object_start, caption_start) = match c.side {
+                                crate::CaptionSide::Before => (height + gap, Sp::ZERO),
+                                crate::CaptionSide::After => (Sp::ZERO, cell + gap),
+                            };
+                            CaptionLines { para, lines, caption_start, object_start }
+                        });
+                        rows.push(Row::Object(o, caption));
                         let (head_off, side_off) = float_offset(o, s, latin_ex);
                         pieces.push(Piece {
-                            extent: (geometry.block_extent(lines) + head_off).max(Sp::ZERO),
+                            extent: (extent + head_off).max(Sp::ZERO),
                             figure: o.float.is_none(),
                             float: o.float.map(|f| crate::page::FloatSpec {
                                 area: f.area,
@@ -760,6 +812,7 @@ impl Engine {
                             rows.push(Row::Line(i, set));
                         }
                     }
+                    Kind::Caption(..) => unreachable!("キャプションは図版と一緒に置く"),
                     Kind::Subtitle(_) => unreachable!("副題は見出しと一緒に置く"),
                     Kind::Heading(h) => {
                         let sub = h.subtitle.is_some().then(|| (i + 1, set_lines_of(i + 1, &mut diagnostics)));
@@ -893,9 +946,18 @@ impl Engine {
                             in_lines(*j, &sub_lines.iter().collect::<Vec<_>>(), at, &mut add);
                         }
                     }
-                    Row::Object(o) => {
+                    Row::Object(o, cap) => {
+                        let object_start = cap.as_ref().map_or(Sp::ZERO, |c| c.object_start);
                         if let Some(name) = &o.object.name {
-                            add(name, at);
+                            add(name, &Placed { start: at.start + object_start, ..*at });
+                        }
+                        if let Some(c) = cap {
+                            let pitch = geometry.ja_size() + geometry.leading();
+                            for (j, line) in c.lines.iter().enumerate() {
+                                let line_at =
+                                    Placed { start: at.start + c.caption_start + Sp(j as i64 * pitch.0), ..*at };
+                                in_lines(c.para, &[line], &line_at, &mut add);
+                            }
                         }
                     }
                     Row::Blank => {}
@@ -962,12 +1024,26 @@ impl Engine {
         // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
         let mut named: HashMap<&str, (usize, Rect)> = HashMap::new();
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
+        let emit_caption = |c: &CaptionLines, origin: Sp, first: Sp, items: &mut Vec<DisplayItem>| {
+            let i = c.para;
+            let advance = if s.direction == Direction::Yoko { pitch } else { -pitch };
+            for (j, line) in c.lines.iter().enumerate() {
+                emit.line(
+                    &self.paras[&keys[i].0].value,
+                    paragraphs[i].0,
+                    line,
+                    (origin + shapes[i].1, first + Sp(advance.0 * j as i64)),
+                    s.ja_font_size(),
+                    items,
+                );
+            }
+        };
         let mut headings = Vec::new();
         for ((row, piece), &Placed { page: page_no, column, start }) in rows.iter().zip(&pieces).zip(placed) {
             let items = &mut items_of[page_no];
             match row {
                 Row::Blank => {}
-                Row::Object(o)
+                Row::Object(o, cap)
                     if piece.float.is_some_and(|f| f.area == crate::FloatArea::Spread)
                         && geometry.paper().is_some() =>
                 {
@@ -976,26 +1052,39 @@ impl Engine {
                     let pair = [page_no, page_no + 1];
                     let left_of = |p: usize| geometry.place(p).is_some_and(|pl| pl.side == crate::PageSide::Left);
                     let (left, right) = if left_of(pair[0]) { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
-                    let (Some(lb), Some(rb)) = (geometry.text_block(left), geometry.text_block(right)) else {
-                        continue;
-                    };
-                    let area = Rect { x: lb.x, y: lb.y, width: paper_w + rb.x + rb.width - lb.x, height: lb.height };
-                    let resolve = |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
+                    let area = geometry.spread_block().expect("ページあり");
                     let block = match o.lines {
                         crate::BlockLines::Length(l) => resolve(l),
-                        crate::BlockLines::Lines(_) => piece.extent,
+                        crate::BlockLines::Lines(n) => geometry.block_extent(n.max(1) as usize),
                     };
                     let (w, h) = match s.direction {
                         Direction::Yoko => (o.length.map_or(area.width, resolve), block),
                         Direction::Tate => (block, o.length.map_or(area.height, resolve)),
                     };
                     let (w, h) = (w.min(area.width), h.min(area.height));
-                    let rect = Rect {
+                    let mut rect = Rect {
                         x: area.x + (area.width - w).half(),
                         y: area.y + (area.height - h).half(),
                         width: w,
                         height: h,
                     };
+                    let mut caption_origin = None;
+                    if let Some(c) = cap {
+                        let offset = c.object_start + (object_cell(o.lines) - block).half();
+                        let half = s.ja_font_size().half();
+                        match s.direction {
+                            Direction::Yoko => {
+                                let top = area.y + (area.height - piece.extent).half();
+                                rect.y = top + offset;
+                                caption_origin = Some((rect.x, top + c.caption_start + half));
+                            }
+                            Direction::Tate => {
+                                let right = area.x + (area.width + piece.extent).half();
+                                rect.x = right - offset - w;
+                                caption_origin = Some((rect.y, right - c.caption_start - half));
+                            }
+                        }
+                    }
                     if let Some(name) = &o.object.name {
                         named.entry(name.as_str()).or_insert((left.min(right), rect));
                     }
@@ -1009,10 +1098,17 @@ impl Engine {
                                 depth: 0,
                                 clip: Some(paper),
                             }));
+                            if let (Some(c), Some((origin, center))) = (cap, caption_origin) {
+                                let (origin, center) = match s.direction {
+                                    Direction::Yoko => (origin - shift, center),
+                                    Direction::Tate => (origin, center - shift),
+                                };
+                                emit_caption(c, origin, center, items);
+                            }
                         }
                     }
                 }
-                Row::Object(o) => {
+                Row::Object(o, cap) => {
                     // 全面の浮動体は、段組でもすべての段にわたる。
                     let measure = match piece.float {
                         Some(f) if matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread) => {
@@ -1036,7 +1132,7 @@ impl Engine {
                     // 天地の浮動体の版面の辺からのずれ。要素（`piece.extent`）はずれの分を含むので、図版の行取りは
                     // それを除いたもの。段の始まりの側にあるか（段の中央より前か）で、ずらす向きを決める。
                     let (head_off, side_off) = float_offset(o, s, latin_ex);
-                    let cell = piece.extent - head_off;
+                    let cell = object_cell(o.lines);
                     let at_start = start + piece.extent.half() <= geometry.capacity().half();
                     let start = if at_start { start + head_off } else { start };
                     let inline = match (wrap, o.align) {
@@ -1052,6 +1148,12 @@ impl Engine {
                         (None, crate::Align::End) => measure - length,
                         _ => Sp::ZERO,
                     };
+                    if let Some(c) = cap {
+                        let (origin, center) =
+                            geometry.line_origin(page_no, column, start + c.caption_start + s.ja_font_size().half());
+                        emit_caption(c, origin + inline, center, items);
+                    }
+                    let start = start + cap.as_ref().map_or(Sp::ZERO, |c| c.object_start);
                     // 長さで指定した行取りは、オブジェクトを行取りの中央に置く。
                     let (start, extent) = match o.lines {
                         crate::BlockLines::Length(l) => {
@@ -1377,13 +1479,22 @@ enum Row<'a> {
     /// 見出し：行取りの領域の中央に見出しの行（`lines`）と、副題があれば副題（段落の番号と行）を置く。
     Heading { para: usize, lines: Vec<SetLine>, sub: Option<(usize, Vec<SetLine>)> },
     /// ブロックの外部オブジェクト。
-    Object(&'a crate::BlockObject),
+    Object(&'a crate::BlockObject, Option<CaptionLines>),
+}
+
+/// 図版と一緒に配置するキャプションの行と、図版・キャプションの行送り方向の位置。
+struct CaptionLines {
+    para: usize,
+    lines: Vec<SetLine>,
+    caption_start: Sp,
+    object_start: Sp,
 }
 
 /// 段落の種類。
 #[derive(Clone, Copy)]
 enum Kind<'a> {
     Body,
+    Caption(&'a crate::BlockObject, usize),
     Heading(&'a Heading),
     /// 見出しの副題。
     Subtitle(&'a Heading),
@@ -1399,7 +1510,7 @@ impl Kind<'_> {
     /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。
     fn scale(self) -> Scaled {
         let size = match self {
-            Kind::Body => return Scaled::ONE,
+            Kind::Body | Kind::Caption(..) => return Scaled::ONE,
             Kind::Heading(h) => h.size,
             Kind::Subtitle(h) => h.subtitle.as_ref().map_or(h.size, |s| s.size),
             Kind::Quote(q) => q.size,
@@ -1435,7 +1546,7 @@ fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static
     let find = |name: &str| layout.anchors.iter().find(|a| a.name == name);
     let spread = |page: usize| layout.pages.get(page).and_then(|p| p.place).map_or(page, |p| p.number as usize / 2);
     let mut changed = false;
-    visit_inlines(doc, &mut |k| {
+    visit_inlines(doc, &mut |k, _| {
         let text = match k {
             InlineKind::PageRef(r) => match find(&r.name) {
                 Some(a) => match (&r.format, a.folio) {
@@ -1496,7 +1607,7 @@ fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static
 /// 文書のページ参照の番号の字と位置に依存する文言（[`visit_inlines`] の順）。
 fn ref_texts(doc: &mut Document) -> Vec<Option<String>> {
     let mut texts = Vec::new();
-    visit_inlines(doc, &mut |k| match k {
+    visit_inlines(doc, &mut |k, _| match k {
         InlineKind::PageRef(r) => texts.push(r.text.clone()),
         InlineKind::PlaceRef(r) => texts.push(r.text.clone()),
         _ => {}
@@ -1506,24 +1617,28 @@ fn ref_texts(doc: &mut Document) -> Vec<Option<String>> {
 
 /// 解決していないページ参照があるか（[`visit_inlines`] と同じ範囲を、書き換えずに調べる）。
 fn has_unresolved_refs(doc: &Document) -> bool {
-    fn para(p: &Paragraph) -> bool {
-        p.inlines.iter().any(|i| match &i.kind {
-            InlineKind::PageRef(r) => r.text.is_none(),
-            InlineKind::PlaceRef(_) => true,
-            InlineKind::Note(n) => n.body.iter().any(para),
-            _ => false,
-        })
+    any_inline(doc, &|k| {
+        matches!(k, InlineKind::PlaceRef(_)) || matches!(k, InlineKind::PageRef(r) if r.text.is_none())
+    })
+}
+
+pub(crate) fn any_inline(doc: &Document, test: &dyn Fn(&InlineKind) -> bool) -> bool {
+    fn para(p: &Paragraph, test: &dyn Fn(&InlineKind) -> bool) -> bool {
+        p.inlines
+            .iter()
+            .any(|i| test(&i.kind) || matches!(&i.kind, InlineKind::Note(n) if n.body.iter().any(|p| para(p,test))))
     }
-    fn heading(h: &Heading) -> bool {
-        para(&h.paragraph) || h.subtitle.as_ref().is_some_and(|s| para(&s.paragraph))
-    }
+    let check = |p: &Paragraph| para(p, test);
+    let object = |o: &crate::BlockObject| o.caption.as_ref().is_some_and(|c| check(&c.paragraph));
     doc.blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => para(p),
-        Block::Heading(h) => heading(h),
-        Block::Quote(q) => q.paragraphs.iter().any(para),
+        Block::Paragraph(p) => check(p),
+        Block::Heading(h) => h.paragraphs().any(check),
+        Block::Quote(q) => q.paragraphs.iter().any(check),
+        Block::Object(o) => object(o),
         Block::TitlePage(t) => t.content.iter().any(|item| match item {
-            crate::TitleItem::Heading(h) => heading(h),
-            crate::TitleItem::Paragraph(p) => para(p),
+            crate::TitleItem::Heading(h) => h.paragraphs().any(check),
+            crate::TitleItem::Paragraph(p) => check(p),
+            crate::TitleItem::Object(o) => object(o),
             _ => false,
         }),
         _ => false,
@@ -1531,18 +1646,18 @@ fn has_unresolved_refs(doc: &Document) -> bool {
 }
 
 /// 文書のすべてのインライン要素（見出し・副題・引用・扉・注の本文の中も）を `f` に渡す。
-fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind)) {
-    fn para(p: &mut Paragraph, f: &mut dyn FnMut(&mut InlineKind)) {
+pub(crate) fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind, SourceSpan)) {
+    fn para(p: &mut Paragraph, f: &mut dyn FnMut(&mut InlineKind, SourceSpan)) {
         for i in &mut p.inlines {
             if let InlineKind::Note(n) = &mut i.kind {
                 for q in &mut n.body {
                     para(q, f);
                 }
             }
-            f(&mut i.kind);
+            f(&mut i.kind, i.source);
         }
     }
-    fn heading(h: &mut Heading, f: &mut dyn FnMut(&mut InlineKind)) {
+    fn heading(h: &mut Heading, f: &mut dyn FnMut(&mut InlineKind, SourceSpan)) {
         para(&mut h.paragraph, f);
         if let Some(sub) = &mut h.subtitle {
             para(&mut sub.paragraph, f);
@@ -1550,6 +1665,11 @@ fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind)) {
     }
     for b in &mut doc.blocks {
         match b {
+            Block::Object(o) => {
+                if let Some(c) = &mut o.caption {
+                    para(&mut c.paragraph, f);
+                }
+            }
             Block::Paragraph(p) => para(p, f),
             Block::Heading(h) => heading(h, f),
             Block::Quote(q) => q.paragraphs.iter_mut().for_each(|p| para(p, f)),
@@ -1557,6 +1677,11 @@ fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind)) {
                 for item in &mut t.content {
                     match item {
                         crate::TitleItem::Heading(h) => heading(h, f),
+                        crate::TitleItem::Object(o) => {
+                            if let Some(c) = &mut o.caption {
+                                para(&mut c.paragraph, f);
+                            }
+                        }
                         crate::TitleItem::Paragraph(p) => para(p, f),
                         _ => {}
                     }
@@ -1613,7 +1738,13 @@ struct CompileInput<'a, 'd> {
 impl Engine {
     /// 文書全体最適化：本文の段落（行分割を決め直せるもの）の改行の位置と、要素ごとの送りの指定を決める。
     fn compile_plan(&self, inp: &CompileInput<'_, '_>) -> (HashMap<usize, Vec<crate::compile::LineEnd>>, Vec<bool>) {
-        let foot = footnotes(&[], inp.foot_lines, inp.tight_lines, (inp.foot_size, inp.foot_leading), inp.direction);
+        let foot = footnotes(
+            inp.piece_notes,
+            inp.foot_lines,
+            inp.tight_lines,
+            (inp.foot_size, inp.foot_leading),
+            inp.direction,
+        );
         let figure_lines = inp.figure_lines.map_or(0, |f| f.lines);
         let para_of = |i: usize| &self.paras[&inp.keys[i].0].value;
         let (refs, para_marks, object_target) = ref_tables(inp, &para_of);
@@ -1633,7 +1764,8 @@ impl Engine {
                     }
                     m
                 }
-                Row::Blank | Row::Object(_) => Vec::new(),
+                Row::Object(_, Some(c)) => marks_in(c.para, &mut c.lines.iter().map(|s| (s.start, s.last))),
+                Row::Blank | Row::Object(_, None) => Vec::new(),
             }
         };
         let mut cx = crate::page::FlowCtx {
@@ -1655,11 +1787,11 @@ impl Engine {
                 Row::Line(i, _) if eligible(*i) => *i,
                 _ => {
                     let mut piece = inp.pieces[n];
-                    if let Row::Object(o) = &inp.rows[n] {
+                    if let Row::Object(o, _) = &inp.rows[n] {
                         piece.target = object_target(o);
                     }
                     let marks = row_marks(&inp.rows[n]);
-                    elems.push(crate::compile::Elem::Fixed { piece, notes: &inp.piece_notes[n], marks });
+                    elems.push(crate::compile::Elem::Fixed { index: n, piece, marks });
                     para_index.push(usize::MAX);
                     n += 1;
                     continue;
@@ -1732,7 +1864,7 @@ fn ref_tables<'p>(
         }
     }
     for row in inp.rows {
-        if let Row::Object(o) = row
+        if let Row::Object(o, _) = row
             && let Some(name) = &o.object.name
         {
             defined.insert(name);
@@ -2333,11 +2465,27 @@ enum Slot<'a> {
     /// 重ねて描くもの（次の要素のページ）。
     Overlay(&'a crate::Overlay),
     /// ブロックの外部オブジェクト。
-    Object(&'a crate::BlockObject),
+    Object(&'a crate::BlockObject, Option<usize>),
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。
     Break(PageBreak),
+}
+
+impl<'a> Slot<'a> {
+    fn object(
+        o: &'a crate::BlockObject,
+        paragraphs: &mut Vec<(&'a Paragraph, Kind<'a>, Option<usize>)>,
+        next_note: &mut usize,
+    ) -> Self {
+        let caption = o.caption.as_ref().map(|c| {
+            let i = paragraphs.len();
+            paragraphs.push((&c.paragraph, Kind::Caption(o, *next_note), None));
+            *next_note += 1;
+            i
+        });
+        Self::Object(o, caption)
+    }
 }
 
 /// 字形の文字列（前の区切りを除く）がダッシュ（U+2014・U+2015）か。
