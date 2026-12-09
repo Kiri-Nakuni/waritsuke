@@ -26,8 +26,8 @@ fn main() {
     register_fonts(&layout);
     std::fs::create_dir_all(out).expect("出力のフォルダ");
     for (i, page) in layout.pages.iter().enumerate() {
-        let (runs, glyphs) = page_runs(page, scale);
-        let rules = page_rules(page, scale);
+        let (runs, glyphs) = page_runs(page, &layout.colors, scale);
+        let rules = page_rules(page, &layout.colors, scale);
         let (w, h) = ((page.width.0 as f64 / 65536.0 * scale) as i32, (page.height.0 as f64 / 65536.0 * scale) as i32);
         let path = Path::new(out).join(format!("page-{:03}.png", i + 1));
         assert!(save_png(&path.to_string_lossy(), w, h, &runs, &glyphs, &rules), "保存に失敗した");

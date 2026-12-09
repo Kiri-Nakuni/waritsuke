@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use waritsuke_core::{DisplayItem, Layout, Page, Region, Rotation, Sp};
+use waritsuke_core::{ColorEntry, DisplayItem, Layout, Page, Paint, Region, Rotation, Sp};
 
 // cxx が生成する関数には、上の `# Safety` の説明が付かない。
 #[allow(clippy::missing_safety_doc)]
@@ -21,6 +21,11 @@ pub mod ffi {
         y_scale: f64,
         start: usize,
         len: usize,
+        /// 字の塗りの色（0xAARRGGBB）。
+        fill: u32,
+        /// 字の輪郭の線の色（0xAARRGGBB）と太さ（px）。太さが 0 なら引かない。
+        stroke: u32,
+        stroke_width: f64,
     }
 
     /// 字形一つ。位置はページの中の px（字形の原点）。
@@ -76,14 +81,14 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64);
 
-        /// 罫（黒く塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
+        /// 罫（塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ, 色（0xAARRGGBB）を続けた列。
         ///
         /// # Safety
         ///
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_rules(painter: *mut QPainter, rects: &[f64]);
 
-        /// 波線を描く。`lines` は線ごとに、太さ、点の数 n、px の点 x, y を n 個、を続けた列。
+        /// 波線を描く。`lines` は線ごとに、色（0xAARRGGBB）、太さ、点の数 n、px の点 x, y を n 個、を続けた列。
         ///
         /// # Safety
         ///
@@ -137,12 +142,22 @@ pub fn register_fonts(layout: &Layout) {
     }
 }
 
-/// ページの罫を、`scale`（px / pt）で px の x, y, 幅, 高さ の列にする。
-pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
+/// 塗り・線の色を 0xAARRGGBB にする（外典の sRGB と不透明度。`None` は不透明の黒）。
+pub fn argb(colors: &[ColorEntry], paint: Option<Paint>) -> u32 {
+    let Some(p) = paint else { return 0xff00_0000 };
+    let byte = |v: i32| (i64::from(v).clamp(0, 65536) * 255 / 65536) as u32;
+    let [r, g, b] = colors.get(p.color.0 as usize).map_or([0; 3], |c| c.apocrypha.srgb.map(|v| v.0));
+    (byte(p.alpha.0) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// ページの罫を、`scale`（px / pt）で px の x, y, 幅, 高さ, 色 の列にする。
+pub fn page_rules(page: &Page, colors: &[ColorEntry], scale: f64) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     page.all_items()
         .filter_map(|item| match item {
-            DisplayItem::Rule(r) => Some([px(r.x), px(r.y), px(r.width), px(r.height)]),
+            DisplayItem::Rule(r) => {
+                Some([px(r.rect.x), px(r.rect.y), px(r.rect.width), px(r.rect.height), f64::from(argb(colors, r.fill))])
+            }
             _ => None,
         })
         .flatten()
@@ -150,13 +165,13 @@ pub fn page_rules(page: &Page, scale: f64) -> Vec<f64> {
 }
 
 /// ページの波線を、`scale`（px / pt）で [`ffi::paint_waves`] の列にする。`(dx, dy)` だけ動かす。
-pub fn page_waves(page: &Page, scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
+pub fn page_waves(page: &Page, colors: &[ColorEntry], scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut out = Vec::new();
     for item in page.all_items() {
         if let DisplayItem::Wave(w) = item {
             let points = w.centerline();
-            out.extend([px(w.thickness), points.len() as f64]);
+            out.extend([f64::from(argb(colors, w.stroke)), px(w.thickness), points.len() as f64]);
             out.extend(points.iter().flat_map(|&(x, y)| [px(x) + dx, px(y) + dy]));
         }
     }
@@ -164,7 +179,7 @@ pub fn page_waves(page: &Page, scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
 }
 
 /// ページの表示リストを、`scale`（px / pt）で描画の列にする。隣り合う同じ組の並びはまとめる。
-pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
+pub fn page_runs(page: &Page, colors: &[ColorEntry], scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut runs: Vec<PaintRun> = Vec::new();
     let mut glyphs = Vec::new();
@@ -173,13 +188,18 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
         let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
         let x_scale = f64::from(run.x_scale.0) / 65536.0;
         let y_scale = f64::from(run.y_scale.0) / 65536.0;
+        let fill = argb(colors, run.fill);
+        let (stroke, stroke_width) = run.stroke.map_or((0, 0.0), |(p, w)| (argb(colors, Some(p)), px(w)));
         match runs.last_mut() {
             Some(r)
                 if r.font == font
                     && r.size == size
                     && r.rotated == rotated
                     && r.x_scale == x_scale
-                    && r.y_scale == y_scale =>
+                    && r.y_scale == y_scale
+                    && r.fill == fill
+                    && r.stroke == stroke
+                    && r.stroke_width == stroke_width =>
             {
                 r.len += run.glyphs.len()
             }
@@ -191,6 +211,9 @@ pub fn page_runs(page: &Page, scale: f64) -> (Vec<PaintRun>, Vec<PaintGlyph>) {
                 y_scale,
                 start: glyphs.len(),
                 len: run.glyphs.len(),
+                fill,
+                stroke,
+                stroke_width,
             }),
         }
         glyphs.extend(run.glyphs.iter().map(|g| PaintGlyph { id: g.id, x: px(g.x), y: px(g.y) }));

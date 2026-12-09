@@ -2657,7 +2657,7 @@ fn text_lines() {
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
         let rules: Vec<Rect> =
-            items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(*r) } else { None }).collect();
+            items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(r.rect) } else { None }).collect();
         let waves: Vec<crate::Wave> =
             items.iter().filter_map(|i| if let DisplayItem::Wave(w) = i { Some(*w) } else { None }).collect();
         assert_eq!((rules.len(), waves.len()), (3, 1), "{dir:?}: {rules:?}");
@@ -3605,7 +3605,7 @@ fn layout_diff() {
     let d = b.diff(&a);
     assert_eq!((d.page_count, d.changed, d.new_fonts.len(), d.diagnostics_changed), (4, vec![2], 0, false));
     // 前の結果がなければ（空なら）、全ページとフォントが新しい。ページが減れば `page_count` で分かる。
-    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![], anchors: vec![] };
+    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![], anchors: vec![], colors: vec![] };
     let d = a.diff(&empty);
     assert_eq!((d.changed, d.new_fonts.len()), (vec![0, 1, 2, 3], a.fonts.len()));
     let c = e.layout(&doc("三", 2), Mode::Preview { focus: None });
@@ -3629,6 +3629,7 @@ fn serialize_pages() {
         fonts: vec![],
         diagnostics: vec![],
         anchors: vec![],
+        colors: vec![],
     }))
     .unwrap();
     assert!(diff["new_fonts"][0].as_str().is_some_and(|s| s.len() == 32));
@@ -4994,4 +4995,68 @@ fn cache_round_trip() {
     let mut third = Engine::new();
     assert!(!third.load_cache(broken.as_slice()).unwrap());
     assert!(third.cache_keys().0.is_empty());
+}
+
+/// 字の色：書式の塗り・輪郭が字形の並びの塗り・線になり、傍線も字の塗りで引く。同じ色は色の表に一つ。色を
+/// 使わない文書の色の表は空。色が変われば差分に出る。独自の色空間は言い換えの関数で外典を作り、正典は指定のまま。
+#[test]
+fn colored_text() {
+    use crate::{Color, DisplayItem, Fill, Stroke};
+    let Some(f) = fonts() else { return };
+    let red = Color::Srgb { r: Scaled::ONE, g: Scaled(0), b: Scaled(0) };
+    let hsv = Color::Custom { space: "x-hsv".into(), components: vec![Scaled(0)], fallback: None };
+    let styled = |t: &str, fill: Option<Color>, stroke: bool, side: bool| {
+        let mut i = text(t);
+        i.style.fill = fill.map(Fill::new);
+        if stroke {
+            i.style.stroke = Some(Stroke::new(red.clone(), Length::Abs(Sp(65536 / 4))));
+        }
+        if side {
+            i.style.side_line = Some(crate::LineStyle::Solid);
+        }
+        i
+    };
+    let doc = |inlines: Vec<Inline>| Document {
+        settings: settings(f.clone(), Direction::Yoko, 20),
+        counters: vec![],
+        blocks: vec![Block::Paragraph(para_of(inlines))],
+    };
+    let colored = doc(vec![
+        styled("赤", Some(red.clone()), false, true),
+        styled("黒", None, true, false),
+        styled("朱", Some(red.clone()), false, false),
+        styled("独", Some(hsv.clone()), false, false),
+    ]);
+    let mut e = Engine::new();
+    e.set_custom_colors(|space, _| (space == "x-hsv").then(|| Color::Gray(Scaled(32768))));
+    let l = e.layout(&colored, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    // 赤（塗りと線）と独自の色空間の二つ。
+    assert_eq!(l.colors.len(), 2, "{:?}", l.colors);
+    assert_eq!(l.colors[0].canon, red);
+    assert_eq!(l.colors[1].canon, hsv);
+    assert_eq!(l.colors[1].apocrypha.gray, Scaled(32768));
+    let runs: Vec<&crate::GlyphRun> =
+        l.pages[0].all_items().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None }).collect();
+    let run_of = |t: &str| *runs.iter().find(|r| r.text.contains(t)).unwrap();
+    let red_paint = run_of("赤").fill.expect("赤の塗り");
+    assert_eq!(red_paint.color.0, 0);
+    assert_eq!(run_of("朱").fill, Some(red_paint));
+    assert_eq!(run_of("黒").fill, None);
+    assert_eq!(run_of("黒").stroke, Some((red_paint, Sp(65536 / 4))));
+    assert_eq!(run_of("独").fill.map(|p| p.color.0), Some(1));
+    // 傍線は字の塗りで引く。
+    let rule = l.pages[0].all_items().find_map(|i| if let DisplayItem::Rule(r) = i { Some(*r) } else { None });
+    assert_eq!(rule.expect("傍線").fill, Some(red_paint));
+    // 言い換えの関数がなければ黒にして知らせる。
+    let plain_engine = Engine::new().layout(&colored, Mode::Preview { focus: None });
+    assert_eq!(plain_engine.colors[1].apocrypha, crate::Apocrypha::from_color(&Color::BLACK).unwrap());
+    assert!(
+        plain_engine.diagnostics.iter().any(|d| d.message == crate::Message::ColorUnresolved { space: "x-hsv".into() })
+    );
+    // 色を使わない文書の色の表は空。色が変われば差分に出る。
+    let plain = Engine::new().layout(&doc(vec![text("赤黒朱独")]), Mode::Preview { focus: None });
+    assert!(plain.colors.is_empty());
+    assert!(l.diff(&plain).colors_changed);
+    assert!(!l.diff(&l).colors_changed);
 }

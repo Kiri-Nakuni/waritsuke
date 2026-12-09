@@ -155,6 +155,7 @@ impl PagePaint {
 /// `regions` ならページの領域も描く。
 pub fn page_paint(
     page: &Page,
+    colors: &[waritsuke_core::ColorEntry],
     mode: ScaleMode,
     zoom: f64,
     (w, h): (f64, f64),
@@ -162,17 +163,17 @@ pub fn page_paint(
     regions: bool,
 ) -> PagePaint {
     let (scale, x, y) = placement(page, mode, zoom, w, h);
-    let (runs, mut glyphs) = page_runs(page, scale);
+    let (runs, mut glyphs) = page_runs(page, colors, scale);
     for g in &mut glyphs {
         g.x += x;
         g.y += y;
     }
-    let mut rules = page_rules(page, scale);
-    for r in rules.chunks_mut(4) {
+    let mut rules = page_rules(page, colors, scale);
+    for r in rules.chunks_mut(5) {
         r[0] += x;
         r[1] += y;
     }
-    let waves = page_waves(page, scale, (x, y));
+    let waves = page_waves(page, colors, scale, (x, y));
     let (mut under, mut over) = page_objects(page, scale, base);
     for o in under.iter_mut().chain(&mut over) {
         o.x += x;

@@ -232,9 +232,10 @@ impl qobject::TypesetDocument {
         regions: bool,
     ) {
         let Some(page) = self.page(page) else { return };
+        let colors = self.preview.layout.as_ref().map_or(&[][..], |l| &l.colors[..]);
         let mode = ScaleMode::parse(&String::from(scale_mode));
         let base = crate::preview::object_base(&String::from(&self.file), &String::from(&self.base_dir));
-        let painted = page_paint(page, mode, zoom, (width, height), &base, regions);
+        let painted = page_paint(page, colors, mode, zoom, (width, height), &base, regions);
         // SAFETY: 呼び出し側の約束（描画中の有効な QPainter）。
         unsafe {
             painted.paint(painter);

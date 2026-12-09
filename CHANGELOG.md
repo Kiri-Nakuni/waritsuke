@@ -7,6 +7,19 @@
 
 ### 追加
 
+- 字の色：`InlineStyle::fill`・`stroke`（`Fill`・`Stroke`、不透明度は塗り・線の側に持つ）。色は指定のまま
+  （正典）と、組版が作る正規の形（外典 `Apocrypha`：灰・sRGB・CMYK・XYZ(D50)）の組で、`Layout::colors` の色の表に
+  一つずつ置き、表示リストの字形の並び・罫・波線は `Paint` で表の番号を指す。傍線・取り消し線・波線とダッシュの
+  間の罫は字の塗りで引く。色を使わない文書の結果は変わらない。`LayoutDiff::colors_changed`。
+- 独自の色空間 `Color::Custom` の言い換え `Engine::set_custom_colors`。代わりの色は入れ子でもたどり、どこでも
+  作れなければ黒にして `Message::ColorUnresolved` で知らせる。
+- SVG と Qt の描画が字・罫・波線の色と不透明度、字の輪郭の線を描く。
+
+### 変更（互換を壊す）
+
+- `InlineStyle`・`ParagraphStyle` と、表示リストの `Layout`・`Page`・`GlyphRun`・`PositionedGlyph`・
+  `PlacedObject`・`Wave` を `non_exhaustive` にした。`DisplayItem::Rule` は `RuleItem`（矩形と塗り）を持つ。
+
 - 原稿順のカウンタ、親を進めたときの従属カウンタのリセット、ラベルによる番号の前方・後方参照。
 - ブロックの外部オブジェクトに段落のキャプションを付けられる。浮動体と一緒に移動し、回り込みの行取りにも含める。キャプションの脚注は本文の脚注と同じ注領域に置く。
   ページなしのモードでもブロックの外部オブジェクトの行方向の揃えを反映する。

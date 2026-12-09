@@ -717,18 +717,22 @@ fn inline_styles() {
     let styles: Vec<(&InlineKind, &InlineStyle)> = p.inlines.iter().map(|i| (&i.kind, &i.style)).collect();
     assert_eq!(styles.len(), 5, "{styles:?}");
     assert_eq!(styles[0].1, &InlineStyle::default());
-    assert_eq!(styles[1], (&t("い"), &InlineStyle { weight: FontWeight::BOLD, ..Default::default() }));
-    assert_eq!(styles[2].1, &InlineStyle { weight: FontWeight::BOLD, shape: FontShape::Italic, ..Default::default() });
+    let style = |f: &dyn Fn(&mut InlineStyle)| {
+        let mut s = InlineStyle::default();
+        f(&mut s);
+        s
+    };
+    assert_eq!(styles[1], (&t("い"), &style(&|s| s.weight = FontWeight::BOLD)));
+    assert_eq!(styles[2].1, &style(&|s| (s.weight, s.shape) = (FontWeight::BOLD, FontShape::Italic)));
     assert_eq!(styles[3], (&t("う"), &InlineStyle::default()));
     assert!(matches!(styles[4].0, InlineKind::Ruby(_)));
     assert_eq!(
         styles[4].1,
-        &InlineStyle {
-            family: "sans".into(),
-            size: Scaled(65536 * 3 / 2),
-            raise: Length::Abs(Sp(65536)),
-            ..Default::default()
-        }
+        &style(&|s| {
+            s.family = "sans".into();
+            s.size = Scaled(65536 * 3 / 2);
+            s.raise = Length::Abs(Sp(65536));
+        })
     );
     let d = doc(&format!("{FRONT}\\textgt{{あ\\textmc{{い}}}}\\raise{{1pt}}{{\\raise{{1pt}}{{E}}}}"));
     let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
@@ -777,9 +781,12 @@ fn heading_levels_and_faces() {
     // 階層の既定の書体が、見出しの文字列の書体になる。中の命令はその上に重ねる。
     let h = heading("\\heading{}見出し\\textmc{本文体}");
     assert_eq!(h.lines, 4);
-    let gothic = InlineStyle { family: "gothic".into(), weight: FontWeight::BOLD, ..Default::default() };
+    let mut gothic = InlineStyle::default();
+    (gothic.family, gothic.weight) = ("gothic".into(), FontWeight::BOLD);
     assert_eq!(h.paragraph.inlines[0].style, gothic);
-    assert_eq!(h.paragraph.inlines[1].style, InlineStyle { family: String::new(), ..gothic.clone() });
+    let mut plain = gothic.clone();
+    plain.family = String::new();
+    assert_eq!(h.paragraph.inlines[1].style, plain);
     // `\heading` の引数で上書きする。
     let h = heading("\\heading{level=1, family=rm, lines=2}見出し");
     assert_eq!((h.lines, h.paragraph.inlines[0].style.family.as_str()), (2, ""));

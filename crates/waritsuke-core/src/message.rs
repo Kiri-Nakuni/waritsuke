@@ -72,6 +72,8 @@ pub enum Message {
     CounterLabelDuplicate { label: String },
     /// カウンタの参照先がない。
     CounterLabelMissing { label: String },
+    /// 独自の色空間の色を言い換えられず、代わりの色もない（黒で描く）。
+    ColorUnresolved { space: String },
 }
 
 /// 書体の求め（[`Message::FaceMissing`]）。
@@ -177,6 +179,9 @@ impl fmt::Display for Message {
             CounterCycle { name } => write!(f, "カウンタ `{name}` の親が循環している"),
             CounterLabelDuplicate { label } => write!(f, "カウンタのラベル `{label}` が重複している"),
             CounterLabelMissing { label } => write!(f, "カウンタの参照先 `{label}` がない"),
+            ColorUnresolved { space } => {
+                write!(f, "色空間 `{space}` の色を言い換えられず、代わりの色もない（黒で描く）")
+            }
         }
     }
 }

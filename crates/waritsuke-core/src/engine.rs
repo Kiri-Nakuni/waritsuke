@@ -59,6 +59,8 @@ pub struct Engine {
     /// 文書全体最適化の罰（作るときに決める）。
     penalties: crate::CompilePenalties,
     relayout: crate::Relayout,
+    /// 独自の色空間の言い換え（[`Engine::set_custom_colors`]）。
+    custom_colors: Option<Box<crate::color::CustomColors>>,
 }
 
 /// 書き出したキャッシュのヘッダー（[`Engine::save_cache`]）。
@@ -109,6 +111,16 @@ impl Engine {
     /// ページ参照・位置に依存する文言の組み直しの打ち切り方を `relayout` にする（[`Engine::layout_with`]）。
     pub fn set_relayout(&mut self, relayout: crate::Relayout) {
         self.relayout = relayout;
+    }
+
+    /// 独自の色空間の色（[`crate::Color::Custom`] の `space` と `components`）を、正典の色に言い換える関数を決める。
+    /// 外典（[`crate::Apocrypha`]）は言い換えた色から作り、色の表の正典は指定のまま残す。`None` か `Custom` を
+    /// 返したら、`Custom` の代わりの色から作る。関数を替えても段落は組み直さない（色は行の切れ目を変えない）。
+    pub fn set_custom_colors(
+        &mut self,
+        f: impl Fn(&str, &[crate::Scaled]) -> Option<crate::Color> + Send + Sync + 'static,
+    ) {
+        self.custom_colors = Some(Box::new(f));
     }
 
     /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
@@ -268,7 +280,7 @@ impl Engine {
         // この文書で使わないフォントを捨てる。
         self.faces.retain(|id, _| fonts.iter().any(|f| f.id() == *id));
         if !diagnostics.is_empty() {
-            return Layout { pages: vec![], fonts, diagnostics, anchors: Vec::new() };
+            return Layout { pages: vec![], fonts, diagnostics, anchors: Vec::new(), colors: Vec::new() };
         }
         let faces = Fonts::new(&s.fonts, &self.faces);
         let latin = faces.latin();
@@ -1092,7 +1104,19 @@ impl Engine {
 
         // 表示リストを作る。
         let pitch = geometry.block_extent(2) - geometry.ja_size();
-        let emit = Emit { direction: s.direction, connect_dashes: s.rules.connect_dashes, fonts: &faces, pitch };
+        let palette = std::cell::RefCell::new(crate::color::Palette::default());
+        let resolve_width = |l| para::resolve_length(l, geometry.ja_size(), s.font_size, latin_ex);
+        let emit = Emit {
+            direction: s.direction,
+            connect_dashes: s.rules.connect_dashes,
+            fonts: &faces,
+            pitch,
+            colors: Some(crate::engine::EmitColors {
+                palette: &palette,
+                custom: self.custom_colors.as_deref(),
+                resolve: &resolve_width,
+            }),
+        };
         // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
         let mut named: HashMap<&str, (usize, Rect)> = HashMap::new();
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
@@ -1348,7 +1372,7 @@ impl Engine {
                 Direction::Yoko => Rect { x, y, width: len, height: thick },
                 Direction::Tate => Rect { x: y - thick, y: x, width: thick, height: len },
             };
-            items_of[page].push(DisplayItem::Rule(rect));
+            items_of[page].push(DisplayItem::Rule(crate::RuleItem::new(rect, None)));
         }
         for l in &paginated.foot_lines {
             let (pi, set) = match &foot_tight[l.note] {
@@ -1509,7 +1533,13 @@ impl Engine {
             }
             pages.push(Page { width, height, items, decorations, place, folio, regions });
         }
-        Layout { pages, fonts, diagnostics, anchors }
+        let (colors, unresolved) = palette.take().finish();
+        diagnostics.extend(unresolved.into_iter().map(|space| Diagnostic {
+            kind: DiagnosticKind::Input,
+            source: SourceSpan::default(),
+            message: crate::Message::ColorUnresolved { space },
+        }));
+        Layout { pages, fonts, diagnostics, anchors, colors }
     }
 }
 
@@ -2174,6 +2204,7 @@ struct LineSpan {
     from: Sp,
     to: Sp,
     style: crate::LineStyle,
+    fill: Option<crate::Paint>,
     /// 縦組で回した欧文の傍線（字の下、つまり行の左に引く）。
     rotated: bool,
 }
@@ -2187,9 +2218,29 @@ pub(crate) struct Emit<'a> {
     pub fonts: &'a Fonts<'a>,
     /// 基本版面の行送り（何行かを取るインラインの外部オブジェクトの大きさ）。
     pub pitch: Sp,
+    /// 色（書式の `fill`・`stroke`）を使うなら、色の表と、独自の色空間の言い換えと、線の太さの解決。`None` なら
+    /// 色を付けない（ページの飾りの字）。
+    pub colors: Option<EmitColors<'a>>,
+}
+
+/// 行の字形に色を付けるのに要るもの（[`Emit::colors`]）。
+pub(crate) struct EmitColors<'a> {
+    pub palette: &'a std::cell::RefCell<crate::color::Palette>,
+    pub custom: Option<&'a crate::color::CustomColors>,
+    /// 線の太さを本文の字の大きさで解決する。
+    pub resolve: &'a dyn Fn(crate::Length) -> Sp,
 }
 
 impl Emit<'_> {
+    /// 書式の字の塗りと輪郭の線。
+    fn paints(&self, style: &crate::InlineStyle) -> (Option<crate::Paint>, Option<(crate::Paint, Sp)>) {
+        let Some(c) = &self.colors else { return (None, None) };
+        let mut palette = c.palette.borrow_mut();
+        let fill = style.fill.as_ref().map(|f| palette.fill(f, c.custom));
+        let stroke = style.stroke.as_ref().map(|s| palette.stroke(s, (c.resolve)(s.width), c.custom));
+        (fill, stroke)
+    }
+
     /// 行の傍線・打ち消し線（[`crate::InlineStyle::side_line`]・`strike`）を引く。続く要素が同じ線なら一本に
     /// つなぐ。太さは字の大きさの 1/20、波線の振幅は字の大きさの 1/20、一周期は字の大きさの 1/4。傍線は字の枠
     /// （横組は下、縦組は右。縦組で回した欧文は、字の下にあたる左）から字の大きさの 1/10 離す。
@@ -2208,9 +2259,11 @@ impl Emit<'_> {
             for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
                 let (from, to) = (set.positions[n], set.positions[n] + u.width);
                 let rotated = u.glyphs.clone().next().is_some_and(|gi| para.glyphs[gi as usize].rotated);
-                match (pick(&p.inlines[u.inline as usize].style), &mut open) {
-                    (Some(style), Some(o)) if o.style == style && o.rotated == rotated => o.to = to,
-                    (Some(style), _) => out.extend(open.replace(LineSpan { from, to, style, rotated })),
+                let inline_style = &p.inlines[u.inline as usize].style;
+                let fill = self.paints(inline_style).0;
+                match (pick(inline_style), &mut open) {
+                    (Some(style), Some(o)) if o.style == style && o.rotated == rotated && o.fill == fill => o.to = to,
+                    (Some(style), _) => out.extend(open.replace(LineSpan { from, to, style, fill, rotated })),
                     (None, _) => out.extend(open.take()),
                 }
             }
@@ -2234,10 +2287,13 @@ impl Emit<'_> {
                     Direction::Tate => Rect { x: center + offset - half, y: a, width: half + half, height: len },
                 };
                 items.push(match l.style {
-                    crate::LineStyle::Wavy => {
-                        DisplayItem::Wave(crate::Wave { rect, thickness: thick, wavelength: Sp(size.0 / 4) })
-                    }
-                    _ => DisplayItem::Rule(rect),
+                    crate::LineStyle::Wavy => DisplayItem::Wave(crate::Wave {
+                        rect,
+                        thickness: thick,
+                        wavelength: Sp(size.0 / 4),
+                        stroke: l.fill,
+                    }),
+                    _ => DisplayItem::Rule(crate::RuleItem::new(rect, l.fill)),
                 });
             }
         }
@@ -2271,7 +2327,10 @@ impl Emit<'_> {
             match leader {
                 para::LeaderFill::Glyphs { glyphs, inline, .. } => {
                     let Some(g0) = glyphs.clone().next().map(|gi| &para.glyphs[gi as usize]) else { continue };
+                    let (paint, stroke) = self.paints(&p.inlines[*inline as usize].style);
                     let mut run = GlyphRun {
+                        fill: paint,
+                        stroke,
                         font: self.fonts.id(g0.face),
                         size: g0.size,
                         rotation: if g0.rotated { Rotation::Clockwise90 } else { Rotation::Upright },
@@ -2394,6 +2453,7 @@ impl Emit<'_> {
         let mut rules = Vec::new();
         for (pos, inline, glyph_range) in boxes {
             let source = p.inlines[inline as usize].source;
+            let (fill, stroke) = self.paints(&p.inlines[inline as usize].style);
             for gi in glyph_range {
                 let g = &para.glyphs[gi as usize];
                 let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
@@ -2413,6 +2473,8 @@ impl Emit<'_> {
                         && r.y_scale == g.y_scale
                         && r.role == g.role
                         && r.source == source
+                        && r.fill == fill
+                        && r.stroke == stroke
                 };
                 let found = if g.role == RunRole::Text {
                     last_text.filter(|&k| fits(&open[k]))
@@ -2430,6 +2492,8 @@ impl Emit<'_> {
                         text: String::new(),
                         role: g.role,
                         source,
+                        fill,
+                        stroke,
                     });
                     open.len() - 1
                 });
@@ -2454,7 +2518,7 @@ impl Emit<'_> {
                             }
                         });
                     if let (Some(prev), Some(cur)) = (dash, ink) {
-                        rules.extend(dash_join(prev, cur, self.direction, g.size));
+                        rules.extend(dash_join(prev, cur, self.direction, g.size).map(|r| (r, fill)));
                     }
                     dash = ink;
                 }
@@ -2468,7 +2532,7 @@ impl Emit<'_> {
             }
         }
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
-        items.extend(rules.into_iter().map(DisplayItem::Rule));
+        items.extend(rules.into_iter().map(|(r, fill)| DisplayItem::Rule(crate::RuleItem::new(r, fill))));
         self.text_lines(para, p, set, (origin, center), ja_size, items);
         self.leaders(para, p, set, (origin, center), ja_size, items);
         // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、

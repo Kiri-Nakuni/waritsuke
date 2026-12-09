@@ -19,8 +19,9 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
 // ページの地（白い矩形）を描く。
 void paint_paper(QPainter* painter, double x, double y, double width, double height);
 
-// 罫（黒く塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ を続けた列。
+// 罫（塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ, 色（0xAARRGGBB）を続けた列。
 void paint_rules(QPainter* painter, rust::Slice<const double> rects);
+// 波線を描く。`lines` は線ごとに、色（0xAARRGGBB）、太さ、点の数 n、px の点 x, y を n 個、を続けた列。
 void paint_waves(QPainter* painter, rust::Slice<const double> lines);
 
 // 選んだ字形を示す色の矩形を描く。`rects` は px の x, y, 幅, 高さ を続けた列。

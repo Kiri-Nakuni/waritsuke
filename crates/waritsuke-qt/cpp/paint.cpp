@@ -9,6 +9,8 @@
 #include <QtGui/QFont>
 #include <QtGui/QImage>
 #include <QtCore/QtMath>
+#include <algorithm>
+#include <cmath>
 #include <QtGui/QPen>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
@@ -56,8 +58,9 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data)
 
 void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs)
 {
-    painter->setPen(Qt::black);
     for (const PaintRun& r : runs) {
+        const QColor fill = QColor::fromRgba(r.fill);
+        painter->setPen(fill);
         QRawFont raw = sized(r.font, r.size);
         if (!raw.isValid()) {
             continue;
@@ -93,11 +96,23 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
             painter->save();
             painter->setRenderHint(QPainter::Antialiasing);
             for (qsizetype k = 0; k < ids.size(); ++k) {
-                painter->fillPath(raw.pathForGlyph(ids[k]).translated(positions[k]), Qt::black);
+                painter->fillPath(raw.pathForGlyph(ids[k]).translated(positions[k]), fill);
             }
             painter->restore();
         } else {
             painter->drawGlyphRun(QPointF(0, 0), run);
+        }
+        // 字の輪郭の線（太さは伸縮する前の座標系の px）。
+        if (r.stroke_width > 0.0) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            const double grow = std::max(std::abs(r.x_scale), std::abs(r.y_scale));
+            painter->setPen(QPen(QColor::fromRgba(r.stroke), r.stroke_width / (grow > 0.0 ? grow : 1.0)));
+            painter->setBrush(Qt::NoBrush);
+            for (qsizetype k = 0; k < ids.size(); ++k) {
+                painter->drawPath(raw.pathForGlyph(ids[k]).translated(positions[k]));
+            }
+            painter->restore();
         }
         if (transformed) {
             painter->restore();
@@ -112,18 +127,20 @@ void paint_paper(QPainter* painter, double x, double y, double width, double hei
 
 void paint_rules(QPainter* painter, rust::Slice<const double> rects)
 {
-    for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
-        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), Qt::black);
+    for (std::size_t i = 0; i + 4 < rects.size(); i += 5) {
+        const QColor color = QColor::fromRgba(static_cast<QRgb>(rects[i + 4]));
+        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), color);
     }
 }
 
 void paint_waves(QPainter* painter, rust::Slice<const double> lines)
 {
     painter->save();
-    for (std::size_t i = 0; i + 1 < lines.size();) {
-        const double width = lines[i];
-        const auto n = static_cast<std::size_t>(lines[i + 1]);
-        i += 2;
+    for (std::size_t i = 0; i + 2 < lines.size();) {
+        const QColor color = QColor::fromRgba(static_cast<QRgb>(lines[i]));
+        const double width = lines[i + 1];
+        const auto n = static_cast<std::size_t>(lines[i + 2]);
+        i += 3;
         if (i + 2 * n > lines.size()) {
             break;
         }
@@ -137,7 +154,7 @@ void paint_waves(QPainter* painter, rust::Slice<const double> lines)
             }
         }
         i += 2 * n;
-        painter->setPen(QPen(Qt::black, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter->setPen(QPen(color, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(path);
     }

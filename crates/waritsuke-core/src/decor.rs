@@ -273,7 +273,7 @@ impl<'a> Canvas<'a> {
     /// 塗りつぶした矩形（罫・下線など）を足す。
     pub fn rule(&mut self, rect: Rect) {
         let Rect { x, y, width, height } = rect;
-        self.items.push(DisplayItem::Rule(Rect { x, y, width, height }));
+        self.items.push(DisplayItem::Rule(crate::RuleItem::new(Rect { x, y, width, height }, None)));
     }
 
     /// 長さを、本文の字の大きさで解決する（`zw` は基本版面の和文の字の大きさ）。
@@ -331,6 +331,7 @@ impl<'a> Canvas<'a> {
             connect_dashes: self.s.rules.connect_dashes,
             fonts: self.fonts,
             pitch: text.ja_size,
+            colors: None,
         };
         emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
     }

@@ -1527,9 +1527,14 @@ impl Builder {
         self.pending_ws = None;
         self.last_char = None;
         let heading = self.heading.take();
-        let base = heading
-            .as_ref()
-            .map_or_else(|| ParagraphStyle { align: self.align, ..ParagraphStyle::default() }, |(_, h)| h.style);
+        let base = heading.as_ref().map_or_else(
+            || {
+                let mut s = ParagraphStyle::default();
+                s.align = self.align;
+                s
+            },
+            |(_, h)| h.style,
+        );
         // `\para` の引数は読んだときに確かめてある。
         let mut style = match self.style.take() {
             Some((_, arg)) => paragraph_style(&arg, base).unwrap_or(base),

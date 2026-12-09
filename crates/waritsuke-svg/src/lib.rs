@@ -54,9 +54,11 @@ pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href
         .unwrap();
     writeln!(s, r#"<rect width="{w}" height="{h}" fill="white" stroke="gray" stroke-width="0.5"/>"#).unwrap();
     for item in page.all_items() {
-        if let DisplayItem::Rule(r) = item {
+        if let DisplayItem::Rule(rule) = item {
+            let r = rule.rect;
             let (x, y, rw, rh) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));
-            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();
+            let fill = paint_attr(layout, "fill", rule.fill, None);
+            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"{fill}/>"#).unwrap();
             continue;
         }
         if let DisplayItem::Wave(w) = item {
@@ -64,8 +66,9 @@ pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href
                 w.centerline().iter().map(|&(x, y)| format!("{:.3},{:.3}", pt(x), pt(y))).collect();
             writeln!(
                 s,
-                r#"<polyline points="{}" fill="none" stroke="black" stroke-width="{:.3}"/>"#,
+                r#"<polyline points="{}" fill="none"{} stroke-width="{:.3}"/>"#,
                 points.join(" "),
+                paint_attr(layout, "stroke", w.stroke, Some("black")),
                 pt(w.thickness)
             )
             .unwrap();
@@ -103,6 +106,20 @@ pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href
             continue;
         }
         let DisplayItem::Glyphs(run) = item else { continue };
+        // 字の塗りと輪郭の線は、並びごとに一つの `g` に付ける（線の太さは字形の座標系に掛かる前の pt）。
+        let fill = paint_attr(layout, "fill", run.fill, None);
+        let stroke = run.stroke.map_or(String::new(), |(p, w)| {
+            format!(
+                r#"{} stroke-width="{:.3}" vector-effect="non-scaling-stroke""#,
+                paint_attr(layout, "stroke", Some(p), None),
+                pt(w)
+            )
+        });
+        // 色のない並び（既定の黒）は、これまでどおり `g` で包まない。
+        let group = !fill.is_empty() || !stroke.is_empty();
+        if group {
+            writeln!(s, "<g{fill}{stroke}>").unwrap();
+        }
         for g in &run.glyphs {
             let (path, upem) = outlines.path(layout, run.font, g.id);
             if path.is_empty() {
@@ -120,9 +137,27 @@ pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href
             let (e, f) = (pt(g.x), pt(g.y));
             writeln!(s, r#"<path transform="matrix({a:.6} {b:.6} {c:.6} {d:.6} {e:.3} {f:.3})" d="{path}"/>"#).unwrap();
         }
+        if group {
+            s.push_str("</g>\n");
+        }
     }
     s.push_str("</svg>\n");
     s
+}
+
+/// 塗り・線の属性（外典の sRGB と不透明度）。`None` なら `default` の色（`None` なら属性を書かない。SVG の既定の
+/// 塗りは黒）。
+fn paint_attr(layout: &Layout, attr: &str, paint: Option<waritsuke_core::Paint>, default: Option<&str>) -> String {
+    let Some(p) = paint else {
+        return default.map_or(String::new(), |c| format!(r#" {attr}="{c}""#));
+    };
+    let byte = |v: i32| i64::from(v).clamp(0, 65536) * 255 / 65536;
+    let [r, g, b] = layout.colors.get(p.color.0 as usize).map_or([0; 3], |c| c.apocrypha.srgb.map(|v| v.0));
+    let mut out = format!(r##" {attr}="#{:02x}{:02x}{:02x}""##, byte(r), byte(g), byte(b));
+    if p.alpha.0 < 65536 {
+        write!(out, r#" {attr}-opacity="{:.4}""#, f64::from(p.alpha.0.max(0)) / 65536.0).unwrap();
+    }
+    out
 }
 
 /// XML の属性値・文字データの特殊文字を参照にする。

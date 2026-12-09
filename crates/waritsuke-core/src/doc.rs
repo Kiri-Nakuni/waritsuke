@@ -795,6 +795,7 @@ pub enum Leader {
 
 /// 段落の整形（JLReq §3.5）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub struct ParagraphStyle {
     /// そろえ（§3.5.3）。
     pub align: Align,
@@ -894,6 +895,7 @@ impl Inline {
 ///
 /// 大きさと位置を変えても、行送りと行取りは変えない（行が隣の行に掛かれば診断を返す）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct InlineStyle {
     /// ファミリーの名前。`""` は文書の主のフォント（[`crate::FontSet::ja`]・`latin`）のファミリー。
     pub family: String,
@@ -911,6 +913,11 @@ pub struct InlineStyle {
     pub side_line: Option<LineStyle>,
     /// 打ち消し線（字の中央を通す線）。続く要素が同じ線なら、間も続けて引く。
     pub strike: Option<LineStyle>,
+    /// 字の塗り（`None` は不透明の黒）。字に付く飾り（傍線・打ち消し線、続けたダッシュの間の罫、ルビ、圏点）も
+    /// この色で描く。
+    pub fill: Option<crate::Fill>,
+    /// 字の輪郭の線（`None` は引かない）。太さは本文の字の大きさで解決する。
+    pub stroke: Option<crate::Stroke>,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -935,6 +942,8 @@ impl Default for InlineStyle {
             no_break: false,
             side_line: None,
             strike: None,
+            fill: None,
+            stroke: None,
         }
     }
 }

@@ -9,6 +9,7 @@ use crate::settings::FolioStyle;
 
 /// 組版の結果。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Layout {
     pub pages: Vec<Page>,
     /// 文書の設定のフォント（[`crate::FontSet`] の全部。表示リストで使ったかによらず、重複は除く）。表示リストが
@@ -18,6 +19,8 @@ pub struct Layout {
     /// アンカー（[`crate::InlineKind::Anchor`]）と名前の付いた外部オブジェクトの、置かれたページ（文書の順。同じ名前は
     /// 最初のもの）。
     pub anchors: Vec<AnchorPlace>,
+    /// 色の表（[`crate::Paint::color`] の番号で引く）。文書の中で最初に使った順。色を使わない文書では空。
+    pub colors: Vec<crate::ColorEntry>,
 }
 
 /// アンカーの置かれたページ。
@@ -55,6 +58,7 @@ impl Layout {
             changed,
             new_fonts,
             diagnostics_changed: self.diagnostics != previous.diagnostics,
+            colors_changed: self.colors != previous.colors,
         }
     }
 }
@@ -71,11 +75,14 @@ pub struct LayoutDiff {
     pub new_fonts: Vec<FontId>,
     /// 診断が変わったか。
     pub diagnostics_changed: bool,
+    /// 色の表（[`Layout::colors`]）が変わったか。変われば、番号の指す色が変わるので全ページを描き直す。
+    pub colors_changed: bool,
 }
 
 /// ページ。ページなしのモードでは、一定の行数ごとの区画（区画の間に空きはない）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Page {
     pub width: Sp,
     pub height: Sp,
@@ -120,6 +127,8 @@ impl Page {
                     r.text.hash(&mut h);
                     r.role.hash(&mut h);
                     r.source.hash(&mut h);
+                    r.fill.hash(&mut h);
+                    r.stroke.hash(&mut h);
                 }
                 DisplayItem::Rule(r) => r.hash(&mut h),
                 DisplayItem::Wave(w) => w.hash(&mut h),
@@ -252,7 +261,7 @@ pub enum DisplayItem {
     Glyphs(GlyphRun),
     /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
     /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
-    Rule(Rect),
+    Rule(RuleItem),
     /// 外部オブジェクト（[`crate::Object`]）。
     Object(PlacedObject),
     /// 波線（傍線・打ち消し線、[`crate::LineStyle::Wavy`]）。
@@ -263,10 +272,13 @@ pub enum DisplayItem {
 /// 一周期の長さは `wavelength`。波の振幅は、短い方の辺から太さを引いた長さの半分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Wave {
     pub rect: Rect,
     pub thickness: Sp,
     pub wavelength: Sp,
+    /// 線の色（`None` は不透明の黒）。
+    pub stroke: Option<crate::Paint>,
 }
 
 impl Wave {
@@ -292,6 +304,7 @@ impl Wave {
 /// 置いた外部オブジェクト。中身を `rect` に収めて描くのは表示の層。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PlacedObject {
     pub key: String,
     pub alt: String,
@@ -317,6 +330,7 @@ pub struct Rect {
 /// 同じフォント・大きさ・向きの字形の並び。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct GlyphRun {
     pub font: FontId,
     /// 字の大きさ（em の大きさ）。
@@ -333,6 +347,26 @@ pub struct GlyphRun {
     pub role: RunRole,
     /// この字形の並びを作った原稿の範囲。
     pub source: SourceSpan,
+    /// 字の塗り（`None` は不透明の黒）。
+    pub fill: Option<crate::Paint>,
+    /// 字の輪郭の線と太さ（`None` は引かない）。
+    pub stroke: Option<(crate::Paint, Sp)>,
+}
+
+/// 塗りつぶした矩形（罫、[`DisplayItem::Rule`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct RuleItem {
+    pub rect: Rect,
+    /// 塗り（`None` は不透明の黒）。
+    pub fill: Option<crate::Paint>,
+}
+
+impl RuleItem {
+    pub(crate) fn new(rect: Rect, fill: Option<crate::Paint>) -> RuleItem {
+        RuleItem { rect, fill }
+    }
 }
 
 impl GlyphRun {
@@ -389,6 +423,7 @@ pub enum Rotation {
 /// 字形とその原点（基準線上の水平の原点）の、ページの中の位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PositionedGlyph {
     pub id: u32,
     pub x: Sp,

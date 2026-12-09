@@ -230,7 +230,8 @@ impl qobject::TypesetView {
         let Some(page) = usize::try_from(self.page).ok().and_then(|p| layout.pages.get(p)) else { return };
         let mode = ScaleMode::parse(&String::from(&self.scale_mode));
         let base = crate::preview::object_base(&String::from(&self.file), &String::from(&self.base_dir));
-        let painted = page_paint(page, mode, self.zoom, (self.width(), self.height()), &base, self.show_regions);
+        let painted =
+            page_paint(page, &layout.colors, mode, self.zoom, (self.width(), self.height()), &base, self.show_regions);
         // SAFETY: Qt が渡す描画中の QPainter で、この呼び出しの間だけ使う。
         unsafe {
             painted.paint(painter);

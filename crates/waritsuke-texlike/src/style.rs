@@ -146,18 +146,20 @@ impl StyleDelta {
 
     /// 既定の書体 `base` に当てる。
     pub fn apply(&self, base: &InlineStyle) -> InlineStyle {
-        InlineStyle {
-            family: self.family.clone().unwrap_or_else(|| base.family.clone()),
-            weight: self.weight.unwrap_or(base.weight),
-            width: self.width.unwrap_or(base.width),
-            shape: self.shape.unwrap_or(base.shape),
-            size: self.size.map_or(base.size, |s| mul(base.size, s)),
-            // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
-            raise: self.raise.unwrap_or(base.raise),
-            no_break: self.no_break || base.no_break,
-            side_line: self.side_line.unwrap_or(base.side_line),
-            strike: self.strike.unwrap_or(base.strike),
+        let mut s = base.clone();
+        if let Some(family) = &self.family {
+            s.family = family.clone();
         }
+        s.weight = self.weight.unwrap_or(base.weight);
+        s.width = self.width.unwrap_or(base.width);
+        s.shape = self.shape.unwrap_or(base.shape);
+        s.size = self.size.map_or(base.size, |k| mul(base.size, k));
+        // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
+        s.raise = self.raise.unwrap_or(base.raise);
+        s.no_break = self.no_break || base.no_break;
+        s.side_line = self.side_line.unwrap_or(base.side_line);
+        s.strike = self.strike.unwrap_or(base.strike);
+        s
     }
 }
 
