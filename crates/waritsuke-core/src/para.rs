@@ -2341,6 +2341,12 @@ impl Builder<'_> {
             let in_warichu = a.unit.warichu.is_some() && a.unit.warichu == b.unit.warichu;
             let sp = if in_warichu { &warichu_space } else { &space };
             let mut seam = self.seam(a, b, kern, spaces, sp, next, &mut glues);
+            // 書式の境目（下線を引いた要素の始まりなど）で続く欧文の字の間のカーニング。
+            if spaces == 0 && tabs == 0 && kern == Sp::ZERO && !forced {
+                let k = self.boundary_kern(a, b);
+                seam.mid.kern += k;
+                seam.before_end.kern += k;
+            }
             // 割注と本文の間の決まった空き（括弧で囲まないとき）。行の途中だけに取る。
             if let Some(gap) = warichu_gap
                 && a.unit.warichu != b.unit.warichu
@@ -2574,6 +2580,40 @@ impl Builder<'_> {
                 seams[u].before_end.kern += share;
             }
         }
+    }
+
+    /// 要素の境目で続く欧文の箱 `a`・`b` の、最後と最初の字の間のカーニング（同じフォント・大きさの本文の字が
+    /// 続き、合字にならないときだけ）。要素の中の箱の間は、整形で入れてあるので 0。
+    fn boundary_kern(&self, a: &Atom, b: &Atom) -> Sp {
+        let text = |g: &Glyph| g.role == RunRole::Text && !g.rotated;
+        let (Some(ga), Some(gb)) = (
+            self.glyphs[a.unit.glyphs.start as usize..a.unit.glyphs.end as usize].last(),
+            self.glyphs[b.unit.glyphs.start as usize..b.unit.glyphs.end as usize].first(),
+        ) else {
+            return Sp::ZERO;
+        };
+        if a.unit.inline == b.unit.inline
+            || a.disc.is_some()
+            || b.disc.is_some()
+            || !a.right.is_western()
+            || !b.left.is_western()
+            || !text(ga)
+            || !text(gb)
+            || ga.face != gb.face
+            || ga.size != gb.size
+            || (ga.x_scale, ga.y_scale) != (gb.x_scale, gb.y_scale)
+            || ga.block != gb.block
+        {
+            return Sp::ZERO;
+        }
+        let fonts = self.cx.fonts;
+        let shape = |t: &str| fonts.shape(t, Flow::Horizontal, false, ga.face);
+        let pair = shape(&format!("{}{}", a.last, b.first));
+        if pair.len() != 2 {
+            return Sp::ZERO;
+        }
+        let one = |c: char| fonts.advance(&shape(c.encode_utf8(&mut [0; 4])), ga.size);
+        fonts.advance(&pair, ga.size) - one(a.last) - one(b.first)
     }
 
     /// 欧文間隔（cl-26）のグルー：欧文のフォントの空白の幅。第 1 段階で四分まで詰め、二分まで空ける。

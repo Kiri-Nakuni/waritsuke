@@ -4556,3 +4556,22 @@ fn discretionary() {
         assert_eq!(texts(2, vec![text(word)]).len(), 2, "{word}");
     }
 }
+
+/// 書式の境目でも、続く欧文の字の間のカーニングを入れる（`A` と傍線を引いた `V`）。
+#[test]
+fn kerning_across_styles() {
+    use crate::{InlineStyle, LineStyle};
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let width = |p: &Para| {
+        p.units.iter().map(|u| u.width).sum::<Sp>()
+            + p.seams.iter().map(|s| p.glue(s.mid).natural + s.mid.kern).sum::<Sp>()
+    };
+    let plain = build(&s, &para_of(vec![text("AV")]));
+    let mut v = text("V");
+    v.style = InlineStyle { strike: Some(LineStyle::Solid), ..Default::default() };
+    let split = build(&s, &para_of(vec![text("A"), v]));
+    assert_eq!(split.units.len(), 2);
+    assert_eq!(width(&split), width(&plain));
+    assert!(split.seams[0].mid.kern < Sp::ZERO, "フォントに A・V のカーニングがある");
+}
