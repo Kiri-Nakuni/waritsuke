@@ -216,6 +216,10 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "disc" => {
             let option = read_option(sc)?;
+            let pre = read_arg(sc, false);
+            let post = read_arg(sc, false);
+            let nobreak = read_arg(sc, false);
+            let (pre, post, nobreak) = (pre?.pieces.concat(), post?.pieces.concat(), nobreak?.pieces.concat());
             let penalty = match option.as_deref().map(|o| o.trim()) {
                 None => None,
                 Some(o) => match o.strip_prefix("penalty").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')) {
@@ -227,10 +231,6 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     None => return Err(ParseError::new(at, sc.pos, "`\\disc` の選択肢は `penalty=…` だけ")),
                 },
             };
-            let pre = read_arg(sc, false);
-            let post = read_arg(sc, false);
-            let nobreak = read_arg(sc, false);
-            let (pre, post, nobreak) = (pre?.pieces.concat(), post?.pieces.concat(), nobreak?.pieces.concat());
             if [&pre, &post, &nobreak].iter().any(|t| t.contains(char::is_whitespace)) {
                 return Err(ParseError::new(at, sc.pos, "`\\disc` の文字列に空白は書けない"));
             }
