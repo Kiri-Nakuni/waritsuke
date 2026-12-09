@@ -857,6 +857,14 @@ fn jidori() {
     // 和字間隔は前だけを空ける：「甲　乙」を 6 字取り → 空きは甲と和字間隔の間に 3 字。
     let para = build(&s, &para_of(vec![j("甲\u{3000}乙", 6)]));
     assert_eq!((para.seams[0].mid.kern, para.seams[1].mid.kern), (Sp(em.0 * 3), Sp::ZERO));
+    // 欧文の語の中（ハイフネーションの位置）は空けない。
+    let mut s = s;
+    s.rules.hyphenate = true;
+    let para = build(&s, &para_of(vec![j("typesetting甲", 20)]));
+    assert!(para.units.len() > 2, "ハイフネーションの位置で分けてある");
+    let n = para.seams.len();
+    assert!(para.seams[..n - 1].iter().all(|s| s.mid.kern == Sp::ZERO));
+    assert!(para.seams[n - 1].mid.kern > Sp::ZERO);
 }
 
 /// 段落末尾処理（JLReq §3.5.4）：最終行が決めた字数に満たない改行を避ける（貪欲法・段落最適化とも）。
@@ -4452,4 +4460,41 @@ fn tab_kinsoku() {
     assert_ne!(y("甲"), y("乙"));
     assert_eq!(y("「"), y("戊"), "「「」を行末に置かない");
     assert_ne!(y("丁"), y("「"));
+}
+
+/// 結合文字は前の字と分けない（欧文の語の一部にする）。
+#[test]
+fn combining_mark() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 9);
+    s.rules.hyphenate = false;
+    let para = build(&s, &para_of(vec![text("Cafe\u{301}で")]));
+    assert_eq!(para.units.len(), 2, "「Café」と「で」");
+}
+
+/// 欧文の語の中のアポストロフィでは分けない。語の中のハイフンの後ろでは、ハイフンを足さずに改行してよい。
+#[test]
+fn apostrophe_and_hard_hyphen() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 9);
+    s.rules.hyphenate = false;
+    assert_eq!(build(&s, &para_of(vec![text("don\u{2019}t")])).units.len(), 1);
+    let para = build(&s, &para_of(vec![text("well-known")]));
+    assert_eq!(para.units.len(), 2, "「well-」と「known」");
+    assert!(para.seams[0].breakable && !para.seams[0].hyphen);
+    // 狭い行ではハイフンの後ろで改行し、ハイフンは足さない（字形は 10）。
+    let mut s = settings(f, Direction::Yoko, 2);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("well-known")]))] };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let glyphs: usize = l.pages[0]
+        .items
+        .iter()
+        .map(|i| match i {
+            crate::display::DisplayItem::Glyphs(r) => r.glyphs.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(glyphs, 10);
+    assert_ne!(glyph_of(&l, "w").2, glyph_of(&l, "k").2);
 }

@@ -449,8 +449,8 @@ struct Atom {
     last: char,
     /// 約物を半角の箱にしたときの、元の箱の幅と字形を動かした量（割注の括弧にするとき元に戻すため）。
     halved: Option<(Sp, Sp)>,
-    /// 欧文の語の途中のハイフネーションの位置が、この箱の後ろにある。
-    hyphen_after: bool,
+    /// この箱の後ろが、欧文の語の途中の改行してよい位置か。
+    break_after: WordBreak,
     /// 字取りの番号（`Builder::jidori` の番号）。
     jidori: Option<u32>,
 }
@@ -788,11 +788,15 @@ impl Builder<'_> {
     }
 
     fn text(&mut self, text: &str, idx: u32) {
-        // 和文の部分と欧文の部分に分ける。
+        // 和文の部分と欧文の部分に分ける。結合文字は前の字と一つの書記素なので、分けない（書記素の最初の字で決める）。
         let mut start = 0;
         let mut latin = None;
-        for (i, c) in text.char_indices() {
-            let is_latin = jlreq::classify(c).is_western();
+        for (i, g) in text.grapheme_indices(true) {
+            // 欧文の字に挟まれたアポストロフィ（`don’t`）は、閉じ括弧でなく語の一部。
+            let apostrophe = g == "\u{2019}"
+                && text[..i].chars().next_back().is_some_and(char::is_alphabetic)
+                && text[i + g.len()..].chars().next().is_some_and(char::is_alphabetic);
+            let is_latin = apostrophe || g.chars().next().is_some_and(|c| jlreq::classify(c).is_western());
             if latin.is_some_and(|l| l != is_latin) {
                 self.run(&text[start..i], latin.unwrap(), idx);
                 start = i;
@@ -843,6 +847,19 @@ impl Builder<'_> {
         } else {
             Vec::new()
         };
+        // 語の中のハイフン（`well-known`）の後ろでは、ハイフンを足さずに改行してよい。
+        let hard: Vec<usize> = word
+            .char_indices()
+            .filter(|&(i, c)| {
+                matches!(c, '-' | '\u{2010}')
+                    && word[..i].chars().next_back().is_some_and(char::is_alphabetic)
+                    && word[i + c.len_utf8()..].chars().next().is_some_and(char::is_alphabetic)
+            })
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        cuts.extend(&hard);
+        cuts.sort_unstable();
+        cuts.dedup();
         let after = |b: usize| if manual.contains(&b) { b + SHY.len_utf8() } else { b };
         cuts.retain(|&b| {
             let a = after(b);
@@ -864,7 +881,13 @@ impl Builder<'_> {
             );
             self.mark_chars(&word[text_from..end]);
             if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
-                a.hyphen_after = k < cuts.len();
+                a.break_after = if hard.contains(&end) {
+                    WordBreak::Plain
+                } else if k < cuts.len() {
+                    WordBreak::Hyphen
+                } else {
+                    WordBreak::None
+                };
             }
             from = to;
             text_from = after(end).min(word.len());
@@ -1301,7 +1324,7 @@ impl Builder<'_> {
             first: '\0',
             last: '\0',
             halved: None,
-            hyphen_after: false,
+            break_after: WordBreak::None,
             jidori: None,
         }));
     }
@@ -2361,7 +2384,11 @@ impl Builder<'_> {
                     let seam = &mut seams[u];
                     natural += glues.list[seam.mid.glue as usize].natural + seam.mid.kern;
                     // 和字間隔は、前だけを空ける（前と後ろの二か所で空けると空き過ぎる。JLReq §3.7.3）。
-                    if seam.breakable && atoms[u].1.right != Class::IDEOGRAPHIC_SPACE {
+                    // 欧文の語の中（ハイフネーションの位置など）は空けない。
+                    if seam.breakable
+                        && atoms[u].1.break_after == WordBreak::None
+                        && atoms[u].1.right != Class::IDEOGRAPHIC_SPACE
+                    {
                         eligible.push(u);
                     }
                     // 字取りの中の空きは伸び縮みしない。
@@ -2411,10 +2438,15 @@ impl Builder<'_> {
         glues: &mut Interner,
     ) -> Seam {
         let cx = self.cx;
-        // 欧文の語の中のハイフネーションの位置：行の途中ではベタ、改行したら前の行の末尾にハイフン。
-        if a.hyphen_after {
-            let hyphen =
-                cx.fonts.advance(&cx.fonts.shape("-", Flow::Horizontal, false, cx.fonts.latin_sel()), cx.latin_size);
+        // 欧文の語の中の改行してよい位置：行の途中ではベタ。ハイフネーションの位置では、改行したら前の行の末尾に
+        // ハイフンを足す。語の中のハイフンの後ろでは足さない。
+        if a.break_after != WordBreak::None {
+            let plain = a.break_after == WordBreak::Plain;
+            let hyphen = if plain {
+                Sp::ZERO
+            } else {
+                cx.fonts.advance(&cx.fonts.shape("-", Flow::Horizontal, false, cx.fonts.latin_sel()), cx.latin_size)
+            };
             let zero = Gap { glue: 0, kern: Sp::ZERO };
             return Seam {
                 mid: zero,
@@ -2422,7 +2454,7 @@ impl Builder<'_> {
                 end: Gap { glue: 0, kern: hyphen },
                 head: zero,
                 breakable: true,
-                hyphen: true,
+                hyphen: !plain,
                 forced: false,
                 tabs: 0,
             };
@@ -2578,6 +2610,16 @@ fn hyphenation_points(word: &str) -> Vec<usize> {
     }
     let lower = core.to_ascii_lowercase();
     dict.hyphenate(&lower).breaks.iter().map(|b| start + b).collect()
+}
+
+/// 欧文の語の中の、箱の後ろの改行してよい位置の種類。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WordBreak {
+    None,
+    /// ハイフネーションの位置（改行したら行末にハイフンを足す）。
+    Hyphen,
+    /// 語の中のハイフンの後ろ（何も足さない）。
+    Plain,
 }
 
 /// 平仮名・片仮名の類（前後のルビの掛けがつながらないように、前から掛かった量を後ろの掛けから引く字）。
