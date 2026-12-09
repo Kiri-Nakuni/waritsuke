@@ -36,6 +36,9 @@ impl ObjectCommand {
                 "wrap",
                 "headoffset",
                 "sideoffset",
+                "caption",
+                "captionside",
+                "captiongap",
             ],
             ObjectCommand::Overlay => &[
                 "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
@@ -57,6 +60,9 @@ impl ObjectCommand {
 #[derive(Default)]
 pub(crate) struct ObjectOptions {
     object: Object,
+    pub caption_range: Option<std::ops::Range<usize>>,
+    pub caption_side: waritsuke_core::CaptionSide,
+    pub caption_gap: Length,
     lines: Option<u32>,
     /// ブロックの行送り方向の長さ（行取りに切り上げる）。
     height: Option<Length>,
@@ -101,6 +107,18 @@ impl ObjectOptions {
             seen.push(k);
             let names = || value.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
             match k {
+                "caption" => {
+                    let start = value.as_ptr() as usize - options.unwrap_or("").as_ptr() as usize;
+                    o.caption_range = Some(start..start + value.len());
+                }
+                "captiongap" => o.caption_gap = parse_length(value)?,
+                "captionside" => {
+                    o.caption_side = match value {
+                        "before" => waritsuke_core::CaptionSide::Before,
+                        "after" => waritsuke_core::CaptionSide::After,
+                        _ => return Err(format!("キャプションの側は before・after のどちらか：`{value}`")),
+                    }
+                }
                 "alt" => o.object.alt = value.into(),
                 "name" => o.object.name = Some(value.into()),
                 "lines" => match value.parse::<u32>() {
@@ -225,8 +243,9 @@ impl ObjectOptions {
     }
 
     /// ブロックの外部オブジェクト。
-    pub fn block(self) -> BlockObject {
+    pub fn block(self, caption: Option<waritsuke_core::Caption>) -> BlockObject {
         BlockObject {
+            caption,
             object: self.object,
             lines: self.height.map_or(BlockLines::Lines(self.lines.unwrap_or(1)), BlockLines::Length),
             length: self.length,
@@ -381,7 +400,7 @@ pub(crate) fn furiwake(options: Option<&str>) -> Result<Furiwake, String> {
 }
 
 /// コンマで区切る（`"…"` の中のコンマでは区切らない）。空の項目は除く。
-fn split_items(s: &str) -> Vec<&str> {
+pub(crate) fn split_items(s: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let (mut from, mut quoted) = (0, false);
     for (i, c) in s.char_indices() {
@@ -399,6 +418,6 @@ fn split_items(s: &str) -> Vec<&str> {
     items
 }
 
-fn unquote(v: &str) -> &str {
+pub(crate) fn unquote(v: &str) -> &str {
     v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v)
 }

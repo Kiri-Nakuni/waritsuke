@@ -12,6 +12,43 @@ use crate::settings::Settings;
 pub struct Document {
     pub settings: Settings,
     pub blocks: Vec<Block>,
+    /// カウンタの宣言（順は問わない）。
+    pub counters: Vec<CounterDef>,
+}
+
+/// カウンタの宣言。宣言のない名前は親のないカウンタとして使える。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CounterDef {
+    pub name: String,
+    /// 親の名前。親が進むと子・孫以下の値がすべて 0 に戻る。
+    /// `None` は親なし。宣言されていないカウンタも親なしで使える。
+    pub parent: Option<String>,
+}
+
+impl CounterDef {
+    pub fn new(name: impl Into<String>, parent: Option<String>) -> Self {
+        Self { name: name.into(), parent }
+    }
+}
+
+/// 現在のカウンタの値を組む書式。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CounterText {
+    pub counter: String,
+    pub format: String,
+    /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
+    pub text: Option<String>,
+}
+
+/// ラベルの位置でのカウンタの値を組む書式。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CounterRefText {
+    pub label: String,
+    pub counter: String,
+    pub format: String,
+    /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
+    pub text: Option<String>,
 }
 
 impl Document {
@@ -146,6 +183,8 @@ pub struct Object {
 /// （両端そろえ・均等割りは行頭）。行長より長ければ行長にする（診断を返す）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlockObject {
+    /// 図版と一緒に置くキャプション。
+    pub caption: Option<Caption>,
     pub object: Object,
     /// 行取り。
     pub lines: BlockLines,
@@ -153,6 +192,34 @@ pub struct BlockObject {
     pub align: Align,
     /// 浮動させる（JLReq §4.3）。`None` はその場に置く。浮動させるとき、このブロックを書いた位置が参照の位置。
     pub float: Option<Float>,
+}
+
+/// 図版と一緒に置く段落。本文の字の大きさで組み、図版の行取りと回り込みの範囲に含める。
+/// 行長は図版の [`BlockObject::length`]。省略時は段の行長を使い、回り込みではその半分、全面では段抜きの
+/// 行長、見開きでは左右の版面とノドを合わせた矩形の行方向の長さを使う。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Caption {
+    pub paragraph: Paragraph,
+    /// 図版の行送り方向の前（横組では上、縦組では右）か後。既定は [`CaptionSide::After`]。
+    pub side: CaptionSide,
+    /// 図版との間の行送り方向の空き。既定は 0。長さの `zw` は本文の和文の字の大きさ。
+    pub gap: Length,
+}
+
+impl Caption {
+    pub fn new(paragraph: Paragraph) -> Self {
+        Self { paragraph, side: CaptionSide::After, gap: Length::default() }
+    }
+}
+
+/// 行送り方向に見て図版のどちら側に置くか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum CaptionSide {
+    Before,
+    #[default]
+    After,
 }
 
 /// ブロックの外部オブジェクトの行取り。
@@ -876,6 +943,15 @@ pub enum InlineKind {
     /// アンカー：直後の字（なければ段落の最後の字）の位置に名前を付ける。組版では何も置かない。組んだ後、名前の
     /// ページは [`crate::Layout::anchors`] で分かる。
     Anchor(String),
+    /// カウンタを一つ進め、ラベルがあれば進めた直後の全系列の値を記録する。組版には何も置かない。
+    Step {
+        counter: String,
+        label: Option<String>,
+    },
+    /// 現在の値（初期値は 0）を [`crate::format_number`] の書式で組む。
+    Counter(CounterText),
+    /// ラベルの位置の値を指定の書式で組む。前方参照もできる。参照先がなければ診断を返し、「??」を組む。
+    CounterRef(CounterRefText),
     /// ページ参照（[`PageRef`]）。
     PageRef(PageRef),
     /// 位置に依存する文言（[`PlaceRef`]）。

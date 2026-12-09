@@ -64,6 +64,7 @@ impl std::error::Error for ParseError {}
 pub struct Manuscript {
     front: FrontMatter,
     blocks: Vec<Block>,
+    counters: Vec<waritsuke_core::CounterDef>,
 }
 
 /// 原稿を解析する。誤りがあれば、見つかったものをすべて返す。
@@ -72,8 +73,8 @@ pub struct Manuscript {
 pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
     let (front, body_start) = front::parse(src)?;
     let mut errors = Vec::new();
-    let blocks = body::parse(src, body_start, &front.body, &mut errors);
-    if errors.is_empty() { Ok(Manuscript { front, blocks }) } else { Err(errors) }
+    let (blocks, counters) = body::parse(src, body_start, &front.body, &mut errors);
+    if errors.is_empty() { Ok(Manuscript { front, blocks, counters }) } else { Err(errors) }
 }
 
 /// 文書の言語（フロントマターの `lang`）。組版の規則は変えない。PDF の文書の言語（`/Lang`）など、組版の外で使う。
@@ -123,6 +124,6 @@ impl Manuscript {
             notes: f.notes,
             ..Settings::new(fonts, f.direction, page)
         };
-        Ok(Document { settings, blocks: self.blocks })
+        Ok(Document { settings, blocks: self.blocks, counters: self.counters })
     }
 }

@@ -14,6 +14,8 @@ use crate::settings::{NoteReset, NoteStyle, PageMode};
 
 /// 組版の前に決めた注の情報。
 pub(crate) struct Prepared {
+    /// focus の段落番号を保つため、キャプションの注情報は本文の後に並べる。
+    pub caption_start: usize,
     /// 文書の段落ごと（[`prepare`] の順）の、その段落の注の番号と、脚注の領域に置く脚注ならその番号
     /// （[`Prepared::footnote`] の添え字）。注の出てくる順。
     numbers: Vec<Vec<u32>>,
@@ -88,53 +90,35 @@ pub(crate) fn prepare(
     let mut st = State::default();
     let mut endnotes = Vec::new();
     let mut footnotes = Vec::new();
+    let mut caption_numbers = Vec::new();
+    let mut caption_ids = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: Vec<&Paragraph> = match b {
-            Block::Paragraph(p) => vec![p],
-            Block::Heading(h) => {
-                for (k, kind) in KINDS.iter().enumerate() {
-                    if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
-                        && h.level <= at
-                    {
-                        st.counters[k] = 0;
-                    }
-                }
-                h.paragraphs().collect()
-            }
-            Block::Quote(q) => q.paragraphs.iter().collect(),
-            Block::TitlePage(t) => {
-                let levels = t.content.iter().filter_map(|i| match i {
+        if matches!(b, Block::Endnotes) {
+            endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
+            continue;
+        }
+        let level = match b {
+            Block::Heading(h) => Some(h.level),
+            Block::TitlePage(t) => t
+                .content
+                .iter()
+                .filter_map(|i| match i {
                     crate::TitleItem::Heading(h) => Some(h.level),
                     _ => None,
-                });
-                if let Some(level) = levels.min() {
-                    for (k, kind) in KINDS.iter().enumerate() {
-                        if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
-                            && level <= at
-                        {
-                            st.counters[k] = 0;
-                        }
-                    }
-                }
-                t.paragraphs().collect()
-            }
-            Block::Endnotes => {
-                endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
-                continue;
-            }
-            Block::BlankLines(_)
-            | Block::PageBreak(_)
-            | Block::NoFolio
-            | Block::FloatBarrier
-            | Block::KeepStart
-            | Block::KeepEnd
-            | Block::Overlay(_)
-            | Block::OverlayEnd(_)
-            | Block::Object(_) => {
-                continue;
-            }
+                })
+                .min(),
+            _ => None,
         };
-        for p in paragraphs {
+        if let Some(level) = level {
+            for (k, kind) in KINDS.iter().enumerate() {
+                if let NoteReset::Heading(at) = notes.style(*kind).numbering.reset
+                    && level <= at
+                {
+                    st.counters[k] = 0;
+                }
+            }
+        }
+        for (p, caption) in note_paragraphs(b) {
             let mut nums = Vec::new();
             let mut ids = Vec::new();
             for inline in &p.inlines {
@@ -167,14 +151,22 @@ pub(crate) fn prepare(
                     });
                 }
             }
-            st.numbers.push(nums);
-            st.ids.push(ids);
+            if caption {
+                caption_numbers.push(nums);
+                caption_ids.push(ids);
+            } else {
+                st.numbers.push(nums);
+                st.ids.push(ids);
+            }
         }
     }
     endnotes.push(block(NoteKind::Endnote, &mut st.endnotes));
     // ページなしのモード：注の領域・並列注に置く注は、後注と同じ形で文書の末尾にまとめる。
     let trailing_footnotes = block(NoteKind::Endnote, &mut st.footnotes);
-    Prepared { numbers: st.numbers, footnote_ids: st.ids, endnotes, footnotes, trailing_footnotes }
+    let caption_start = st.numbers.len();
+    st.numbers.extend(caption_numbers);
+    st.ids.extend(caption_ids);
+    Prepared { caption_start, numbers: st.numbers, footnote_ids: st.ids, endnotes, footnotes, trailing_footnotes }
 }
 
 /// [`prepare`] の途中の状態。
@@ -207,18 +199,34 @@ pub(crate) fn placement(direction: crate::Direction, kind: NoteKind) -> Option<P
     }
 }
 
+/// 注を集める段落を原稿順に並べる。二つ目の値はキャプションかどうか。
+fn note_paragraphs(b: &Block) -> Vec<(&Paragraph, bool)> {
+    let mut out = Vec::new();
+    match b {
+        Block::Paragraph(p) => out.push((p, false)),
+        Block::Heading(h) => out.extend(h.paragraphs().map(|p| (p, false))),
+        Block::Quote(q) => out.extend(q.paragraphs.iter().map(|p| (p, false))),
+        Block::Object(o) => out.extend(o.caption.iter().map(|c| (&c.paragraph, true))),
+        Block::TitlePage(t) => {
+            for i in &t.content {
+                match i {
+                    crate::TitleItem::Heading(h) => out.extend(h.paragraphs().map(|p| (p, false))),
+                    crate::TitleItem::Paragraph(p) => out.push((p, false)),
+                    crate::TitleItem::Object(o) => out.extend(o.caption.iter().map(|c| (&c.paragraph, true))),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// 文書にある並列注の種類（並列注の領域を取るかどうか。文書の全体で決める）。
 pub(crate) fn parallel_kinds(doc: &Document) -> Vec<NoteKind> {
     let mut kinds = Vec::new();
     for b in &doc.blocks {
-        let paragraphs: Vec<&Paragraph> = match b {
-            Block::Paragraph(p) => vec![p],
-            Block::Heading(h) => h.paragraphs().collect(),
-            Block::Quote(q) => q.paragraphs.iter().collect(),
-            Block::TitlePage(t) => t.paragraphs().collect(),
-            _ => continue,
-        };
-        for i in paragraphs.iter().flat_map(|p| &p.inlines) {
+        for i in note_paragraphs(b).iter().flat_map(|(p, _)| &p.inlines) {
             if let InlineKind::Note(n) = &i.kind
                 && placement(doc.settings.direction, n.kind) == Some(Placement::Parallel)
                 && !kinds.contains(&n.kind)

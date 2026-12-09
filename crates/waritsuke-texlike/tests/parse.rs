@@ -1230,3 +1230,68 @@ fn numbering(start: u32, style: FolioStyle, order: FolioOrder) -> Numbering {
     (n.start, n.style, n.order) = (start, style, order);
     n
 }
+
+#[test]
+fn counters_in_caption() {
+    let src = format!(
+        r#"{FRONT}\counterref[format=第一章]{{fig:a}}{{chapter}}\newcounter{{fig}}[chapter]
+\blockobject[caption="\step[label=fig:a]{{fig}}\counter[format=図1]{{fig}}, 正面",captionside=before,captiongap=0.5zw]{{figure}}
+\newcounter{{chapter}}"#
+    );
+    let d = doc(&src);
+    assert_eq!(
+        d.counters,
+        [
+            waritsuke_core::CounterDef::new("fig", Some("chapter".into())),
+            waritsuke_core::CounterDef::new("chapter", None)
+        ]
+    );
+    let [Block::Paragraph(p), Block::Object(o)] = &d.blocks[..] else { panic!() };
+    assert!(
+        matches!(&p.inlines[0].kind,InlineKind::CounterRef(r) if r.label=="fig:a" && r.counter=="chapter" && r.format=="第一章")
+    );
+    let c = o.caption.as_ref().unwrap();
+    assert_eq!(c.side, waritsuke_core::CaptionSide::Before);
+    assert_eq!(c.gap, Length::Zw(Scaled(32768)));
+    let [step, number, ..] = &c.paragraph.inlines[..] else { panic!() };
+    assert!(
+        matches!(&step.kind, InlineKind::Step {counter,label} if counter=="fig" && label.as_deref()==Some("fig:a"))
+    );
+    assert!(matches!(&number.kind,InlineKind::Counter(r) if r.counter=="fig" && r.format=="図1" && r.text.is_none()));
+    assert_eq!(&src[step.source.start as usize..step.source.end as usize], r"\step[label=fig:a]{fig}");
+    assert!(matches!(&body(r"\counter{fig}")[0][0],InlineKind::Counter(r) if r.format=="1"));
+}
+
+#[test]
+fn bad_counter_commands() {
+    for cmd in [
+        r"\newcounter{}",
+        r"\newcounter{fig}[]",
+        r"\step[format=1]{fig}",
+        r"\counter[format=]{fig}",
+        r"\counterref[bad=x]{a}{fig}",
+        r"\blockobject[captionside=left]{a}",
+        r"\blockobject[captiongap=abc]{a}",
+    ] {
+        assert!(!body_err(cmd).is_empty(), "{cmd}");
+    }
+}
+
+/// 原稿の順（注・扉のキャプションを含む）はページを組む前に決まる。
+#[test]
+fn forward_reference_to_title_caption() {
+    let src = format!(
+        r#"{FRONT}\counterref[format=図1]{{front}}{{fig}}
+\endnote{{\step{{fig}}\newcounter{{fig}}}}
+
+\begin{{titlepage}}
+\blockobject[caption="\step[label=front]{{fig}}\counter{{fig}}"]{{front}}
+\end{{titlepage}}"#
+    );
+    let d = doc(&src);
+    assert_eq!(d.counters.len(), 1);
+    assert_eq!(d.numbered_paragraphs().count(), 1);
+    // この試験のフォントはダミー。組版前の解決で、参照先の診断が出ないことだけ調べる。
+    let l = waritsuke_core::Engine::new().layout(&d, waritsuke_core::Mode::Compile);
+    assert!(!l.diagnostics.iter().any(|d| d.message.contains("参照先")));
+}
