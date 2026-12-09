@@ -4509,3 +4509,50 @@ fn hyphen_class_width() {
     assert_eq!(width("あ\u{2010}あ"), Sp(em.0 / 4));
     assert_eq!(width("あ\u{30A0}あ"), Sp(em.0 / 2));
 }
+
+/// 任意の改行位置：改行しなければ `nobreak`、改行すれば前の行の末尾に `pre`、次の行の先頭に `post`。
+#[test]
+fn discretionary() {
+    let Some(f) = fonts() else { return };
+    let disc = |pre: &str, post: &str, nobreak: &str| {
+        inline(InlineKind::Discretionary { pre: pre.into(), post: post.into(), nobreak: nobreak.into() })
+    };
+    let texts_with = |chars: u32, inlines: Vec<Inline>, restore: bool| {
+        let mut s = settings(f.clone(), Direction::Yoko, chars);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        s.rules.restore_iteration_mark = restore;
+        let doc = Document { settings: s, blocks: vec![Block::Paragraph(para_of(inlines))] };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        // 行ごとの字。
+        let mut lines: Vec<(Sp, String)> = Vec::new();
+        for item in l.pages[0].all_items() {
+            let crate::display::DisplayItem::Glyphs(r) = item else { continue };
+            for (k, g) in r.glyphs.iter().enumerate() {
+                let t = r.glyph_text(k).trim_start_matches(['\n', ' ']).to_string();
+                match lines.iter_mut().find(|(y, _)| *y == g.y) {
+                    Some((_, s)) => s.push_str(&t),
+                    None => lines.push((g.y, t)),
+                }
+            }
+        }
+        lines.sort();
+        lines.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+    };
+    let texts = |chars: u32, inlines: Vec<Inline>| texts_with(chars, inlines, false);
+    // 行頭の「々」を元の漢字に戻す。
+    let sasaki = || vec![text("あいうえ佐"), disc("", "佐", "々"), text("木です")];
+    assert_eq!(texts(20, sasaki()), ["あいうえ佐々木です"]);
+    assert_eq!(texts(5, sasaki()), ["あいうえ佐", "佐木です"]);
+    // 字の増えるハイフネーション。
+    let zucker = || vec![text("あいう Zu"), disc("k-", "k", "ck"), text("er")];
+    assert_eq!(texts(20, zucker()), ["あいうZucker"]);
+    assert_eq!(texts(6, zucker()), ["あいうZuk-", "ker"]);
+    // 規則で、漢字の直後の「々」を同じにする。
+    assert_eq!(texts_with(5, vec![text("あいうえ佐々木です")], true), ["あいうえ佐", "佐木です"]);
+    assert_eq!(texts_with(20, vec![text("あいうえ佐々木です")], true), ["あいうえ佐々木です"]);
+    // 合字の中のハイフネーションの位置（自動・任意のハイフン）。合字のないフォントでも同じに組める。
+    for word in ["office", "of\u{AD}fice"] {
+        assert_eq!(texts(2, vec![text(word)]).concat().replace('\u{FB03}', "ffi"), "of-fice", "{word}");
+        assert_eq!(texts(2, vec![text(word)]).len(), 2, "{word}");
+    }
+}

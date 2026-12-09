@@ -2130,16 +2130,29 @@ impl Emit<'_> {
                 }
             }
         }
-        // ハイフンで終わる行は、最後の箱の後ろにハイフンを置く。
-        let hyphenated = set.last + 1 < para.units.len() && para.seams[set.last].hyphen;
+        // ハイフンで終わる行は、最後の箱の後ろにハイフンを置く。任意の改行位置で終わる行は、最後の箱の代わりに
+        // `pre` を置き、任意の改行位置の後ろから始まる行は、最初の箱の前に `post` を置く。
+        let end_seam = para.seams.get(set.last).filter(|_| set.last + 1 < para.units.len());
+        let end_disc = end_seam.and_then(|s| s.disc).map(|d| &para.discs[d as usize]);
+        let hyphenated = end_seam.is_some_and(|s| s.hyphen && s.disc.is_none());
         let tail = hyphenated.then(|| {
             let u = &para.units[set.last];
             (set.positions[set.last - set.start] + u.width, u.inline, para.hyphen_glyphs.clone())
         });
-        let boxes = para.units[set.start..=set.last]
-            .iter()
-            .enumerate()
-            .map(|(n, u)| (set.positions[n], u.inline, u.glyphs.clone()))
+        let head_disc = set.start.checked_sub(1).and_then(|k| para.seams[k].disc).map(|d| &para.discs[d as usize]);
+        let head = head_disc.map(|d| {
+            let u = &para.units[set.start];
+            (set.positions[0] - d.post.1, u.inline, d.post.0.clone())
+        });
+        let boxes = head
+            .into_iter()
+            .chain(para.units[set.start..=set.last].iter().enumerate().map(|(n, u)| {
+                let glyphs = match end_disc {
+                    Some(d) if set.start + n == set.last => d.pre.0.clone(),
+                    _ => u.glyphs.clone(),
+                };
+                (set.positions[n], u.inline, glyphs)
+            }))
             .chain(tail);
         // 字形の並びは、行の中で、同じインライン要素の字形をまとめる。本文の並びは読む順を保つため、直前の
         // 本文の並びにだけ続ける。ルビ・圏点などは、同じ要素の開いている並びならどれに続けてもよい。

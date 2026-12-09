@@ -218,6 +218,9 @@ pub struct Rules {
     pub reduction: Reduction,
     /// 行の調整の方針（JLReq §3.8.2）。既定は追い込み優先。
     pub adjust: LineAdjust,
+    /// 行頭に来た「々」を、前の漢字に戻す（`佐々木` を `佐`／`佐木` と分ける。[`crate::InlineKind::Discretionary`]
+    /// と同じ）。漢字の直後の「々」だけを戻す（「々々」は戻さない）。「々」の前で改行してよいことになる。既定は戻さない。
+    pub restore_iteration_mark: bool,
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
     pub ruby: RubyRules,
@@ -417,6 +420,7 @@ impl Default for Rules {
             indent: Length::Zw(Scaled::ONE),
             reduction: Reduction::default(),
             adjust: LineAdjust::default(),
+            restore_iteration_mark: false,
             hanging: false,
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),

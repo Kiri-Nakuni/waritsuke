@@ -309,6 +309,14 @@ fn v040_commands() {
         body(r"\jidori{5zw}{目次}"),
         vec![vec![InlineKind::Jidori { text: "目次".into(), width: Length::Zw(Scaled(5 * 65536)) }]]
     );
+    assert_eq!(
+        body(r"佐\disc{}{佐}{々}木"),
+        vec![vec![
+            t("佐"),
+            InlineKind::Discretionary { pre: "".into(), post: "佐".into(), nobreak: "々".into() },
+            t("木"),
+        ]]
+    );
     let d = doc(&format!("{FRONT}\\para{{align=center, start=2zw, first=-1zw}}見出し\n\n本文"));
     let styles: Vec<ParagraphStyle> = d.blocks.iter().filter_map(paragraph).map(|p| p.style).collect();
     assert_eq!(styles[0].align, Align::Center);
@@ -320,6 +328,8 @@ fn v040_commands() {
         r"\kenten[ab]{x}",
         r"\jidori{5}{x}",
         r"\jidori{5zw}{}",
+        r"\disc{a b}{}{}",
+        r"\disc{}{}",
         r"\para{align=left}",
         r"\para{foo=1}",
         r"\para{align}",
@@ -374,9 +384,12 @@ fn v04x_options() {
     assert_eq!(r.warichu_gap, Some(Length::Zw(Scaled(32768))));
     let src = FRONT.replace("---\nchars", "---\nwarichugap = none\nchars");
     assert_eq!(doc(&format!("{src}本文")).settings.rules.warichu_gap, None);
+    let src = FRONT.replace("---\nchars", "---\nrestoreiteration = true\nchars");
+    assert!(doc(&format!("{src}本文")).settings.rules.restore_iteration_mark);
     // 既定は JLReq の原則。
     let r = doc(&format!("{FRONT}本文")).settings.rules;
     assert_eq!(r.ruby, waritsuke_core::RubyRules::default());
+    assert!(!r.restore_iteration_mark);
 }
 
 /// 空き行：`\blankline`・`\blankline[n]`、段落のないところの `\par`（`\par\par` の二つ目）。続く空き行は一つにまとめる。

@@ -75,6 +75,19 @@ pub(crate) struct Seam {
     pub forced: bool,
     /// この字間にあるタブ記号の数（[`Tabs`]）。
     pub tabs: u16,
+    /// 任意の改行位置（[`Para::discs`] の番号）。ここで改行すると、前の箱の代わりに [`Disc::pre`] を、次の行の
+    /// 先頭に [`Disc::post`] を置く。幅の差は `end`・`head` の `kern` に入れてある。
+    pub disc: Option<u32>,
+}
+
+/// 任意の改行位置（[`crate::InlineKind::Discretionary`]）の、改行したときの字形。字形は [`Para::glyphs`] の範囲で、
+/// 箱の始まりを 0 として置いてある。
+#[derive(Clone, Debug)]
+pub(crate) struct Disc {
+    /// 前の行の末尾に、改行しないときの箱（`nobreak`）の代わりに置く字形と幅。
+    pub pre: (Range<u32>, Sp),
+    /// 次の行の先頭に置く字形と幅。
+    pub post: (Range<u32>, Sp),
 }
 
 /// 箱の中の字形一つ。位置は箱の始まりと行の中心線からの距離。
@@ -181,6 +194,8 @@ pub(crate) struct Para {
     pub extents: Vec<(u32, Sp, Sp)>,
     /// そろえ（段落の整形）。
     pub align: Align,
+    /// 任意の改行位置（[`Seam::disc`] の番号）。
+    pub discs: Vec<Disc>,
     /// ハイフンの字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）。ハイフネーションの位置が
     /// なければ空。
     pub hyphen_glyphs: Range<u32>,
@@ -453,6 +468,8 @@ struct Atom {
     break_after: WordBreak,
     /// 字取りの番号（`Builder::jidori` の番号）。
     jidori: Option<u32>,
+    /// この箱は任意の改行位置の `nobreak` で、後ろで改行したら [`Disc`] に替える。
+    disc: Option<Disc>,
 }
 
 /// 字形の置き方（`Builder::place`）。
@@ -546,6 +563,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
+            InlineKind::Discretionary { pre, post, nobreak } => b.discretionary(pre, post, nobreak, idx),
             InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
             InlineKind::Furiwake(f) => b.furiwake(f, idx),
@@ -788,6 +806,22 @@ impl Builder<'_> {
     }
 
     fn text(&mut self, text: &str, idx: u32) {
+        // 漢字の直後の「々」を、行頭に来たら前の漢字に戻す任意の改行位置にする。
+        if self.cx.rules.restore_iteration_mark
+            && let Some((i, prev)) = text
+                .char_indices()
+                .zip(text.chars().skip(1))
+                .find_map(|((i, c), next)| (next == '々' && is_han(c)).then_some((i + c.len_utf8(), c)))
+        {
+            self.text_runs(&text[..i], idx);
+            self.discretionary("", prev.encode_utf8(&mut [0; 4]), "々", idx);
+            self.text(&text[i + '々'.len_utf8()..], idx);
+            return;
+        }
+        self.text_runs(text, idx);
+    }
+
+    fn text_runs(&mut self, text: &str, idx: u32) {
         // 和文の部分と欧文の部分に分ける。結合文字は前の字と一つの書記素なので、分けない（書記素の最初の字で決める）。
         let mut start = 0;
         let mut latin = None;
@@ -863,35 +897,73 @@ impl Builder<'_> {
         let after = |b: usize| if manual.contains(&b) { b + SHY.len_utf8() } else { b };
         cuts.retain(|&b| {
             let a = after(b);
-            shaped.iter().any(|g| g.cluster as usize == a) && shaped.iter().any(|g| (g.cluster as usize) < b)
+            shaped.iter().any(|g| g.cluster as usize >= a) && shaped.iter().any(|g| (g.cluster as usize) < b)
         });
-        let mut from = 0;
-        let mut text_from = 0;
-        for (k, end) in cuts.iter().copied().chain([word.len()]).enumerate() {
+        let ends: Vec<usize> = cuts.iter().copied().chain([word.len()]).collect();
+        let (mut from, mut text_from, mut k) = (0, 0, 0);
+        while k < ends.len() && from < shaped.len() {
+            let end = ends[k];
+            let kind = if hard.contains(&end) {
+                WordBreak::Plain
+            } else if k < cuts.len() {
+                WordBreak::Hyphen
+            } else {
+                WordBreak::None
+            };
             let to = shaped.iter().position(|g| g.cluster as usize >= end).unwrap_or(shaped.len());
-            let (glyphs, width) = self.place(&shaped[from..to], size, (Sp::ZERO, Sp::ZERO), how, src);
-            self.push_atom(
-                Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None },
-                class,
-                class,
-                size,
-                None,
-                false,
-                (Sp::ZERO, Sp::ZERO),
-            );
-            self.mark_chars(&word[text_from..end]);
-            if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
-                a.break_after = if hard.contains(&end) {
-                    WordBreak::Plain
-                } else if k < cuts.len() {
-                    WordBreak::Hyphen
-                } else {
-                    WordBreak::None
-                };
+            let aligned = kind == WordBreak::None || shaped.iter().any(|g| g.cluster as usize == after(end));
+            if aligned {
+                let (glyphs, width) = self.place(&shaped[from..to], size, (Sp::ZERO, Sp::ZERO), how, src);
+                let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+                self.push_atom(unit, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
+                self.mark_chars(&word[text_from..end]);
+                if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+                    a.break_after = kind;
+                }
+                (from, text_from, k) = (to, after(end).min(word.len()), k + 1);
+                continue;
             }
-            from = to;
-            text_from = after(end).min(word.len());
+            // 合字の中の位置：合字を任意の改行位置の箱にする。改行すれば、前の行の末尾に合字の前の部分（と
+            // ハイフン）を、次の行の先頭に後ろの部分を、それぞれ組み直して置く。同じ合字の中の他の位置は使わない。
+            let cs = shaped[to - 1].cluster as usize;
+            let li = shaped.iter().position(|g| g.cluster as usize == cs).unwrap_or(from).max(from);
+            let ce = shaped.get(to).map_or(word.len(), |g| g.cluster as usize);
+            if li > from {
+                let (glyphs, width) = self.place(&shaped[from..li], size, (Sp::ZERO, Sp::ZERO), how, src);
+                let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+                self.push_atom(unit, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
+                self.mark_chars(&word[text_from..cs]);
+            }
+            let plain = |t: &str| t.replace(SHY, "");
+            let mut pre = plain(&word[cs..end]);
+            if kind == WordBreak::Hyphen {
+                pre.push('-');
+            }
+            let post = plain(&word[after(end).min(ce)..ce]);
+            let pre = self.latin_glyphs(&pre, size, how);
+            let post = self.latin_glyphs(&post, size, how);
+            let (glyphs, width) = self.place(&shaped[li..to], size, (Sp::ZERO, Sp::ZERO), how, src);
+            let unit = Unit { width, glyphs, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+            self.push_atom(unit, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
+            self.mark_chars(&word[cs..ce]);
+            if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
+                a.disc = Some(Disc { pre, post });
+            }
+            while k < ends.len() && ends[k] < ce {
+                k += 1;
+            }
+            (from, text_from) = (to, ce);
         }
+    }
+
+    /// 欧文の文字列を欧文のフォントで組み、箱の始まりを 0 として置いた字形と幅を返す（箱は置かない）。
+    fn latin_glyphs(&mut self, text: &str, size: Sp, how: Placement) -> (Range<u32>, Sp) {
+        if text.is_empty() {
+            return (0..0, Sp::ZERO);
+        }
+        let shaped = self.cx.fonts.shape(text, Flow::Horizontal, false, self.cx.fonts.latin_sel());
+        let src = self.source(text, RunRole::Text);
+        self.place(&shaped, size, (Sp::ZERO, Sp::ZERO), how, src)
     }
 
     /// 圏点（JLReq §3.3.9）。文字列を普通に組み、和文の字（句読点・括弧類などを除く）の箱に記号を足す。
@@ -1340,7 +1412,64 @@ impl Builder<'_> {
             halved: None,
             break_after: WordBreak::None,
             jidori: None,
+            disc: None,
         }));
+    }
+
+    /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）。`nobreak` を一つの箱にし、改行したときの `pre`・
+    /// `post` の字形を付ける。`nobreak` が空なら幅 0 の箱（前の箱の後ろのクラスを両側に使い、前後の字間を
+    /// 変えない）。
+    fn discretionary(&mut self, pre: &str, post: &str, nobreak: &str, idx: u32) {
+        let pre = self.detached(pre, idx);
+        let post = self.detached(post, idx);
+        let p0 = self.pieces.len();
+        self.text(nobreak, idx);
+        let mut atom = match self.merge_atoms(p0) {
+            Some(a) => a,
+            None => {
+                let class = self.pieces.iter().rev().find_map(|p| match p {
+                    Piece::Atom(a) => Some(a.right),
+                    _ => None,
+                });
+                let class = class.unwrap_or(Class::IDEOGRAPHIC);
+                let unit =
+                    Unit { width: Sp::ZERO, glyphs: 0..0, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+                self.push_atom(unit, class, class, self.cx.ja_size, None, false, (Sp::ZERO, Sp::ZERO));
+                let Some(Piece::Atom(a)) = self.pieces.pop() else { unreachable!("置いた箱") };
+                a
+            }
+        };
+        atom.disc = Some(Disc { pre, post });
+        self.pieces.push(Piece::Atom(atom));
+    }
+
+    /// 文字列を組み、一つの箱の字形と幅にして返す（箱は置かない）。
+    fn detached(&mut self, text: &str, idx: u32) -> (Range<u32>, Sp) {
+        let p0 = self.pieces.len();
+        self.text(text, idx);
+        self.merge_atoms(p0).map_or((0..0, Sp::ZERO), |a| (a.unit.glyphs, a.unit.width))
+    }
+
+    /// `pieces[p0..]` を取り除き、その中の箱を一つの箱にまとめて返す（箱がなければ `None`）。幅は箱の幅の和
+    /// （字間の空きは数えない）で、字形は前の箱の幅の和だけ動かす。クラスは最初の箱の前と最後の箱の後ろ。
+    fn merge_atoms(&mut self, p0: usize) -> Option<Atom> {
+        let mut atoms = self.pieces.split_off(p0).into_iter().filter_map(|p| match p {
+            Piece::Atom(a) => Some(a),
+            _ => None,
+        });
+        let mut first = atoms.next()?;
+        for a in atoms {
+            let shift = first.unit.width;
+            for g in &mut self.glyphs[a.unit.glyphs.start as usize..a.unit.glyphs.end as usize] {
+                g.inline += shift;
+            }
+            // 字形は置いた順に続いている。
+            first.unit.glyphs.end = a.unit.glyphs.end;
+            first.unit.width += a.unit.width;
+            (first.right, first.right_size, first.last) = (a.right, a.right_size, a.last);
+        }
+        first.break_after = WordBreak::None;
+        Some(first)
     }
 
     /// 直前に置いた箱の、最初と最後の字を記録する。
@@ -2189,6 +2318,7 @@ impl Builder<'_> {
         let warichu_space = self.space_glue(Sp(cx.latin_size.0 / 2));
         let warichu_gap = cx.rules.warichu_gap.map(|l| cx.resolve(l));
         let mut groups: Vec<(u32, WarichuGroup)> = Vec::new();
+        let mut discs = Vec::new();
         for (n, &(k, a)) in atoms.iter().enumerate() {
             units.push(a.unit.clone());
             let Some(&(k2, b)) = atoms.get(n + 1) else { break };
@@ -2238,11 +2368,26 @@ impl Builder<'_> {
                 seam.end = zero;
                 seam.head = zero;
                 // 改行できるかは、タブを挟む字の禁則で決める（欧文の語の中でも、タブの前後では改行してよい）。
-                let (ca, cb) =
-                    (jlreq::Char { c: a.last, class: a.right }, jlreq::Char { c: b.first, class: b.left });
+                let (ca, cb) = (jlreq::Char { c: a.last, class: a.right }, jlreq::Char { c: b.first, class: b.left });
                 seam.breakable = jlreq::can_break(ca, cb, cx.rules.kinsoku);
                 seam.hyphen = false;
                 seam.tabs = tabs;
+            }
+            // 任意の改行位置：`nobreak` の箱の前では改行せず、後ろではいつでも改行してよい（禁則によらない）。
+            if b.disc.is_some() {
+                seam.breakable = false;
+                seam.hyphen = false;
+            }
+            if let Some(d) = &a.disc
+                && !forced
+            {
+                seam.end.kern += d.pre.1 - a.unit.width;
+                seam.head.kern += d.post.1;
+                seam.breakable = true;
+                // 前の行が字で終わる（`pre` が空でない）なら、ハイフンで終わる行と同じ罰。
+                seam.hyphen = !d.pre.0.is_empty();
+                seam.disc = Some(discs.len() as u32);
+                discs.push(d.clone());
             }
             if in_warichu {
                 // 割注の中の字間：一行の中の量を記録し、行分割には半分（二行で分け合う）を数える。
@@ -2368,6 +2513,7 @@ impl Builder<'_> {
             interlinear_marks: self.interlinear_marks,
             extents: self.extents,
             align,
+            discs,
             hyphen_glyphs,
             widow,
             text,
@@ -2471,6 +2617,7 @@ impl Builder<'_> {
                 hyphen: !plain,
                 forced: false,
                 tabs: 0,
+                disc: None,
             };
         }
         let method = cx.rules.reduction;
@@ -2569,6 +2716,7 @@ impl Builder<'_> {
             hyphen: false,
             forced: false,
             tabs: 0,
+            disc: None,
         }
     }
 }
@@ -2624,6 +2772,11 @@ fn hyphenation_points(word: &str) -> Vec<usize> {
     }
     let lower = core.to_ascii_lowercase();
     dict.hyphenate(&lower).breaks.iter().map(|b| start + b).collect()
+}
+
+/// 漢字（CJK 統合漢字と拡張、互換漢字。「々」を除く）。
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 
 /// 欧文の語の中の、箱の後ろの改行してよい位置の種類。

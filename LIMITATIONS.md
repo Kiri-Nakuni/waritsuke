@@ -82,7 +82,7 @@ JLReq との違いは v1.0.0 までにすべて解消する（[設計](https://g
 
 ## 4. 選べない選択肢
 
-なし。JLReq が挙げる別の方法は、すべて設定で選べる（docs/jlreq-rules.md §6 の O-1〜O-16）。既定は JLReq の
+なし。JLReq が挙げる別の方法は、すべて設定で選べる（docs/jlreq-rules.md §6 の O-1〜O-17）。既定は JLReq の
 原則。
 
 ## 5. まだない機能

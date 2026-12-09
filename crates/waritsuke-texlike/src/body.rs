@@ -214,6 +214,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.push_inline(InlineKind::Jidori { text, width }, span(at, sc.pos), first, last);
             Ok(())
         }
+        "disc" => {
+            let pre = read_arg(sc, false);
+            let post = read_arg(sc, false);
+            let nobreak = read_arg(sc, false);
+            let (pre, post, nobreak) = (pre?.pieces.concat(), post?.pieces.concat(), nobreak?.pieces.concat());
+            if [&pre, &post, &nobreak].iter().any(|t| t.contains(char::is_whitespace)) {
+                return Err(ParseError::new(at, sc.pos, "`\\disc` の文字列に空白は書けない"));
+            }
+            let (first, last) = (nobreak.chars().next(), nobreak.chars().last());
+            b.push_inline(InlineKind::Discretionary { pre, post, nobreak }, span(at, sc.pos), first, last);
+            Ok(())
+        }
         "para" => {
             let arg = read_arg(sc, false)?.pieces.concat();
             let style = paragraph_style(&arg, ParagraphStyle::default()).map_err(|m| ParseError::new(at, sc.pos, m))?;

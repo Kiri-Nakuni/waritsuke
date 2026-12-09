@@ -122,6 +122,7 @@ struct Raw {
     focus_breaking: Option<LineBreaking>,
     reduction: Option<Reduction>,
     adjust: Option<waritsuke_core::LineAdjust>,
+    restore_iteration: Option<bool>,
     ruby_position: Option<RubyPosition>,
     ruby_katakana: Option<bool>,
     jukugo: Option<JukugoMethod>,
@@ -407,6 +408,11 @@ impl Raw {
             "hanging" => {
                 put(&mut self.hanging, choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?, dup)
             }
+            "restoreiteration" => put(
+                &mut self.restore_iteration,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
             "rubyposition" => put(
                 &mut self.ruby_position,
                 choose(key, value, &[("naka", RubyPosition::Naka), ("kata", RubyPosition::Kata)]).map_err(&err)?,
@@ -659,6 +665,7 @@ impl Raw {
                 hanging: self.hanging.unwrap_or(false),
                 reduction: self.reduction.unwrap_or_default(),
                 adjust: self.adjust.unwrap_or_default(),
+                restore_iteration_mark: self.restore_iteration.unwrap_or(false),
                 ruby: RubyRules {
                     position: self.ruby_position.unwrap_or_default(),
                     overhang_katakana: self.ruby_katakana.unwrap_or(true),
