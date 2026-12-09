@@ -96,7 +96,9 @@ struct Node {
 /// 同じ進み具合（要素の番号、行の始まりの箱）の状態の表。並びは見つけた順。
 #[derive(Default)]
 struct Bucket {
-    index: HashMap<(usize, u8, PageKey), usize>,
+    /// 状態を一つにまとめる鍵：前の行の状態、段落の中の行（孤立行の罰）、段落の行数と行長を削られた行の数（段落の
+    /// 変種の制限の枝刈りに使うので、違えば別の状態）、ページの状態。
+    index: HashMap<(usize, u8, u16, u16, PageKey), usize>,
     order: Vec<usize>,
 }
 
@@ -161,7 +163,13 @@ pub(crate) fn solve(
                 continue;
             };
             let mut push_node = |nodes: &mut Vec<Node>, to: (usize, usize), node: Node| {
-                let key = (node.prev, node.line_no, node.state.as_ref().expect("新しい状態").key(cx));
+                let key = (
+                    node.prev,
+                    node.line_no,
+                    node.para_lines,
+                    node.cut_lines,
+                    node.state.as_ref().expect("新しい状態").key(cx),
+                );
                 let bucket = buckets.entry(to).or_default();
                 match bucket.index.get(&key) {
                     Some(&old) if nodes[old].cost <= node.cost => {}

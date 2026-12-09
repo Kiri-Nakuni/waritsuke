@@ -1732,10 +1732,10 @@ fn ref_tables<'p>(
         }
     }
     for row in inp.rows {
-        if let Row::Object(o) = row {
-            if let Some(name) = &o.object.name {
-                defined.insert(name);
-            }
+        if let Row::Object(o) = row
+            && let Some(name) = &o.object.name
+        {
+            defined.insert(name);
         }
     }
     let mut names: Vec<String> = Vec::new();
