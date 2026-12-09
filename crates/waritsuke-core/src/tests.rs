@@ -4428,3 +4428,28 @@ fn push_out_only() {
     let para = build(&s, &para_of(vec![text("あいう、えお、かきくけ")]));
     assert!(para.glues.iter().all(|g| g.shrink.iter().all(|&x| x == Sp::ZERO)));
 }
+
+/// タブの前で改行するときも禁則を守る：行頭に「。」を、行末に「「」を置かない。
+#[test]
+fn tab_kinsoku() {
+    use crate::{ParagraphStyle, TabAlign, TabStop};
+    let Some(f) = fonts() else { return };
+    let tab = || Inline { kind: InlineKind::Tab, source: SourceSpan::default(), style: Default::default() };
+    let para = |a: &str, b: &str| {
+        Block::Paragraph(Paragraph {
+            inlines: vec![text(a), tab(), text(b)],
+            style: ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
+            tabs: vec![TabStop { position: Length::Zw(Scaled(65536)), align: TabAlign::Start, leader: None }],
+        })
+    };
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 30),
+        blocks: vec![para("甲乙", "。丙"), para("丁「", "戊己」")],
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let y = |t| glyph_of(&l, t).2;
+    assert_eq!(y("乙"), y("。"), "「。」を行頭に置かない");
+    assert_ne!(y("甲"), y("乙"));
+    assert_eq!(y("「"), y("戊"), "「「」を行末に置かない");
+    assert_ne!(y("丁"), y("「"));
+}

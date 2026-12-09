@@ -641,9 +641,30 @@ fn tab_lines(p: &Para, tabs: &Tabs, measure: Sp) -> Vec<SetLine> {
             };
             let mut found = tabs.stops.iter().enumerate().skip(next).find(|(_, s)| s.position >= pen);
             if found.is_none() && !line.positions.is_empty() {
-                end_line(&mut line, &mut lines, pen, seg.a - 1);
-                pen = Sp::ZERO;
-                found = tabs.stops.iter().enumerate().next();
+                // タブの前で改行できなければ（行頭禁則・行末禁則）、行の中の改行できる最後の字間まで戻り、その後ろの
+                // 箱を次の行へ送る。改行できる字間がなければ、タブの前で改行する。
+                let back = (line.start..seg.a - 1).rev().find(|&m| p.seams[m].breakable);
+                match back.filter(|_| !p.seams[seg.a - 1].breakable) {
+                    Some(m) => {
+                        let moved = line.positions.split_off(m + 1 - line.start);
+                        let shift = moved[0];
+                        let fills = line.fills.iter().filter(|f| f.from >= shift).count();
+                        let mut fills = line.fills.split_off(line.fills.len() - fills);
+                        let end = line.positions.last().copied().unwrap_or_default() + p.units[m].width;
+                        end_line(&mut line, &mut lines, end, m);
+                        line.positions = moved.into_iter().map(|x| x - shift).collect();
+                        for f in &mut fills {
+                            (f.from, f.to) = (f.from - shift, f.to - shift);
+                        }
+                        line.fills = fills;
+                        pen -= shift;
+                    }
+                    None => {
+                        end_line(&mut line, &mut lines, pen, seg.a - 1);
+                        pen = Sp::ZERO;
+                    }
+                }
+                found = tabs.stops.iter().enumerate().find(|(_, s)| s.position >= pen);
             }
             if let Some((j, stop)) = found {
                 let x = (stop.position - anchor(stop)).max(pen);

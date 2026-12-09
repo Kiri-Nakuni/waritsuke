@@ -2200,7 +2200,10 @@ impl Builder<'_> {
                 seam.before_end = zero;
                 seam.end = zero;
                 seam.head = zero;
-                seam.breakable = true;
+                // 改行できるかは、タブを挟む字の禁則で決める（欧文の語の中でも、タブの前後では改行してよい）。
+                let (ca, cb) =
+                    (jlreq::Char { c: a.last, class: a.right }, jlreq::Char { c: b.first, class: b.left });
+                seam.breakable = jlreq::can_break(ca, cb, cx.rules.kinsoku);
                 seam.hyphen = false;
                 seam.tabs = tabs;
             }
