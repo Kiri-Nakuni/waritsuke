@@ -521,7 +521,8 @@ pub struct StyledFont {
 
 /// 書体のウェイト（OpenType の `usWeightClass`：400 が標準、700 が太字）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct FontWeight(pub u16);
 
 impl FontWeight {
@@ -537,7 +538,8 @@ impl Default for FontWeight {
 
 /// 書体の幅（標準に対する百分率。OpenType の `usWidthClass` の 5 が 100）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct FontWidth(pub u16);
 
 impl FontWidth {
@@ -552,7 +554,8 @@ impl Default for FontWidth {
 
 /// 書体のシェイプ。和文の部分では使わない（和文の書体にイタリックはない）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum FontShape {
     #[default]
     Upright,
@@ -563,7 +566,8 @@ pub enum FontShape {
 
 /// 字の部分：和文か欧文か。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Script {
     Ja,
     Latin,
@@ -788,7 +792,7 @@ pub enum Binding {
 }
 
 /// ノンブルの数字の書き方（JLReq §2.6.2）。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FolioStyle {

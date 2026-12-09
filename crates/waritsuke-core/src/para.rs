@@ -28,6 +28,7 @@ pub(crate) const STRETCH_STAGES: usize = 3;
 
 /// 伸び縮みする空き。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct GlueSpec {
     pub natural: Sp,
     /// 段階ごとの、詰めてよい量。
@@ -53,6 +54,7 @@ impl GlueSpec {
 
 /// 箱と箱の間の一つの状態（行の途中、行末、行頭）の空き。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Gap {
     /// 段落のグルーの表（[`Para::glues`]）の番号。
     pub glue: u16,
@@ -62,6 +64,7 @@ pub(crate) struct Gap {
 
 /// 隣り合う箱の間。改行しないときは `mid`、改行するときは前の行の末尾に `end`、次の行の先頭に `head`。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Seam {
     pub mid: Gap,
     /// 後ろの箱で行が終わるときの `mid`（行末の中点類の前の四分を詰められるようにしたもの）。それ以外は `mid` と同じ。
@@ -83,6 +86,7 @@ pub(crate) struct Seam {
 /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）の、改行したときの字形。字形は [`Para::glyphs`] の範囲で、
 /// 箱の始まりを 0 として置いてある。
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Disc {
     /// 前の行の末尾に、改行しないときの箱（`nobreak`）の代わりに置く字形と幅。
     pub pre: DiscSide,
@@ -94,6 +98,7 @@ pub(crate) struct Disc {
 
 /// 任意の改行位置の `pre`・`post` の、組んだ形。
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct DiscSide {
     /// 字形（[`Para::glyphs`] の範囲。位置は `pre`・`post` の始まりから）。
     pub glyphs: Range<u32>,
@@ -112,6 +117,7 @@ impl DiscSide {
 
 /// 任意の改行位置の `pre`・`post` の中の外部オブジェクト。
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct DiscObject {
     /// `pre`・`post` の中の部分の番号。
     pub part: usize,
@@ -123,6 +129,7 @@ pub(crate) struct DiscObject {
 
 /// 箱の中の字形一つ。位置は箱の始まりと行の中心線からの距離。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Glyph {
     pub face: FaceSel,
     pub size: Sp,
@@ -144,6 +151,7 @@ pub(crate) struct Glyph {
 
 /// 字形の文字列の元（`Builder::source`）。
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 struct Src {
     id: u32,
     /// 整形した文字列の始まりの、`Builder::text` の中の位置（整形した文字列のクラスタに足す）。
@@ -153,6 +161,7 @@ struct Src {
 
 /// 字の箱。行分割の最小の単位（和文の字一つ、欧文の語一つ、ルビの親文字の群一つ）。
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Unit {
     pub width: Sp,
     /// [`Para::glyphs`] の範囲。
@@ -169,6 +178,7 @@ pub(crate) struct Unit {
 
 /// 熟語ルビの、熟語の中で改行したときの組み直し。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Split {
     /// 熟語の最初の親文字の箱の番号と、親文字の数。
     pub first: usize,
@@ -186,6 +196,7 @@ pub(crate) struct Split {
 }
 
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SplitPart {
     pub a: usize,
     pub b: usize,
@@ -200,6 +211,7 @@ pub(crate) struct SplitPart {
 
 /// 段落の中間表現。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Para {
     pub units: Vec<Unit>,
     /// `units.len() - 1` 個。
@@ -254,6 +266,7 @@ pub(crate) struct Para {
 
 /// 段落のタブ処理（JLReq §3.6）の値。タブ記号は字間（[`Seam::tabs`]）と段落の両端に数える。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Tabs {
     pub stops: Vec<Stop>,
     /// 最初の箱の前・最後の箱の後ろのタブ記号の数。
@@ -263,6 +276,7 @@ pub(crate) struct Tabs {
 
 /// 長さにしたタブ位置。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Stop {
     /// 行の始まり（字下げの後ろ）からの距離。
     pub position: Sp,
@@ -272,6 +286,7 @@ pub(crate) struct Stop {
 
 /// 長さにしたリーダー。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum LeaderFill {
     /// 字形（[`Para::glyphs`] の範囲。箱の始まりを 0 として置いてある）と、その送り幅（一単位）。
     Glyphs {
@@ -288,6 +303,7 @@ pub(crate) enum LeaderFill {
 
 /// 組んだ振分け一つの、行送りと表示リストに要る値。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct FuriwakeBox {
     /// インライン要素の番号。
     pub inline: u32,
@@ -311,6 +327,7 @@ impl Para {
 
 /// 割注一つの、二行に分けるための値。量はすべて、割注の字の一行の中の量（箱の幅の 2 倍に当たる）。
 #[derive(Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct WarichuGroup {
     /// 最初の字の箱の番号。
     pub first: usize,

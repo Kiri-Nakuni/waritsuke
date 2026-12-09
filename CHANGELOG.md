@@ -24,6 +24,8 @@
   （横組は和文の基準線、縦組は行の中心線）から深さだけ後ろに置く。`None` はこれまでと同じ。
 - 外部オブジェクトの中身の種類 `Object::media`（MIME の型。表示リストの `PlacedObject::media` に渡す。コアは使わない）。
 - 任意の改行位置の `pre`・`post` に外部オブジェクトを置ける（`DiscPart`）。改行した行に置き、`lines` で行送りを広げる。
+- キャッシュのファイルへの保存（`cache` feature）：`Engine::save_cache`・`Engine::load_cache`。段落の中間表現と行分割を
+  書き出し、開き直した文書でも変わった段落だけを組み直せる。ヘッダー（形式の番号とクレートの版）が合わなければ読まない。
 - `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
 
 ### 変更（互換を壊す）

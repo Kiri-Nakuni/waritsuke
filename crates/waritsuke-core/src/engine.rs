@@ -61,6 +61,35 @@ pub struct Engine {
     relayout: crate::Relayout,
 }
 
+/// 書き出したキャッシュのヘッダー（[`Engine::save_cache`]）。
+#[cfg(feature = "cache")]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct CacheHeader {
+    magic: [u8; 8],
+    format: u32,
+    version: String,
+}
+
+#[cfg(feature = "cache")]
+impl CacheHeader {
+    fn current() -> CacheHeader {
+        CacheHeader { magic: *b"waritsuk", format: 1, version: env!("CARGO_PKG_VERSION").to_owned() }
+    }
+}
+
+/// 書き出す形：ヘッダーの後に、段落の中間表現と行分割の表。
+#[cfg(feature = "cache")]
+#[derive(serde::Serialize)]
+struct CacheRef<'a> {
+    header: CacheHeader,
+    paras: Vec<(u128, &'a Para)>,
+    breaks: Vec<(u128, &'a Vec<usize>)>,
+}
+
+/// 読む形（ヘッダーの後ろ）。
+#[cfg(feature = "cache")]
+type CacheBody = (Vec<(u128, Para)>, Vec<(u128, Vec<usize>)>);
+
 struct Cached<T> {
     value: T,
     used: u64,
@@ -88,6 +117,52 @@ impl Engine {
         self.faces.clear();
         self.paras.clear();
         self.breaks.clear();
+    }
+
+    /// キャッシュ（段落の中間表現と行分割）を `w` に書き出す（`cache` feature）。読み込んだフォントは書き出さない
+    /// （フォントの中身から作り直す）。開き直した文書を [`Engine::load_cache`] で読んでから組めば、変わった段落だけを
+    /// 組み直す。
+    ///
+    /// 形式は、ヘッダー（形式の番号とクレートの版）の後に表を続けた postcard。中の形はクレートの版ごとに変わりうる。
+    #[cfg(feature = "cache")]
+    pub fn save_cache(&self, w: impl std::io::Write) -> std::io::Result<()> {
+        let snapshot = CacheRef {
+            header: CacheHeader::current(),
+            paras: self.paras.iter().map(|(k, c)| (*k, &c.value)).collect(),
+            breaks: self.breaks.iter().map(|(k, c)| (*k, &c.value)).collect(),
+        };
+        postcard::to_io(&snapshot, w).map(|_| ()).map_err(std::io::Error::other)
+    }
+
+    /// [`Engine::save_cache`] で書き出したキャッシュを読み、今のキャッシュに足す（`cache` feature）。ヘッダーが
+    /// 合わない（別の版のクレートが書いた）なら何も足さずに `Ok(false)` を返す。足した項目は、次の組版で使わなければ
+    /// 捨てる（ほかのキャッシュと同じ）。
+    ///
+    /// 同じ版の番号のまま中のコードを変えたクレート（開発中のビルドなど）が書いたキャッシュは見分けられず、誤った
+    /// 結果になりうる。そのときは読まないか、[`Engine::clear_caches`] で捨てる。
+    #[cfg(feature = "cache")]
+    pub fn load_cache(&mut self, mut r: impl std::io::Read) -> std::io::Result<bool> {
+        let mut bytes = Vec::new();
+        r.read_to_end(&mut bytes)?;
+        let Ok((header, rest)) = postcard::take_from_bytes::<CacheHeader>(&bytes) else { return Ok(false) };
+        if header != CacheHeader::current() {
+            return Ok(false);
+        }
+        let (paras, breaks): CacheBody = postcard::from_bytes(rest).map_err(std::io::Error::other)?;
+        let used = self.generation;
+        self.paras.extend(paras.into_iter().map(|(k, value)| (k, Cached { value, used })));
+        self.breaks.extend(breaks.into_iter().map(|(k, value)| (k, Cached { value, used })));
+        Ok(true)
+    }
+
+    /// 試験用：キャッシュの段落と行分割の鍵。
+    #[cfg(all(test, feature = "cache"))]
+    pub(crate) fn cache_keys(&self) -> (Vec<u128>, Vec<u128>) {
+        let mut paras: Vec<u128> = self.paras.keys().copied().collect();
+        let mut breaks: Vec<u128> = self.breaks.keys().copied().collect();
+        paras.sort();
+        breaks.sort();
+        (paras, breaks)
     }
 
     /// 文書を組む。ページの飾りは組み込みのノンブル（[`crate::Pagination::folio_marks`]）だけ。

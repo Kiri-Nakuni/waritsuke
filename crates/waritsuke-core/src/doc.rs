@@ -163,6 +163,8 @@ pub enum TitleItem {
 /// 外部オブジェクト（JLReq §3.7）：画像・数式など、コアが中身を知らないもの。コアは大きさと置き場所だけを
 /// 決め、表示リストに `key` を渡す（[`crate::DisplayItem::Object`]）。描くのは表示の層。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct Object {
     /// 表示の層が中身を引く鍵（画像のパス、数式の原稿など）。
     pub key: String,
@@ -760,6 +762,8 @@ pub struct TabStop {
 
 /// タブ種：タブ処理の対象の文字列のどこをタブ位置に合わせるか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum TabAlign {
     /// 左（上）そろえ：先頭を合わせる。
     #[default]
@@ -805,6 +809,8 @@ pub struct ParagraphStyle {
 
 /// そろえの処理（JLReq §3.5.3）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Align {
     /// 両端揃え（普通の段落）：行の調整で行長に揃え、最終行は行頭に揃える。
     #[default]
@@ -1140,7 +1146,8 @@ pub struct Note {
 
 /// 注の種類（JLReq §4.2.1）。置き場所は組方向で決まる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum NoteKind {
     /// 脚注：横組はページ（段）の地側（§4.2.5）、縦組は版面の地側の注の領域（§4.2.7）。
     Footnote,
@@ -1238,8 +1245,9 @@ pub struct RubyPair {
 /// 原稿の範囲。コアは中身を解釈しない。
 ///
 /// 単位（バイトか文字か）と原点は入力の層が決める。コアはそのまま表示リストと診断へ引き継ぐ。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct SourceSpan {
     pub start: u32,
     pub end: u32,

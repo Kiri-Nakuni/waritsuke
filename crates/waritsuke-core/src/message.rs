@@ -10,8 +10,9 @@ use crate::{FontShape, FontWeight, FontWidth, Region, Script, Sp};
 /// 自分の言語の文を作れる（[`Localize`]）。変種は後の版で増えるので、`match` には `_` の腕を置き、そこでは
 /// [`Message::text`] の既定の文に任せる。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Message {
     /// フォントを読み込めない（組版を打ち切る）。
     FontUnreadable,
@@ -75,7 +76,8 @@ pub enum Message {
 
 /// 書体の求め（[`Message::FaceMissing`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct FaceRequest {
     pub weight: FontWeight,
     pub width: FontWidth,
@@ -84,8 +86,9 @@ pub struct FaceRequest {
 
 /// 参照の種類（[`Message::ReferenceMissing`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum ReferenceKind {
     /// ページ参照（[`crate::PageRef`]）。
     Page,

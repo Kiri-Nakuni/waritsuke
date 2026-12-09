@@ -3613,7 +3613,7 @@ fn layout_diff() {
 }
 
 /// `serde` feature：ページと差分を JSON にできる。フォントの識別子は 16 進の文字列。
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "cache"))]
 #[test]
 fn serialize_pages() {
     let Some(f) = fonts() else { return };
@@ -4966,4 +4966,32 @@ fn caption_and_body_footnotes_share_column() {
             previous = y;
         }
     }
+}
+
+/// キャッシュを書き出して別のエンジンで読めば、読んだ項目を使って同じ結果を組む。ヘッダーが合わなければ読まない。
+#[cfg(feature = "cache")]
+#[test]
+fn cache_round_trip() {
+    let Some(f) = fonts() else { return };
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("あいうえおかきくけこ")])),
+        Block::Paragraph(para_of(vec![text("さしすせそ Waritsuke")])),
+    ];
+    let doc = Document { settings: settings(f, Direction::Yoko, 8), counters: vec![], blocks };
+    let mut first = Engine::new();
+    let expected = first.layout(&doc, Mode::Preview { focus: None });
+    let mut bytes = Vec::new();
+    first.save_cache(&mut bytes).unwrap();
+
+    let mut second = Engine::new();
+    assert!(second.load_cache(bytes.as_slice()).unwrap());
+    assert_eq!(second.cache_keys(), first.cache_keys());
+    assert!(!second.cache_keys().0.is_empty());
+    assert_eq!(second.layout(&doc, Mode::Preview { focus: None }), expected);
+
+    let mut broken = bytes.clone();
+    broken[0] ^= 0xff;
+    let mut third = Engine::new();
+    assert!(!third.load_cache(broken.as_slice()).unwrap());
+    assert!(third.cache_keys().0.is_empty());
 }

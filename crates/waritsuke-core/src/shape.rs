@@ -155,6 +155,8 @@ impl Face {
 
 /// 字形のフォント：[`Fonts`] の中の番号。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub(crate) struct FaceSel(u16);
 
 impl FaceSel {

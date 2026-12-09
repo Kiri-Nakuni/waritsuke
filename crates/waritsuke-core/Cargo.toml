@@ -15,9 +15,12 @@ unicode-vo = "0.1"
 xxhash-rust.workspace = true
 # 表示リストと差分を別のプロセスへ送るため（`serde` feature）。
 serde = { version = "1", features = ["derive"], optional = true }
+# 組版の途中の情報（キャッシュ）をファイルに保存する形式（`cache` feature）。
+postcard = { version = "1", features = ["use-std"], optional = true }
 
 [features]
 serde = ["dep:serde"]
+cache = ["dep:serde", "dep:postcard"]
 
 [dev-dependencies]
 serde_json = "1"
