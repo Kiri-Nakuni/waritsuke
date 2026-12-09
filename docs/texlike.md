@@ -40,6 +40,7 @@
 | `hanging` | `true`・`false` | `false` | ぶら下げ組 |
 | `focusbreak` | `greedy`・`optimal` | `greedy` | プレビューで書いている途中の段落（`focus`）の行分割：貪欲法（前の行の改行が動かない）か段落最適化 |
 | `reduction` | `jlreq`・`jis`・`books` | `jlreq` | 詰める処理の方法（附属書 D の表3・表4・表5） |
+| `adjust` | `pushin`・`pushout` | `pushin` | 行の調整の方針（JLReq §3.8.2）：追い込み優先（詰めて収まれば詰め、収まらなければ空ける）・追い出し限定（字間を詰めず、空けて揃える。欧文間隔も詰めない。ぶら下げ組は使える） |
 | `rubyposition` | `naka`・`kata` | `naka` | モノルビ・熟語ルビの既定の位置（中付き・肩付き）。肩付きは縦組だけで、横組では中付き |
 | `rubyonkatakana` | `true`・`false` | `true` | 片仮名にルビを掛けるか（`false` は JIS X 4051 と同じ） |
 | `tatechuyoko` | `compress`・`overflow` | `compress` | 縦中横の中身が一字分より広いとき、横に縮めて収めるか、縮めずに前後の行に重ねて描くか |

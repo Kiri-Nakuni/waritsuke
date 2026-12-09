@@ -7,6 +7,9 @@
 
 ### 追加
 
+- 行の調整の方針 `Rules::adjust`（`LineAdjust`：追い込み優先（既定、これまでと同じ）・追い出し限定。JLReq §3.8.2）。
+  追い出し限定は字間を詰めず（欧文間隔も詰めない）、空けて揃える。テスト用の記法の `adjust = pushin|pushout`。
+  `Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
 
 ### 修正

@@ -216,6 +216,8 @@ pub struct Rules {
     pub indent: Length,
     /// 行の調整で詰める処理の方法（附属書 D の表3〜5）。
     pub reduction: Reduction,
+    /// 行の調整の方針（JLReq §3.8.2）。既定は追い込み優先。
+    pub adjust: LineAdjust,
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
     pub ruby: RubyRules,
@@ -239,6 +241,18 @@ pub struct Rules {
     /// 既定はつなげない（フォントの字形のまま。隙間はフォントの設計）。
     pub connect_dashes: bool,
     pub heading: HeadingRules,
+}
+
+/// 行の調整の方針（JLReq §3.8.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum LineAdjust {
+    /// 追い込み優先：字間を詰めて（[`Rules::reduction`]）収まれば詰め、収まらなければ空ける（追い出し）。
+    #[default]
+    PushInFirst,
+    /// 追い出し限定：字間は詰めず（欧文間隔も詰めない）、空けて行長に揃える。ぶら下げ組（[`Rules::hanging`]）は
+    /// 使える。
+    PushOutOnly,
 }
 
 /// 見出しの組み方の選択（docs/jlreq-rules.md §6 の O-14・O-15）。
@@ -402,6 +416,7 @@ impl Default for Rules {
             kinsoku: KinsokuLevel::default(),
             indent: Length::Zw(Scaled::ONE),
             reduction: Reduction::default(),
+            adjust: LineAdjust::default(),
             hanging: false,
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),

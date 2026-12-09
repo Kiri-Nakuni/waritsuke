@@ -4398,3 +4398,26 @@ fn relayout_stops_on_cycle() {
     assert!(messages(false).contains("定まらない"), "{}", messages(false));
     assert!(messages(true).contains("振動"), "{}", messages(true));
 }
+
+/// 行の調整の方針（JLReq §3.8.2）：追い込み優先は二つの読点の後ろの二分を詰めて一行に収め、追い出し限定は詰めずに
+/// 次の行へ送る。
+#[test]
+fn push_out_only() {
+    use crate::LineAdjust;
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let measure = Sp(s.ja_font_size().0 * 10);
+    let lines = |s: &Settings, method| {
+        let para = build(s, &para_of(vec![text("あいう、えお、かきくけ")]));
+        line::break_lines(&para, measure, method).len()
+    };
+    // 段落最適化は、詰め切る行より二行に分けるほうを選ぶので、追い込み優先は貪欲法で見る。
+    assert_eq!(lines(&s, Method::Greedy), 1, "追い込み優先");
+    s.rules.adjust = LineAdjust::PushOutOnly;
+    for method in [Method::Greedy, Method::Optimal] {
+        assert_eq!(lines(&s, method), 2, "追い出し限定 {method:?}");
+    }
+    let para = build(&s, &para_of(vec![text("あいう、えお、かきくけ")]));
+    assert!(para.glues.iter().all(|g| g.shrink.iter().all(|&x| x == Sp::ZERO)));
+}

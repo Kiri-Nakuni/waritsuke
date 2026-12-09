@@ -2313,7 +2313,13 @@ impl Builder<'_> {
             seams,
             start,
             finish,
-            glues: glues.list,
+            // 追い出し限定：詰めてよい量をなくす。
+            glues: match self.cx.rules.adjust {
+                crate::LineAdjust::PushOutOnly => {
+                    glues.list.into_iter().map(|g| GlueSpec { shrink: [Sp::ZERO; SHRINK_STAGES], ..g }).collect()
+                }
+                _ => glues.list,
+            },
             glyphs: self.glyphs,
             problems,
             splits,

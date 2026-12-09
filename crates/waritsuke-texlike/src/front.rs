@@ -121,6 +121,7 @@ struct Raw {
     hanging: Option<bool>,
     focus_breaking: Option<LineBreaking>,
     reduction: Option<Reduction>,
+    adjust: Option<waritsuke_core::LineAdjust>,
     ruby_position: Option<RubyPosition>,
     ruby_katakana: Option<bool>,
     jukugo: Option<JukugoMethod>,
@@ -349,6 +350,19 @@ impl Raw {
                 put(&mut self.kinsoku, level, dup)
             }
             "indent" => put(&mut self.indent, parse_length(value).map_err(&err)?, dup),
+            "adjust" => put(
+                &mut self.adjust,
+                choose(
+                    key,
+                    value,
+                    &[
+                        ("pushin", waritsuke_core::LineAdjust::PushInFirst),
+                        ("pushout", waritsuke_core::LineAdjust::PushOutOnly),
+                    ],
+                )
+                .map_err(&err)?,
+                dup,
+            ),
             "reduction" => {
                 let m = match value {
                     "jlreq" => Reduction::Jlreq,
@@ -632,6 +646,7 @@ impl Raw {
                 indent: self.indent.unwrap_or(Rules::default().indent),
                 hanging: self.hanging.unwrap_or(false),
                 reduction: self.reduction.unwrap_or_default(),
+                adjust: self.adjust.unwrap_or_default(),
                 ruby: RubyRules {
                     position: self.ruby_position.unwrap_or_default(),
                     overhang_katakana: self.ruby_katakana.unwrap_or(true),

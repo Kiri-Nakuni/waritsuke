@@ -52,7 +52,7 @@ pub use numbering::{NUMBER_TOKENS, format_number};
 pub use settings::{
     Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
     FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
+    HeadingLineGap, HeadingRules, JukugoMethod, LineAdjust, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
     NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize,
     ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
     SidenoteSide, StyledFont, TcyFit,
