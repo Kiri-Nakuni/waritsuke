@@ -919,6 +919,9 @@ pub enum InlineKind {
         pre: String,
         post: String,
         nobreak: String,
+        /// 改行の罰（行の費用に二乗して足す。TeX の `\penalty` と同じ尺度）。`None` は、`pre` が空でなければ
+        /// ハイフンで終わる行の罰（50）、空なら 0。[`InlineKind::FORBID_BREAK`] 以上なら改行しない。
+        penalty: Option<u32>,
     },
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
@@ -933,6 +936,11 @@ pub enum InlineKind {
     Object(InlineObject),
     /// 振分け（JLReq §3.7.2、[`Furiwake`]）。
     Furiwake(Furiwake),
+}
+
+impl InlineKind {
+    /// 任意の改行位置（[`InlineKind::Discretionary`]）の罰がこの値以上なら、そこでは改行しない（TeX の 10000）。
+    pub const FORBID_BREAK: u32 = 10_000;
 }
 
 /// 振分け（JLReq §3.7.2）：項目（振分け行）を行送りの方向に重ねて、一つの箱にする。字間は漢字等（cl-19）と

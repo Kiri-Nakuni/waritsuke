@@ -215,6 +215,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             Ok(())
         }
         "disc" => {
+            let option = read_option(sc)?;
+            let penalty = match option.as_deref().map(|o| o.trim()) {
+                None => None,
+                Some(o) => match o.strip_prefix("penalty").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')) {
+                    Some(v) => Some(
+                        v.trim()
+                            .parse::<u32>()
+                            .map_err(|_| ParseError::new(at, sc.pos, "`\\disc` の `penalty` は 0 以上の整数"))?,
+                    ),
+                    None => return Err(ParseError::new(at, sc.pos, "`\\disc` の選択肢は `penalty=…` だけ")),
+                },
+            };
             let pre = read_arg(sc, false);
             let post = read_arg(sc, false);
             let nobreak = read_arg(sc, false);
@@ -223,7 +235,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(at, sc.pos, "`\\disc` の文字列に空白は書けない"));
             }
             let (first, last) = (nobreak.chars().next(), nobreak.chars().last());
-            b.push_inline(InlineKind::Discretionary { pre, post, nobreak }, span(at, sc.pos), first, last);
+            b.push_inline(InlineKind::Discretionary { pre, post, nobreak, penalty }, span(at, sc.pos), first, last);
             Ok(())
         }
         "para" => {

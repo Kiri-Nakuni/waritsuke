@@ -313,8 +313,16 @@ fn v040_commands() {
         body(r"佐\disc{}{佐}{々}木"),
         vec![vec![
             t("佐"),
-            InlineKind::Discretionary { pre: "".into(), post: "佐".into(), nobreak: "々".into() },
+            InlineKind::Discretionary { pre: "".into(), post: "佐".into(), nobreak: "々".into(), penalty: None },
             t("木"),
+        ]]
+    );
+    assert_eq!(
+        body(r"a\disc[penalty=200]{k-}{k}{ck}b"),
+        vec![vec![
+            t("a"),
+            InlineKind::Discretionary { pre: "k-".into(), post: "k".into(), nobreak: "ck".into(), penalty: Some(200) },
+            t("b"),
         ]]
     );
     let d = doc(&format!("{FRONT}\\para{{align=center, start=2zw, first=-1zw}}見出し\n\n本文"));
@@ -330,6 +338,8 @@ fn v040_commands() {
         r"\jidori{5zw}{}",
         r"\disc{a b}{}{}",
         r"\disc{}{}",
+        r"\disc[penalty=-1]{}{}{}",
+        r"\disc[foo=1]{}{}{}",
         r"\para{align=left}",
         r"\para{foo=1}",
         r"\para{align}",

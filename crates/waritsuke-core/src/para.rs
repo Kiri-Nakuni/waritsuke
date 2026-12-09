@@ -88,6 +88,8 @@ pub(crate) struct Disc {
     pub pre: (Range<u32>, Sp),
     /// 次の行の先頭に置く字形と幅。
     pub post: (Range<u32>, Sp),
+    /// 改行の罰（[`crate::InlineKind::Discretionary::penalty`]）。
+    pub penalty: Option<u32>,
 }
 
 /// 箱の中の字形一つ。位置は箱の始まりと行の中心線からの距離。
@@ -563,7 +565,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             InlineKind::Warichu(text) => b.warichu(text, idx),
             InlineKind::Emphasis { text, mark } => b.emphasis(text, *mark, idx),
             InlineKind::Jidori { text, width } => b.jidori(text, cx.resolve(*width), idx),
-            InlineKind::Discretionary { pre, post, nobreak } => b.discretionary(pre, post, nobreak, idx),
+            InlineKind::Discretionary { pre, post, nobreak, penalty } => {
+                b.discretionary(pre, post, nobreak, *penalty, idx)
+            }
             InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
             InlineKind::Furiwake(f) => b.furiwake(f, idx),
@@ -814,7 +818,7 @@ impl Builder<'_> {
                 .find_map(|((i, c), next)| (next == '々' && is_han(c)).then_some((i + c.len_utf8(), c)))
         {
             self.text_runs(&text[..i], idx);
-            self.discretionary("", prev.encode_utf8(&mut [0; 4]), "々", idx);
+            self.discretionary("", prev.encode_utf8(&mut [0; 4]), "々", None, idx);
             self.text(&text[i + '々'.len_utf8()..], idx);
             return;
         }
@@ -947,7 +951,7 @@ impl Builder<'_> {
             self.push_atom(unit, class, class, size, None, false, (Sp::ZERO, Sp::ZERO));
             self.mark_chars(&word[cs..ce]);
             if let Some(Piece::Atom(a)) = self.pieces.last_mut() {
-                a.disc = Some(Disc { pre, post });
+                a.disc = Some(Disc { pre, post, penalty: None });
             }
             while k < ends.len() && ends[k] < ce {
                 k += 1;
@@ -1419,7 +1423,7 @@ impl Builder<'_> {
     /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）。`nobreak` を一つの箱にし、改行したときの `pre`・
     /// `post` の字形を付ける。`nobreak` が空なら幅 0 の箱（前の箱の後ろのクラスを両側に使い、前後の字間を
     /// 変えない）。
-    fn discretionary(&mut self, pre: &str, post: &str, nobreak: &str, idx: u32) {
+    fn discretionary(&mut self, pre: &str, post: &str, nobreak: &str, penalty: Option<u32>, idx: u32) {
         let pre = self.detached(pre, idx);
         let post = self.detached(post, idx);
         let p0 = self.pieces.len();
@@ -1439,7 +1443,7 @@ impl Builder<'_> {
                 a
             }
         };
-        atom.disc = Some(Disc { pre, post });
+        atom.disc = Some(Disc { pre, post, penalty });
         self.pieces.push(Piece::Atom(atom));
     }
 
@@ -2389,8 +2393,8 @@ impl Builder<'_> {
             {
                 seam.end.kern += d.pre.1 - a.unit.width;
                 seam.head.kern += d.post.1;
-                seam.breakable = true;
-                // 前の行が字で終わる（`pre` が空でない）なら、ハイフンで終わる行と同じ罰。
+                seam.breakable = d.penalty.is_none_or(|p| p < InlineKind::FORBID_BREAK);
+                // 前の行が字で終わる（`pre` が空でない）なら、ハイフンで終わる行と同じに数える。
                 seam.hyphen = !d.pre.0.is_empty();
                 seam.disc = Some(discs.len() as u32);
                 discs.push(d.clone());

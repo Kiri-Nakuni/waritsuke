@@ -9,7 +9,8 @@
 
 - 任意の改行位置 `InlineKind::Discretionary { pre, post, nobreak }`（TeX の `\discretionary`）。改行しなければ
   `nobreak`、改行すれば前の行の末尾に `pre`、次の行の先頭に `post` を組む。行頭の「々」を元の漢字に戻す、字の増える
-  ハイフネーションに使う。テスト用の記法の `\disc{pre}{post}{nobreak}`。
+  ハイフネーションに使う。改行の罰 `penalty` も書ける（`InlineKind::FORBID_BREAK` 以上は改行しない）。テスト用の
+  記法の `\disc[penalty=…]{pre}{post}{nobreak}`。
 - 行頭に来た「々」を前の漢字に戻す規則 `Rules::restore_iteration_mark`（既定は戻さない）。テスト用の記法の
   `restoreiteration = true`。`Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - 行の調整の方針 `Rules::adjust`（`LineAdjust`：追い込み優先（既定、これまでと同じ）・追い出し限定。JLReq §3.8.2）。

@@ -233,10 +233,16 @@ const ADJ_DEMERITS: u64 = 10_000;
 /// 段落の最終行が、段落末尾処理の字数に満たないとき。
 const WIDOW_DEMERITS: u64 = 100_000_000;
 
-/// 行ごとの費用：TeX と同じく、行ごとの費用（10）を悪さに足して二乗し、ハイフンの罰の二乗を足す。
-fn line_demerits(badness: u64, hyphen: bool) -> u64 {
+/// 行ごとの費用：TeX と同じく、行ごとの費用（10）を悪さに足して二乗し、改行の罰の二乗を足す。
+fn line_demerits(badness: u64, penalty: u64) -> u64 {
     let b = badness + 10;
-    b * b + if hyphen { HYPHEN_PENALTY * HYPHEN_PENALTY } else { 0 }
+    b * b + penalty * penalty
+}
+
+/// 箱 `last` の後ろで改行する罰：任意の改行位置に書いた罰、なければハイフンで終わる行の罰か 0。
+fn break_penalty(p: &Para, last: usize, hyphen: bool) -> u64 {
+    let given = p.seams.get(last).and_then(|s| s.disc).and_then(|d| p.discs[d as usize].penalty);
+    given.map_or(if hyphen { HYPHEN_PENALTY } else { 0 }, u64::from)
 }
 
 /// 行 `start..=last` の費用の内訳：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
@@ -244,7 +250,7 @@ fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> 
     let s = pre.line(p, start, last, measure);
     let (badness, fitness) = line_badness(&s, measure, stretches(p, last))?;
     let hyphen = last + 1 < p.units.len() && p.seams[last].hyphen;
-    let mut d = line_demerits(badness, hyphen);
+    let mut d = line_demerits(badness, if last + 1 < p.units.len() { break_penalty(p, last, hyphen) } else { 0 });
     // 段落末尾処理：最終行が短すぎる（行が二行以上のとき）。
     if last + 1 == p.units.len() && start > 0 && pre.boxes[last + 1] - pre.boxes[start] < p.widow {
         d = d.saturating_add(WIDOW_DEMERITS);

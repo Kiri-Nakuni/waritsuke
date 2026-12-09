@@ -4515,7 +4515,7 @@ fn hyphen_class_width() {
 fn discretionary() {
     let Some(f) = fonts() else { return };
     let disc = |pre: &str, post: &str, nobreak: &str| {
-        inline(InlineKind::Discretionary { pre: pre.into(), post: post.into(), nobreak: nobreak.into() })
+        inline(InlineKind::Discretionary { pre: pre.into(), post: post.into(), nobreak: nobreak.into(), penalty: None })
     };
     let texts_with = |chars: u32, inlines: Vec<Inline>, restore: bool| {
         let mut s = settings(f.clone(), Direction::Yoko, chars);
@@ -4550,6 +4550,14 @@ fn discretionary() {
     // 規則で、漢字の直後の「々」を同じにする。
     assert_eq!(texts_with(5, vec![text("あいうえ佐々木です")], true), ["あいうえ佐", "佐木です"]);
     assert_eq!(texts_with(20, vec![text("あいうえ佐々木です")], true), ["あいうえ佐々木です"]);
+    // 改行しない罰なら、ここで改行しない。
+    let forbid = inline(InlineKind::Discretionary {
+        pre: "".into(),
+        post: "佐".into(),
+        nobreak: "々".into(),
+        penalty: Some(InlineKind::FORBID_BREAK),
+    });
+    assert_ne!(texts(5, vec![text("あいうえ佐"), forbid, text("木です")])[1], "佐木です");
     // 合字の中のハイフネーションの位置（自動・任意のハイフン）。合字のないフォントでも同じに組める。
     for word in ["office", "of\u{AD}fice"] {
         assert_eq!(texts(2, vec![text(word)]).concat().replace('\u{FB03}', "ffi"), "of-fice", "{word}");
