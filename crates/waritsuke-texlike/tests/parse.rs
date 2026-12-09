@@ -1300,5 +1300,5 @@ fn forward_reference_to_title_caption() {
     assert_eq!(d.numbered_paragraphs().count(), 1);
     // この試験のフォントはダミー。組版前の解決で、参照先の診断が出ないことだけ調べる。
     let l = waritsuke_core::Engine::new().layout(&d, waritsuke_core::Mode::Compile);
-    assert!(!l.diagnostics.iter().any(|d| d.message.contains("参照先")));
+    assert!(!l.diagnostics.iter().any(|d| d.message.to_string().contains("参照先")));
 }

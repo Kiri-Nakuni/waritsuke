@@ -10,7 +10,7 @@ pub(crate) fn has_counters(doc: &Document) -> bool {
     any_inline(doc, &|k| matches!(k, InlineKind::Step { .. } | InlineKind::Counter(_) | InlineKind::CounterRef(_)))
 }
 
-fn report(out: &mut Vec<Diagnostic>, source: SourceSpan, message: String) {
+fn report(out: &mut Vec<Diagnostic>, source: SourceSpan, message: crate::Message) {
     out.push(Diagnostic { kind: DiagnosticKind::Input, source, message });
 }
 
@@ -26,7 +26,7 @@ fn children(defs: &[CounterDef], stepped: &BTreeSet<&str>, diagnostics: &mut Vec
             Entry::Vacant(e) => {
                 e.insert(d.parent.as_deref());
             }
-            Entry::Occupied(_) => warn(format!("カウンタ `{}` の宣言が重複している", d.name)),
+            Entry::Occupied(_) => warn(crate::Message::CounterDuplicate { name: d.name.clone() }),
         }
     }
     let declared: BTreeSet<_> = parents.keys().copied().collect();
@@ -35,7 +35,7 @@ fn children(defs: &[CounterDef], stepped: &BTreeSet<&str>, diagnostics: &mut Vec
             && !declared.contains(p)
             && !stepped.contains(p)
         {
-            warn(format!("カウンタ `{name}` の親 `{p}` がない"));
+            warn(crate::Message::CounterParentMissing { name: name.to_string(), parent: p.to_string() });
             *parent = None;
         }
     }
@@ -51,7 +51,7 @@ fn children(defs: &[CounterDef], stepped: &BTreeSet<&str>, diagnostics: &mut Vec
         }
         if let Some(i) = path.iter().position(|&n| n == current) {
             for n in &path[i..] {
-                warn(format!("カウンタ `{n}` の親が循環している"));
+                warn(crate::Message::CounterCycle { name: n.to_string() });
                 parents.insert(n, None);
             }
         }
@@ -107,7 +107,7 @@ pub(crate) fn resolve_counters(doc: &mut Document, diagnostics: &mut Vec<Diagnos
                     e.insert(values.clone());
                 }
                 Entry::Occupied(e) => {
-                    report(diagnostics, source, format!("カウンタのラベル `{}` が重複している", e.key()))
+                    report(diagnostics, source, crate::Message::CounterLabelDuplicate { label: e.key().to_string() })
                 }
             }
         }
@@ -125,7 +125,7 @@ pub(crate) fn resolve_counters(doc: &mut Document, diagnostics: &mut Vec<Diagnos
                 let text = match labels.get(&r.label) {
                     Some(snapshot) => formatted(snapshot, &r.counter, &r.format),
                     None => {
-                        report(diagnostics, source, format!("カウンタの参照先 `{}` がない", r.label));
+                        report(diagnostics, source, crate::Message::CounterLabelMissing { label: r.label.clone() });
                         "??".into()
                     }
                 };
@@ -220,7 +220,10 @@ mod tests {
         resolve_counters(&mut doc, &mut diagnostics);
         assert_eq!(texts(&mut doc), ["0", "1", "0", "0", "??"]);
         assert_eq!(diagnostics.len(), 2);
-        assert!(diagnostics[0].message.contains("fig") && diagnostics[1].message.contains("missing"));
+        assert!(
+            diagnostics[0].message.to_string().contains("fig")
+                && diagnostics[1].message.to_string().contains("missing")
+        );
     }
 
     #[test]

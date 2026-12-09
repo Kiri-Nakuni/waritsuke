@@ -402,7 +402,7 @@ pub struct PositionedGlyph {
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub source: SourceSpan,
-    pub message: String,
+    pub message: crate::Message,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

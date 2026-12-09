@@ -28,6 +28,9 @@
 
 ### 変更（互換を壊す）
 
+- 診断の文を型にした：`Diagnostic::message` を `String` から `Message`（文ごとの変種と、文に埋める値）にした。
+  `Display` は既定の ja-JP の文（これまでと同じ文）。ほかの言語にするには `Localize` を実装して `Message::text` に
+  渡す（`None` を返した文は ja-JP になる）。`serde` では、文ではなく変種と値を書き出す。
 - `InlineKind::Discretionary` の `pre`・`post` を `Vec<DiscPart>` にした（文字列は `DiscPart::from_text`）。
   `InlineObject`・`Object`・`PlacedObject` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - 構造体リテラルに `Document::counters` と `BlockObject::caption` が必要になる。省略していた文書ではそれぞれ `vec![]` と `None` を指定する。

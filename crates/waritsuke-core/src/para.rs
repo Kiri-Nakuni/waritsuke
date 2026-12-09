@@ -211,7 +211,7 @@ pub(crate) struct Para {
     pub glues: Vec<GlueSpec>,
     pub glyphs: Vec<Glyph>,
     /// 組版の前提を満たさない入力など（インライン要素の番号と説明）。
-    pub problems: Vec<(u32, String)>,
+    pub problems: Vec<(u32, crate::Message)>,
     pub splits: Vec<Split>,
     /// 割注（[`Unit::warichu`] の番号）。
     pub warichu: Vec<WarichuGroup>,
@@ -581,12 +581,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
                 b.text(r.text.as_deref().unwrap_or(&r.after), idx);
             }
             InlineKind::ListLabel(_) if idx > 0 => {
-                b.problems.push((idx, "箇条書きのラベルは段落の先頭に置く（無視した）".into()));
+                b.problems.push((idx, crate::Message::ListLabelNotAtStart));
             }
             InlineKind::ListLabel(l) => label = Some(b.label(l, idx)),
             InlineKind::Tab if p.tabs.is_empty() => {
                 b.pieces.push(Piece::Kern(cx.ja_size));
-                b.problems.push((idx, "タブ位置がない段落のタブ記号は全角アキにする".into()));
+                b.problems.push((idx, crate::Message::TabWithoutStops));
             }
             InlineKind::Tab => {
                 b.pieces.push(Piece::Tab);
@@ -653,7 +653,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         if idx == 0 && !para.units.is_empty() {
             para.run_around = Some((o.lines as usize, first_indent + para.units[0].width));
         } else if idx > 0 {
-            para.problems.push((idx as u32, "回り込ませる外部オブジェクトは段落の先頭に置く（行送りを広げる）".into()));
+            para.problems.push((idx as u32, crate::Message::RunAroundNotAtStart));
         }
     }
     para
@@ -677,7 +677,7 @@ struct Builder<'b> {
     descents: Vec<(u32, Sp)>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
-    problems: Vec<(u32, String)>,
+    problems: Vec<(u32, crate::Message)>,
     next_group: u32,
     rubies: Vec<PendingRuby>,
     /// グループルビの、行頭・行末の形（[`RubyLineEdge::Base`] のとき）。
@@ -843,11 +843,10 @@ impl Builder<'_> {
         self.place(shaped, size, (center, start), how, src)
     }
 
-    fn report_missing(&mut self, shaped: &[ShapedGlyph], text: &str, idx: u32, font: &str) {
+    fn report_missing(&mut self, shaped: &[ShapedGlyph], text: &str, idx: u32, script: crate::Script) {
         for g in shaped.iter().filter(|g| g.gid == 0) {
-            let c = text[g.cluster as usize..].chars().next().unwrap_or('?');
-            let msg = format!("{font}のフォントと上書き・代替のフォントに字形がない：`{c}`（U+{:04X}）", c as u32);
-            self.problems.push((idx, msg));
+            let ch = text[g.cluster as usize..].chars().next().unwrap_or('?');
+            self.problems.push((idx, crate::Message::MissingGlyph { script, ch }));
         }
     }
 
@@ -909,7 +908,7 @@ impl Builder<'_> {
         const SHY: char = '\u{AD}';
         let mut shaped = self.cx.fonts.shape(word, Flow::Horizontal, false, self.cx.fonts.latin_sel());
         shaped.retain(|g| !word[g.cluster as usize..].starts_with(SHY));
-        self.report_missing(&shaped, word, idx, "欧文");
+        self.report_missing(&shaped, word, idx, crate::Script::Latin);
         let src = self.source(word, RunRole::Text);
         let how = match self.cx.direction {
             Direction::Yoko => Placement::Horizontal { baseline_size: self.cx.ja_size },
@@ -1026,7 +1025,7 @@ impl Builder<'_> {
         let rs = cx.ruby_size();
         let mark_text = mark.to_string();
         let shaped = cx.fonts.shape(&mark_text, self.flow_ja(), true, cx.fonts.ja_sel());
-        self.report_missing(&shaped, &mark_text, idx, "和文");
+        self.report_missing(&shaped, &mark_text, idx, crate::Script::Ja);
         let adv = cx.fonts.advance(&shaped, rs);
         let center = self.ruby_center();
         // 箱ごとに、字形の後ろに記号を続ける（箱の字形の範囲を連続に保つため、並べ直す）。
@@ -1192,7 +1191,7 @@ impl Builder<'_> {
                 if latin { (cx.fonts.latin_sel(), cx.latin_size) } else { (cx.fonts.ja_sel(), cx.ja_size) };
             let size = size0.scale(scale);
             let shaped = cx.fonts.shape(s, Flow::Horizontal, !latin, sel);
-            self.report_missing(&shaped, s, idx, if latin { "欧文" } else { "和文" });
+            self.report_missing(&shaped, s, idx, if latin { crate::Script::Latin } else { crate::Script::Ja });
             let src = self.source(s, RunRole::Text);
             let (glyphs, w) = self.place(&shaped, size, (Sp::ZERO, pen + advance), how, src);
             advance += w;
@@ -1368,7 +1367,7 @@ impl Builder<'_> {
         let (flow, how) =
             if rotated { (Flow::Horizontal, Placement::Rotated) } else { (self.flow_ja(), self.ja_placement(size)) };
         let shaped = cx.fonts.shape(text, flow, true, cx.fonts.ja_sel());
-        self.report_missing(&shaped, text, idx, "和文");
+        self.report_missing(&shaped, text, idx, crate::Script::Ja);
         let src = self.source(text, RunRole::Text);
         // クラスタごとに箱を作る。
         let mut k = 0;
@@ -1678,7 +1677,7 @@ impl Builder<'_> {
             for ((_, ruby), (a, b)) in segs.iter().zip(&ranges) {
                 let Some(ruby) = *ruby else { continue };
                 let shaped = cx.fonts.shape(ruby, Flow::Horizontal, true, cx.fonts.ja_sel());
-                self.report_missing(&shaped, ruby, idx, "和文");
+                self.report_missing(&shaped, ruby, idx, crate::Script::Ja);
                 let src = self.source(ruby, RunRole::Ruby);
                 let w = cx.fonts.advance(&shaped, rs);
                 let mut pen = -shw.half() + sx(*a) + (sx(*b - *a) - w).half();
@@ -1768,7 +1767,7 @@ impl Builder<'_> {
                             let g0 = self.glyphs.len();
                             let bw = self.furiwake_text(base, (size, latin_size), (center, pen), idx);
                             let shaped = cx.fonts.shape(ruby, self.flow_ja(), true, cx.fonts.ja_sel());
-                            self.report_missing(&shaped, ruby, idx, "和文");
+                            self.report_missing(&shaped, ruby, idx, crate::Script::Ja);
                             let rw = cx.fonts.advance(&shaped, rs);
                             let w = bw.max(rw);
                             for g in &mut self.glyphs[g0..] {
@@ -1799,7 +1798,7 @@ impl Builder<'_> {
                         // を括弧の箱の中央に置く。
                         let text = c.to_string();
                         let shaped = cx.fonts.shape(&text, Flow::Horizontal, false, cx.fonts.latin_sel());
-                        self.report_missing(&shaped, &text, idx, "欧文");
+                        self.report_missing(&shaped, &text, idx, crate::Script::Latin);
                         let Some(g0) = shaped.first() else { continue };
                         let face = cx.fonts.face(g0.face);
                         let height = face.to_sp(face.ascender() - face.descender(), em).max(Sp(1));
@@ -1819,7 +1818,7 @@ impl Builder<'_> {
                     crate::BracketKind::Char(c) => {
                         let text = c.to_string();
                         let shaped = cx.fonts.shape(&text, self.flow_ja(), true, cx.fonts.ja_sel());
-                        self.report_missing(&shaped, &text, idx, "和文");
+                        self.report_missing(&shaped, &text, idx, crate::Script::Ja);
                         let src = self.source(&text, RunRole::Text);
                         let (range, _) = self.place_ja(&shaped, em, Sp::ZERO, Sp::ZERO, src);
                         for g in &mut self.glyphs[range.start as usize..range.end as usize] {
@@ -1854,12 +1853,12 @@ impl Builder<'_> {
             let src = self.source(s, RunRole::Text);
             w += if latin {
                 let shaped = cx.fonts.shape(s, Flow::Horizontal, false, cx.fonts.latin_sel());
-                self.report_missing(&shaped, s, idx, "欧文");
+                self.report_missing(&shaped, s, idx, crate::Script::Latin);
                 let how = if yoko { Placement::Horizontal { baseline_size: size.0 } } else { Placement::Rotated };
                 self.place(&shaped, size.1, (center, pen + w), how, src).1
             } else {
                 let shaped = cx.fonts.shape(s, self.flow_ja(), true, cx.fonts.ja_sel());
-                self.report_missing(&shaped, s, idx, "和文");
+                self.report_missing(&shaped, s, idx, crate::Script::Ja);
                 self.place_ja(&shaped, size.0, center, pen + w, src).1
             };
             from = to;
@@ -1917,7 +1916,7 @@ impl Builder<'_> {
                         continue;
                     }
                     let shaped = cx.fonts.shape(word, Flow::Horizontal, false, cx.fonts.latin_sel());
-                    self.report_missing(&shaped, word, idx, "欧文");
+                    self.report_missing(&shaped, word, idx, crate::Script::Latin);
                     let how = match cx.direction {
                         Direction::Yoko => Placement::Horizontal { baseline_size: size },
                         Direction::Tate => Placement::Rotated,
@@ -1940,7 +1939,7 @@ impl Builder<'_> {
                 continue;
             }
             let shaped = cx.fonts.shape(run, self.flow_ja(), true, cx.fonts.ja_sel());
-            self.report_missing(&shaped, run, idx, "和文");
+            self.report_missing(&shaped, run, idx, crate::Script::Ja);
             let src = self.source(run, RunRole::Text);
             let mut k = 0;
             while k < shaped.len() {
@@ -1977,7 +1976,7 @@ impl Builder<'_> {
 
     fn check_pair(&mut self, p: &RubyPair, idx: u32) {
         if p.base.graphemes(true).count() != 1 {
-            self.problems.push((idx, format!("モノルビ・熟語ルビの親文字が一字でない：`{}`", p.base)));
+            self.problems.push((idx, crate::Message::RubyBaseNotSingle { base: p.base.clone() }));
         }
     }
 
@@ -2006,8 +2005,8 @@ impl Builder<'_> {
         for p in pairs {
             let base = cx.fonts.shape(&p.base, flow, true, cx.fonts.ja_sel());
             let ruby = cx.fonts.shape(&p.ruby, flow, true, cx.fonts.ja_sel());
-            self.report_missing(&base, &p.base, idx, "和文");
-            self.report_missing(&ruby, &p.ruby, idx, "和文");
+            self.report_missing(&base, &p.base, idx, crate::Script::Ja);
+            self.report_missing(&ruby, &p.ruby, idx, crate::Script::Ja);
             let first = self.glyphs.len() as u32;
             let (base_src, ruby_src) = (self.source(&p.base, RunRole::Text), self.source(&p.ruby, RunRole::Ruby));
             self.place_ja(&base, cx.ja_size, Sp::ZERO, Sp::ZERO, base_src);
@@ -2047,8 +2046,8 @@ impl Builder<'_> {
         let rs = cx.ruby_size();
         let base = cx.fonts.shape(base_text, self.flow_ja(), true, cx.fonts.ja_sel());
         let ruby = cx.fonts.shape(ruby_text, self.flow_ja(), true, cx.fonts.ja_sel());
-        self.report_missing(&base, base_text, idx, "和文");
-        self.report_missing(&ruby, ruby_text, idx, "和文");
+        self.report_missing(&base, base_text, idx, crate::Script::Ja);
+        self.report_missing(&ruby, ruby_text, idx, crate::Script::Ja);
         let adv =
             |g: &[ShapedGlyph], size: Sp| -> Vec<Sp> { g.iter().map(|g| cx.fonts.to_sp(g, g.advance, size)).collect() };
         let (ba, ra) = (adv(&base, cx.ja_size), adv(&ruby, rs));

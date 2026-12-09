@@ -192,7 +192,8 @@ impl qobject::TypesetView {
             let _ = thread.queue(move |mut view| match result {
                 Ok(layout) => {
                     register_fonts(&layout);
-                    let message = layout.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("\n");
+                    let message =
+                        layout.diagnostics.iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n");
                     let pages = layout.pages.len() as i32;
                     view.as_mut().rust_mut().preview.layout = Some(layout);
                     view.as_mut().set_page_count(pages);

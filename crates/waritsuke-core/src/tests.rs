@@ -2749,7 +2749,7 @@ fn inline_styles() {
         assert_eq!(l.diagnostics.len(), 1, "{:?}", l.diagnostics);
         let l = layout(vec![styled("Ab", InlineStyle { family: "none".into(), ..Default::default() })]);
         assert_ne!(run_of(&l, "Ab").font, alt.id());
-        assert!(l.diagnostics.iter().all(|d| d.message.contains("ファミリー")), "{:?}", l.diagnostics);
+        assert!(l.diagnostics.iter().all(|d| d.message.to_string().contains("ファミリー")), "{:?}", l.diagnostics);
 
         // 従属フォント：「sans」に欧文の書体がなければ、「alt」の欧文で組む（診断はない）。
         let mut linked = s.clone();
@@ -3051,7 +3051,7 @@ fn keep_groups() {
         // 9 行のまとまりは 8 行の段に入らない：分けて置く。
         let l = layout(true, 89);
         assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
-        assert!(l.diagnostics.iter().any(|d| d.message.contains("分割禁止")), "{:?}", l.diagnostics);
+        assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("分割禁止")), "{:?}", l.diagnostics);
     }
 }
 
@@ -3577,7 +3577,7 @@ fn overlay_placement_from_regions() {
         (rects[1].x, rects[1].width, rects[1].y, rects[1].height),
         (Sp::ZERO, b.x + b.width.half(), Sp::ZERO, pt(7))
     );
-    assert!(l.diagnostics.iter().any(|d| d.message.contains("Column(3)")));
+    assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("Column(3)")));
 }
 
 /// 差分：番号ごとに `Page::fingerprint` で比べる。最後のページだけを変えれば、最後のページだけが変わる。
@@ -4333,7 +4333,7 @@ fn anchors_and_page_refs() {
     // 参照先がない。
     let l = Engine::new()
         .layout(&Document { counters: vec![], settings: s, blocks: blocks("y") }, Mode::Preview { focus: None });
-    assert!(l.diagnostics.iter().any(|d| d.message.contains("`y`")), "{:?}", l.diagnostics);
+    assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("`y`")), "{:?}", l.diagnostics);
     glyph_of(&l, "?");
 }
 
@@ -4485,7 +4485,7 @@ fn place_refs() {
         &Document { counters: vec![], settings: s, blocks: vec![refer("none")] },
         Mode::Preview { focus: None },
     );
-    assert!(l.diagnostics.iter().any(|d| d.message.contains("`none`")), "{:?}", l.diagnostics);
+    assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("`none`")), "{:?}", l.diagnostics);
     glyph_of(&l, "下");
 }
 
@@ -4584,7 +4584,7 @@ fn relayout_stops_on_cycle() {
         let mut e = Engine::new();
         e.set_relayout(Relayout { passes: 3, stop_on_cycle });
         let l = e.layout(&doc, Mode::Preview { focus: None });
-        l.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n")
+        l.diagnostics.iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n")
     };
     assert!(messages(false).contains("定まらない"), "{}", messages(false));
     assert!(messages(true).contains("振動"), "{}", messages(true));

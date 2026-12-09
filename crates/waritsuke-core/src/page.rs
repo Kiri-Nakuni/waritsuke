@@ -265,14 +265,14 @@ impl<'a> Geometry<'a> {
     }
 
     /// 版面がページに収まらなければ、その旨。
-    pub fn check(&self) -> Option<String> {
+    pub fn check(&self) -> Option<crate::Message> {
         let p = self.paged.as_ref()?;
         let block = self.capacity();
         let (need_w, need_h) = match self.direction {
             Direction::Yoko => (p.gutter + self.full_span, p.head + block),
             Direction::Tate => (p.gutter + block, p.head + self.full_span),
         };
-        (need_w > p.width || need_h > p.height).then(|| "版面がページに収まらない".to_owned())
+        (need_w > p.width || need_h > p.height).then_some(crate::Message::TextBlockTooLarge)
     }
 
     /// ページ `page_no`（0 始まり）の本の中の位置。ページなしのモードでは `None`。

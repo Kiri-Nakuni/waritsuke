@@ -147,19 +147,14 @@ impl Engine {
             layout.diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Input,
                 source: SourceSpan::default(),
-                message: format!("{kind}の参照先 `{name}` がない"),
+                message: crate::Message::ReferenceMissing { kind, name },
             });
         }
         if unsettled {
             layout.diagnostics.push(Diagnostic {
                 kind: DiagnosticKind::Input,
                 source: SourceSpan::default(),
-                message: if cycled {
-                    "位置に依存する文言が振動するので、組み直しを打ち切った（選んだ文言で組むと、参照先の位置が変わる）"
-                } else {
-                    "位置に依存する文言が定まらない（選んだ文言で組むと、参照先の位置が変わる）"
-                }
-                .into(),
+                message: crate::Message::PlaceTextUnsettled { stopped: cycled },
             });
         }
         layout
@@ -190,7 +185,7 @@ impl Engine {
                     None => diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Settings,
                         source: SourceSpan::default(),
-                        message: "フォントを読み込めない".into(),
+                        message: crate::Message::FontUnreadable,
                     }),
                 }
             }
@@ -483,8 +478,10 @@ impl Engine {
             let para = &self.paras[key].value;
             let p = paragraphs[i].0;
             for (inline, msg) in &para.problems {
-                let kind =
-                    if msg.contains("字形がない") { DiagnosticKind::MissingGlyph } else { DiagnosticKind::Input };
+                let kind = match msg {
+                    crate::Message::MissingGlyph { .. } => DiagnosticKind::MissingGlyph,
+                    _ => DiagnosticKind::Input,
+                };
                 diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
             }
             // 大きさ・位置を変えた字が、隣の行の字の枠に掛かるか（行送りは変えない）。
@@ -494,7 +491,7 @@ impl Engine {
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Input,
                         source: p.inlines[inline as usize].source,
-                        message: "大きさ・位置を変えた字が隣の行に掛かる（行送りは変えない）".into(),
+                        message: crate::Message::RaisedOverlapsLine,
                     });
                 }
             }
@@ -522,7 +519,7 @@ impl Engine {
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Overfull,
                         source: p.inlines[inline].source,
-                        message: format!("行が行長を {:.2} pt 超えた", set.overflow.0 as f64 / 65536.0),
+                        message: crate::Message::Overfull { overflow: set.overflow },
                     });
                 }
             }
@@ -673,7 +670,7 @@ impl Engine {
                             diagnostics.push(Diagnostic {
                                 kind: DiagnosticKind::Input,
                                 source: SourceSpan::default(),
-                                message: "分割禁止のまとまりは入れ子にできない（内側を無視する）".into(),
+                                message: crate::Message::NestedKeep,
                             });
                         }
                         continue;
@@ -683,7 +680,7 @@ impl Engine {
                             diagnostics.push(Diagnostic {
                                 kind: DiagnosticKind::Input,
                                 source: SourceSpan::default(),
-                                message: "分割禁止のまとまりの終わりに始まりがない".into(),
+                                message: crate::Message::KeepEndWithoutStart,
                             });
                             continue;
                         }
@@ -845,7 +842,7 @@ impl Engine {
                 diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Input,
                     source: SourceSpan::default(),
-                    message: "分割禁止のまとまりの終わりがない（無視する）".into(),
+                    message: crate::Message::KeepWithoutEnd,
                 });
             }
             for &(from, to) in &keeps {
@@ -854,7 +851,7 @@ impl Engine {
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Input,
                         source: SourceSpan::default(),
-                        message: "分割禁止のまとまりが段より長い（分けて置く）".into(),
+                        message: crate::Message::KeepTooLong,
                     });
                 }
                 if let Some(first) = pieces.get_mut(from) {
@@ -1126,7 +1123,7 @@ impl Engine {
                         diagnostics.push(Diagnostic {
                             kind: DiagnosticKind::Input,
                             source: o.object.source,
-                            message: "外部オブジェクトが行長より長い（行長にする）".into(),
+                            message: crate::Message::ObjectTooLong,
                         });
                         length = measure;
                     }
@@ -1334,7 +1331,7 @@ impl Engine {
                 None => diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Input,
                     source: SourceSpan::default(),
-                    message: format!("重ねて描くもの `{}` の置き場所がない", o.object.key),
+                    message: crate::Message::OverlayAnchorMissing { key: o.object.key.clone() },
                 }),
             }
         }
@@ -1391,7 +1388,7 @@ impl Engine {
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Input,
                         source: SourceSpan::default(),
-                        message: format!("重ねて描くもの `{}` の領域がページにない", o.object.key),
+                        message: crate::Message::OverlayRegionMissing { key: o.object.key.clone() },
                     });
                     continue;
                 };
@@ -1402,10 +1399,7 @@ impl Engine {
                         diagnostics.push(Diagnostic {
                             kind: DiagnosticKind::Input,
                             source: SourceSpan::default(),
-                            message: format!(
-                                "重ねて描くもの `{}` の位置の領域 {region:?} がページにない",
-                                o.object.key
-                            ),
+                            message: crate::Message::OverlayPlaceRegionMissing { key: o.object.key.clone(), region },
                         });
                         continue;
                     }
@@ -1429,7 +1423,7 @@ impl Engine {
                 diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Input,
                     source: SourceSpan::default(),
-                    message: format!("{} ページ目の重なりの順に矛盾がある", page_no + 1),
+                    message: crate::Message::LayerOrderConflict { page: page_no },
                 });
             }
             for ((decor, i, ..), depth) in layers.iter().zip(depths) {
@@ -1570,7 +1564,7 @@ fn adjustable(para: &Para, in_title: bool) -> bool {
 
 /// 組んだ結果 `layout` のアンカーから、ページ参照の番号の字と位置に依存する文言を決めて `doc` に入れる。前と
 /// 違うものがあれば `true`。参照先のないものは `missing` に（種類、名前）を足す。
-fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static str, String)>) -> bool {
+fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(crate::ReferenceKind, String)>) -> bool {
     let find = |name: &str| layout.anchors.iter().find(|a| a.name == name);
     let spread = |page: usize| layout.pages.get(page).and_then(|p| p.place).map_or(page, |p| p.number as usize / 2);
     let mut changed = false;
@@ -1587,7 +1581,7 @@ fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static
                     (None, None) => (a.page + 1).to_string(),
                 },
                 None => {
-                    missing.push(("ページ参照", r.name.clone()));
+                    missing.push((crate::ReferenceKind::Page, r.name.clone()));
                     "??".into()
                 }
             },
@@ -1612,7 +1606,7 @@ fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(&'static
                     }
                 }
                 (_, None) => {
-                    missing.push(("位置に依存する文言", r.target.clone()));
+                    missing.push((crate::ReferenceKind::Place, r.target.clone()));
                     r.after.clone()
                 }
                 (None, Some(_)) => r.after.clone(),

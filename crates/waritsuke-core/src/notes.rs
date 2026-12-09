@@ -138,7 +138,7 @@ pub(crate) fn prepare(
                         None => diagnostics.push(Diagnostic {
                             kind: DiagnosticKind::Input,
                             source: inline.source,
-                            message: "横組には頭注がない（合印だけを置く）".into(),
+                            message: crate::Message::HeadnoteInYoko,
                         }),
                     },
                 }
@@ -147,7 +147,7 @@ pub(crate) fn prepare(
                     diagnostics.push(Diagnostic {
                         kind: DiagnosticKind::Input,
                         source: inline.source,
-                        message: "注の本文の中の注は無視する".into(),
+                        message: crate::Message::NestedNote,
                     });
                 }
             }

@@ -187,7 +187,8 @@ impl qobject::TypesetDocument {
             let _ = thread.queue(move |mut doc| match result {
                 Ok(layout) => {
                     register_fonts(&layout);
-                    let message = layout.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("\n");
+                    let message =
+                        layout.diagnostics.iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n");
                     let pages = layout.pages.len() as i32;
                     doc.as_mut().rust_mut().preview.layout = Some(layout);
                     doc.as_mut().set_page_count(pages);
