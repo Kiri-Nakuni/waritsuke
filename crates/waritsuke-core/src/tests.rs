@@ -4498,3 +4498,14 @@ fn apostrophe_and_hard_hyphen() {
     assert_eq!(glyphs, 10);
     assert_ne!(glyph_of(&l, "w").2, glyph_of(&l, "k").2);
 }
+
+/// ハイフン類（cl-03）の幅：‐ は四分、゠ は二分（全角の字形のとき）。
+#[test]
+fn hyphen_class_width() {
+    let Some(f) = fonts() else { return };
+    let s = settings(f, Direction::Yoko, 20);
+    let em = s.ja_font_size();
+    let width = |t: &str| build(&s, &para_of(vec![text(t)])).units[1].width;
+    assert_eq!(width("あ\u{2010}あ"), Sp(em.0 / 4));
+    assert_eq!(width("あ\u{30A0}あ"), Sp(em.0 / 2));
+}

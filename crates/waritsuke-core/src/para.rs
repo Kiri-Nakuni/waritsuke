@@ -1277,6 +1277,20 @@ impl Builder<'_> {
                     g.inline -= shift;
                 }
             }
+            // ハイフン類（cl-03）の全角の字形は、‐ を四分、゠・– を二分の箱にし、墨を箱の中央に動かす（JLReq の
+            // cl-03 の字の幅）。
+            let narrow = match c {
+                '\u{2010}' => Some(size.0 / 4),
+                '\u{30A0}' | '\u{2013}' => Some(size.0 / 2),
+                _ => None,
+            };
+            if let Some(w) = narrow.filter(|_| class == Class::HYPHEN && !rotated && advance.0 * 10 >= size.0 * 9) {
+                width = Sp(w);
+                let shift = Sp((advance.0 - w) / 2);
+                for g in &mut self.glyphs[glyphs.start as usize..glyphs.end as usize] {
+                    g.inline -= shift;
+                }
+            }
             let hang =
                 if cx.rules.hanging && matches!(class, Class::FULL_STOP | Class::COMMA) { width } else { Sp::ZERO };
             self.push_atom(
