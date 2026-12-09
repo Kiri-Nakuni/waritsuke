@@ -17,6 +17,12 @@
   `Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
 - `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
 
+### 変更（互換を壊す）
+
+- `Rules`・`HeadingRules`・`RubyRules`・`Numbering`・`Relayout`・`CompilePenalties` を `#[non_exhaustive]` にした。
+  これからはフィールドを足しても互換を壊さない。クレートの外では構造体リテラル（`..Default::default()` を含む）で
+  作れないので、`Default::default()` から作ってフィールドを書き換える。
+
 ### 修正
 
 - panic を直した：語の最後の英字が ASCII でない語のハイフネーション（`A café.`）、行送りが 0 のときの長さで指定した

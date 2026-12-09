@@ -75,7 +75,7 @@ fn front_matter_full() {
             pagination: Pagination {
                 binding: Binding::Right,
                 first_page: 2,
-                folio: Numbering { start: 2, style: FolioStyle::Kanji, order: FolioOrder::Descending },
+                folio: numbering(2, FolioStyle::Kanji, FolioOrder::Descending),
                 folio_marks: [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
                     .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
                     .to_vec(),
@@ -586,10 +586,7 @@ fn reverse_folio() {
     let PageMode::Paged { pagination, .. } = doc(front).settings.page.mode else { panic!() };
     assert_eq!(pagination.folio_marks.len(), 2);
     assert_eq!(pagination.folio_marks[0].numbering, None);
-    assert_eq!(
-        pagination.folio_marks[1].numbering,
-        Some(Numbering { start: 320, style: FolioStyle::Arabic, order: FolioOrder::Descending })
-    );
+    assert_eq!(pagination.folio_marks[1].numbering, Some(numbering(320, FolioStyle::Arabic, FolioOrder::Descending)));
     let only_pos = front.replace("revfoliostart = 320\n", "");
     assert!(parse(&only_pos).is_err());
 }
@@ -1206,4 +1203,10 @@ fn out_of_range_values() {
     assert!(with("fontsize = 140737488355327.99999999999999999pt").is_err());
     let src = format!("{FRONT}\\begin{{enumerate}}[start=4294967295]\n\\item a\n\\item b\n\\end{{enumerate}}");
     assert!(parse(&src).is_ok());
+}
+
+fn numbering(start: u32, style: FolioStyle, order: FolioOrder) -> Numbering {
+    let mut n = Numbering::default();
+    (n.start, n.style, n.order) = (start, style, order);
+    n
 }

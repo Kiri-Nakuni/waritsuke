@@ -210,6 +210,7 @@ pub enum LineBreaking {
 
 /// 組版の規則の選択（docs/jlreq-rules.md §6）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Rules {
     pub kinsoku: KinsokuLevel,
     /// 段落の先頭行の字下げ。
@@ -260,6 +261,7 @@ pub enum LineAdjust {
 
 /// 見出しの組み方の選択（docs/jlreq-rules.md §6 の O-14・O-15）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct HeadingRules {
     /// 見出しを折り返したときの行間（JLReq §4.1.6：見出しの字の大きさの三分アキ又は二分アキ）。
     pub line_gap: HeadingLineGap,
@@ -298,6 +300,7 @@ pub enum TcyFit {
 
 /// ルビの組み方の選択（docs/jlreq-rules.md §6 の O-4〜O-6）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct RubyRules {
     /// モノルビ・熟語ルビの既定の位置（O-4）。個々のルビの [`Ruby::position`](crate::Ruby::position) が優先する。
     pub position: RubyPosition,
@@ -671,6 +674,7 @@ impl Pagination {
 
 /// ノンブルの数え方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Numbering {
     /// 文書の最初のページの番号。
     pub start: u32,
@@ -813,6 +817,7 @@ pub struct FigureLines {
 /// ページ参照・位置に依存する文言の組み直し（[`crate::Engine::layout_with`]）の打ち切り方。組み直しは文書の
 /// 設定によらないので、エンジンに持たせる（[`crate::Engine::set_relayout`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Relayout {
     /// 組み直す回数の上限（最初の組版を除く）。既定は 3。
     pub passes: u8,
@@ -831,6 +836,7 @@ impl Default for Relayout {
 /// 文書の設定からは変えない。値は行の費用（段落最適化の demerits：調整のない行で 100、悪い行で 1 万程度）と同じ
 /// 尺度。既定は [`CompileStyle::Loose`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CompilePenalties {
     /// 段落の最初の行だけが段の末尾に残るとき。
     pub lone_first: u32,

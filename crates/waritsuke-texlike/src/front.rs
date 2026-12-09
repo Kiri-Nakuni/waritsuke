@@ -6,10 +6,10 @@
 use crate::Lang;
 use waritsuke_core::{
     Align, Binding, BracketOverhang, Columns, Direction, FamilyLink, FolioMark, FolioOrder, FolioPosition, FolioStyle,
-    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing,
-    MarkPlacement, NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize,
-    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, Script,
-    SidenoteSide, SourceSpan, Sp, TcyFit,
+    GroupRubySpacing, HeadingLineGap, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize, ParallelArea,
+    Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, Rules, Scaled, Script, SidenoteSide, SourceSpan,
+    Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -228,6 +228,39 @@ fn set_once<T>(slot: &mut Option<T>, v: T, dup: impl FnOnce() -> String) -> Resu
 }
 
 impl Raw {
+    /// 組版の規則。書いていないものは `Rules::default()` のまま。
+    fn rules(&self) -> Rules {
+        let mut r = Rules::default();
+        r.kinsoku = self.kinsoku.unwrap_or_default();
+        r.indent = self.indent.unwrap_or(r.indent);
+        r.hanging = self.hanging.unwrap_or(false);
+        r.reduction = self.reduction.unwrap_or_default();
+        r.adjust = self.adjust.unwrap_or_default();
+        r.restore_iteration_mark = self.restore_iteration.unwrap_or(false);
+        let ruby = &mut r.ruby;
+        ruby.position = self.ruby_position.unwrap_or_default();
+        ruby.overhang_katakana = self.ruby_katakana.unwrap_or(true);
+        ruby.jukugo = self.jukugo.unwrap_or_default();
+        ruby.overhang = self.ruby_overhang.unwrap_or_default();
+        ruby.opening_bracket = self.ruby_bracket.unwrap_or_default();
+        ruby.jukugo_reach = self.jukugo_reach.unwrap_or_default();
+        ruby.group = self.group_ruby.unwrap_or_default();
+        ruby.group_end_limit = self.group_ruby_ends.unwrap_or_default();
+        ruby.line_edge = self.ruby_line_edge.unwrap_or_default();
+        r.tatechuyoko = self.tcy.unwrap_or_default();
+        r.widow = self.widow.unwrap_or(0);
+        r.figure_lines = self
+            .figure_lines
+            .filter(|&n| n > 0)
+            .map(|lines| waritsuke_core::FigureLines { lines, penalty: self.figure_lines_penalty.unwrap_or(3000) });
+        r.hyphenate = self.hyphenate.unwrap_or(true);
+        r.warichu_gap = self.warichu_gap.flatten();
+        r.connect_dashes = self.connect_dashes.unwrap_or(r.connect_dashes);
+        r.heading.line_gap = self.heading_gap.unwrap_or_default();
+        r.heading.keep_at_even_page_end = self.heading_even_end.unwrap_or(r.heading.keep_at_even_page_end);
+        r
+    }
+
     fn read_line(&mut self, start: usize, line: &str) -> Result<(), ParseError> {
         let err = |msg: String| ParseError::new(start, start + line.len(), msg);
         let content = line.split_once('#').map_or(line, |(c, _)| c).trim();
@@ -553,6 +586,7 @@ impl Raw {
 
     /// 既定値を補う。必須の値がなければ `errors` に足し、その値には仮の値を入れる（戻り値は `errors` が空のときだけ使う）。
     fn finish(self, span: SourceSpan, errors: &mut Vec<ParseError>) -> FrontMatter {
+        let rules = self.rules();
         let mut report = |message: String| errors.push(ParseError { span, message });
         let chars_per_line = required(self.chars, "chars", &mut report);
         let mut font = |v: Option<FontSpec>, name: &str| {
@@ -578,19 +612,16 @@ impl Raw {
         let mode = if self.paged.unwrap_or(true) {
             let default = Pagination::for_direction(direction);
             let first_page = self.first_page.unwrap_or(default.first_page);
-            let folio = Numbering {
-                start: self.folio_start.unwrap_or(first_page),
-                style: self.folio_style.unwrap_or(default.folio.style),
-                order: self.folio_order.unwrap_or_default(),
-            };
+            let mut folio = Numbering::default();
+            folio.start = self.folio_start.unwrap_or(first_page);
+            folio.style = self.folio_style.unwrap_or(default.folio.style);
+            folio.order = self.folio_order.unwrap_or_default();
             // 逆ノンブル：書き方は同じで、増え方を逆にする。
-            let reverse = Numbering {
-                start: self.rev_folio_start.unwrap_or(0),
-                order: match folio.order {
-                    FolioOrder::Ascending => FolioOrder::Descending,
-                    FolioOrder::Descending => FolioOrder::Ascending,
-                },
-                ..folio
+            let mut reverse = folio;
+            reverse.start = self.rev_folio_start.unwrap_or(0);
+            reverse.order = match folio.order {
+                FolioOrder::Ascending => FolioOrder::Descending,
+                FolioOrder::Descending => FolioOrder::Ascending,
             };
             if self.rev_folio_positions.is_some() != self.rev_folio_start.is_some() {
                 report("`revfoliopos` と `revfoliostart` は両方を指定する".into());
@@ -659,40 +690,7 @@ impl Raw {
             mode,
             chars_per_line,
             line_spacing,
-            rules: Rules {
-                kinsoku: self.kinsoku.unwrap_or_default(),
-                indent: self.indent.unwrap_or(Rules::default().indent),
-                hanging: self.hanging.unwrap_or(false),
-                reduction: self.reduction.unwrap_or_default(),
-                adjust: self.adjust.unwrap_or_default(),
-                restore_iteration_mark: self.restore_iteration.unwrap_or(false),
-                ruby: RubyRules {
-                    position: self.ruby_position.unwrap_or_default(),
-                    overhang_katakana: self.ruby_katakana.unwrap_or(true),
-                    jukugo: self.jukugo.unwrap_or_default(),
-                    overhang: self.ruby_overhang.unwrap_or_default(),
-                    opening_bracket: self.ruby_bracket.unwrap_or_default(),
-                    jukugo_reach: self.jukugo_reach.unwrap_or_default(),
-                    group: self.group_ruby.unwrap_or_default(),
-                    group_end_limit: self.group_ruby_ends.unwrap_or_default(),
-                    line_edge: self.ruby_line_edge.unwrap_or_default(),
-                },
-                tatechuyoko: self.tcy.unwrap_or_default(),
-                widow: self.widow.unwrap_or(0),
-                figure_lines: self.figure_lines.filter(|&n| n > 0).map(|lines| waritsuke_core::FigureLines {
-                    lines,
-                    penalty: self.figure_lines_penalty.unwrap_or(3000),
-                }),
-                hyphenate: self.hyphenate.unwrap_or(true),
-                warichu_gap: self.warichu_gap.flatten(),
-                connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),
-                heading: HeadingRules {
-                    line_gap: self.heading_gap.unwrap_or_default(),
-                    keep_at_even_page_end: self
-                        .heading_even_end
-                        .unwrap_or(HeadingRules::default().keep_at_even_page_end),
-                },
-            },
+            rules,
             focus_breaking: self.focus_breaking.unwrap_or_default(),
             notes: {
                 let mut notes = NoteSettings::for_direction(direction);
