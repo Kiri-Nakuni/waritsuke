@@ -177,6 +177,11 @@ pub fn page_paint(
     for o in under.iter_mut().chain(&mut over) {
         o.x += x;
         o.y += y;
+        // 描く範囲を限る矩形も同じだけずらす（幅が負なら限らない）。
+        if o.clip_width >= 0.0 {
+            o.clip_x += x;
+            o.clip_y += y;
+        }
     }
     let mut regions = if regions { page_regions(page, scale) } else { Vec::new() };
     for r in &mut regions {

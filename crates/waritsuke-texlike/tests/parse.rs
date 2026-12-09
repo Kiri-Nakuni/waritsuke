@@ -1182,3 +1182,15 @@ fn paragraph_of_line() {
     assert_eq!(got, want);
     assert_eq!(d.numbered_paragraphs().count(), 6);
 }
+
+/// 範囲外の値は panic せずに誤りにする（字の大きさが正でない、長さ・番号のあふれ）。
+#[test]
+fn out_of_range_values() {
+    let with = |key: &str| parse(&FRONT.replacen("---\n", &format!("---\n{key}\n"), 1));
+    assert!(with("fontsize = -12pt").is_err());
+    assert!(with("fontsize = 0pt").is_err());
+    assert!(with("jafontscale = -1").is_err());
+    assert!(with("fontsize = 140737488355327.99999999999999999pt").is_err());
+    let src = format!("{FRONT}\\begin{{enumerate}}[start=4294967295]\n\\item a\n\\item b\n\\end{{enumerate}}");
+    assert!(parse(&src).is_ok());
+}

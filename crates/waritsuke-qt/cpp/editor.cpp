@@ -1,3 +1,4 @@
+#include <QtCore/QSaveFile>
 #include "waritsuke-qt/cpp/editor.h"
 
 #include <QtCore/QDir>
@@ -207,12 +208,13 @@ private:
                 return false;
             }
         }
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        // 一時ファイルに書き、全部書けたときだけ置き換える（途中で失敗しても元の原稿を壊さない）。
+        QSaveFile file(path);
+        const QByteArray bytes = m_edit->toPlainText().toUtf8();
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text) || file.write(bytes) != bytes.size() || !file.commit()) {
             QMessageBox::warning(this, QStringLiteral("保存できない"), path + QStringLiteral("：") + file.errorString());
             return false;
         }
-        file.write(m_edit->toPlainText().toUtf8());
         setPath(path);
         setWindowModified(false);
         return true;

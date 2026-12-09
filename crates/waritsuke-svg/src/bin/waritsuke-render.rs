@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use waritsuke_core::{CompileStyle, Engine, Mode};
-use waritsuke_svg::{Outlines, page_svg};
+use waritsuke_svg::{Outlines, page_svg_with};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -58,10 +58,22 @@ fn main() {
         eprintln!("{src}:{}..{}: {:?}: {}", d.source.start, d.source.end, d.kind, d.message);
     }
     std::fs::create_dir_all(out).expect("出力のフォルダ");
+    // 相対パスの画像の鍵は原稿のフォルダからのパスなので、書き出し先から見たパスに直す。
+    let base =
+        std::fs::canonicalize(Path::new(src).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+            .expect("原稿のフォルダ");
+    let out_dir = std::fs::canonicalize(out).expect("出力のフォルダ");
+    let href = |key: &str| {
+        let p = Path::new(key);
+        if p.is_absolute() || key.contains("://") {
+            return key.to_string();
+        }
+        relative(&out_dir, &base.join(p)).to_string_lossy().replace('\\', "/")
+    };
     let mut outlines = Outlines::default();
     for (i, page) in layout.pages.iter().enumerate() {
         let path = Path::new(out).join(format!("page-{:03}.svg", i + 1));
-        std::fs::write(&path, page_svg(&layout, page, &mut outlines)).expect("書き出し");
+        std::fs::write(&path, page_svg_with(&layout, page, &mut outlines, &href)).expect("書き出し");
     }
 }
 
@@ -80,6 +92,20 @@ fn regions(src: &str, out: &str) {
     let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let pages: Vec<_> = layout.pages.iter().skip(1).collect();
     std::fs::write(out, waritsuke_svg::regions_svg(&pages)).expect("書き出し");
+}
+
+/// `from` から `to` への相対パス（どちらも絶対パス）。
+fn relative(from: &Path, to: &Path) -> std::path::PathBuf {
+    let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut r = std::path::PathBuf::new();
+    for _ in common..a.len() {
+        r.push("..");
+    }
+    for c in &b[common..] {
+        r.push(c);
+    }
+    r
 }
 
 /// 原稿を読み、フォントを読み込んで文書にする。誤りがあれば報告して終える。

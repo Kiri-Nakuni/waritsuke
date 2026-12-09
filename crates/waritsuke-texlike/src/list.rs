@@ -123,7 +123,7 @@ impl ListLevel {
             (None, Some(m)) => m.clone(),
             (None, None) => {
                 let n = self.next;
-                self.next += 1;
+                self.next = self.next.saturating_add(1);
                 let (before, mut number, mut after) = waritsuke_core::format_number(&self.format, n);
                 // 縦中横の番号の直後のピリオド（半角・全角）は、番号と一緒に縦中横にする。
                 if self.tcy

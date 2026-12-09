@@ -23,6 +23,14 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # 宣言した最低の Rust（Cargo.toml の rust-version）でビルドできるか。Qt の層は除く。
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo build -p waritsuke-core -p waritsuke-texlike -p waritsuke-svg --all-targets
+
   test:
     name: test (${{ matrix.os }}, Qt ${{ matrix.qt }})
     strategy:

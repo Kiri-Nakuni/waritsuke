@@ -42,6 +42,12 @@ fn pt(sp: waritsuke_core::Sp) -> f64 {
 
 /// ページを SVG にする。単位は pt。
 pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String {
+    page_svg_with(layout, page, outlines, &|key| key.to_string())
+}
+
+/// [`page_svg`] と同じで、外部オブジェクトの画像の参照を `href`（鍵から参照へ）で決める。原稿と別のフォルダに
+/// 書き出すとき、相対パスの鍵を書き出し先から見たパスに直すのに使う。
+pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href: &dyn Fn(&str) -> String) -> String {
     let (w, h) = (pt(page.width), pt(page.height));
     let mut s = String::new();
     writeln!(s, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#)
@@ -68,7 +74,7 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
         if let DisplayItem::Object(o) = item {
             // 外部オブジェクト：鍵を画像の参照にし、箱の枠を破線で描く（画像がなくても場所が分かるように）。
             let (x, y, rw, rh) = (pt(o.rect.x), pt(o.rect.y), pt(o.rect.width), pt(o.rect.height));
-            let (key, alt) = (escape(&o.key), escape(&o.alt));
+            let (key, alt) = (escape(&href(&o.key)), escape(&o.alt));
             let image = |x: f64, y: f64| {
                 format!(
                     r#"<image x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" href="{key}" preserveAspectRatio="xMidYMid meet"><title>{alt}</title></image>"#

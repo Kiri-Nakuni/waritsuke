@@ -949,6 +949,9 @@ fn soft_hyphen() {
     };
     assert_eq!(glyphs("あいうえおか type\u{AD}setting"), 6 + 11 + 1);
     assert_eq!(glyphs("type\u{AD}set"), 7);
+    // 語の最後の英字が ASCII でなくても、語の途中で切らない（panic しない）。
+    s.rules.hyphenate = true;
+    assert_eq!(build(&s, &para_of(vec![text("café.")])).units.len(), 1);
 }
 
 /// 強制改行：必ずそこで改行し、前の行は空けない。段落の先頭・末尾と、続けて書いた二つ目以降は無視する。
@@ -3139,6 +3142,10 @@ fn block_object_by_length() {
         }),
         Block::Paragraph(para_of(vec![text("後")])),
     ];
+    // 行送りが 0 でも panic しない。
+    let mut zero = s.clone();
+    zero.page.line_spacing = LineSpacing::Pitch(Length::Abs(Sp::ZERO));
+    let _ = Engine::new().layout(&Document { settings: zero, blocks: blocks.clone() }, Mode::Preview { focus: None });
     let l = Engine::new().layout(&Document { settings: s, blocks }, Mode::Preview { focus: None });
     let fig = l.pages[0]
         .all_items()

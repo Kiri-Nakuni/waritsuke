@@ -250,7 +250,8 @@ impl<'a> Geometry<'a> {
     /// 行送り方向の長さ `extent` が収まる最小の行取りの行数（[`Self::block_extent`] の逆。1 以上）。
     pub fn lines_for(&self, extent: Sp) -> usize {
         let rest = (extent - self.ja_size).0.max(0);
-        1 + (rest + self.pitch.0 - 1) as usize / self.pitch.0.max(1) as usize
+        let pitch = self.pitch.0.max(1);
+        1 + ((rest + pitch - 1) / pitch) as usize
     }
 
     /// 版面の行数（ページなしのモードでは区画の行数）。

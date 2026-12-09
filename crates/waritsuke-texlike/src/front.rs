@@ -261,8 +261,20 @@ impl Raw {
             "mode" => {
                 put(&mut self.paged, choose(key, value, &[("paged", true), ("unpaged", false)]).map_err(&err)?, dup)
             }
-            "fontsize" => put(&mut self.font_size, abs(value)?, dup),
-            "jafontscale" => put(&mut self.ja_font_scale, parse_scaled(value).map_err(&err)?, dup),
+            "fontsize" => {
+                let v = abs(value)?;
+                if v <= Sp::ZERO {
+                    return Err(err(format!("`fontsize` は正の長さ：`{value}`")));
+                }
+                put(&mut self.font_size, v, dup)
+            }
+            "jafontscale" => {
+                let v = parse_scaled(value).map_err(&err)?;
+                if v.0 <= 0 {
+                    return Err(err(format!("`jafontscale` は正の数：`{value}`")));
+                }
+                put(&mut self.ja_font_scale, v, dup)
+            }
             "jafontsize" => Err(err("`jafontsize` は参照のみ（`fontsize` × `jafontscale`）で、指定できない".into())),
             "paper" => {
                 let mut it = value.split_whitespace();

@@ -2568,7 +2568,7 @@ fn hyphenation_points(word: &str) -> Vec<usize> {
         std::sync::LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
     let Some(dict) = DICT.as_ref() else { return Vec::new() };
     let start = word.find(|c: char| c.is_alphabetic()).unwrap_or(word.len());
-    let end = word.rfind(|c: char| c.is_alphabetic()).map_or(start, |i| i + 1);
+    let end = word.char_indices().rfind(|(_, c)| c.is_alphabetic()).map_or(start, |(i, c)| i + c.len_utf8());
     let core = &word[start..end];
     if core.is_empty() || !core.chars().all(|c| c.is_ascii_alphabetic()) {
         return Vec::new();
