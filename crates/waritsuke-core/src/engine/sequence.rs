@@ -1,0 +1,405 @@
+//! 文書のブロックを、組む段落の並び（[`Source`]）と行の並びの元（[`Slot`]）にする。
+//!
+//! 段落の番号（`Source` の添え字）は、行の並びの元・行の並び（[`super::flow::Row`]）・組んだ段落
+//! （[`super::Entry`]）が共通に使う。
+
+use std::ops::Range;
+
+use super::heading::{CutIn, cut_in, run_in_paragraphs};
+use super::*;
+
+/// 段落の種類。
+#[derive(Clone, Copy)]
+pub enum Kind<'a> {
+    Body,
+    Caption(&'a crate::BlockObject, usize),
+    Heading(&'a Heading),
+    /// 見出しの副題。
+    Subtitle(&'a Heading),
+    Quote(&'a Quote),
+}
+
+impl Kind<'_> {
+    /// 段抜きの見出しか（段組のときだけ）。
+    pub fn spans(self, geometry: &Geometry<'_>) -> bool {
+        matches!(self, Kind::Heading(h) | Kind::Subtitle(h) if h.span == HeadingSpan::All) && geometry.columns() > 1
+    }
+
+    /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。
+    pub fn scale(self) -> Scaled {
+        let size = match self {
+            Kind::Body | Kind::Caption(..) => return Scaled::ONE,
+            Kind::Heading(h) => h.size,
+            Kind::Subtitle(h) => h.subtitle.as_ref().map_or(h.size, |s| s.size),
+            Kind::Quote(q) => q.size,
+        };
+        if size.0 > 0 { size } else { Scaled::ONE }
+    }
+}
+
+/// 組む段落の一つ。
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub paragraph: &'a Paragraph,
+    pub kind: Kind<'a>,
+    /// 文書の段落の番号（`Mode::Preview::focus` と注の番号の添え字）。エンジンが作った段落（後注・脚注の本文、
+    /// コードの行、キャプション）は `None`。
+    pub doc_para: Option<usize>,
+    /// コードブロックの行なら、そのコードブロック。
+    pub code: Option<&'a crate::CodeBlock>,
+}
+
+impl<'a> Source<'a> {
+    fn new(paragraph: &'a Paragraph, kind: Kind<'a>, doc_para: Option<usize>) -> Self {
+        Source { paragraph, kind, doc_para, code: None }
+    }
+
+    /// 行長と行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで解決する。引用の段落は
+    /// 引用の全体の字下げ・字上げを足す）。段抜きの見出しは、すべての段にわたる行長。
+    pub fn shape(&self, s: &Settings, geometry: &Geometry<'_>, resolve: impl Fn(Length) -> Sp) -> (Sp, Sp) {
+        let p = self.paragraph;
+        let (mut start, mut end) = (resolve(p.style.start_indent), resolve(p.style.end_indent));
+        if let Some(l) = p.label() {
+            start += resolve(l.width) + resolve(l.gap);
+        }
+        if let Kind::Quote(q) = self.kind {
+            start += resolve(q.start_indent);
+            end += resolve(q.end_indent);
+        }
+        let measure = match self.kind {
+            Kind::Caption(o, _) => {
+                let wide = o.float.is_some_and(|f| matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread));
+                let wrap = !wide && o.float.is_some_and(|f| f.wrap.is_some() || s.direction == Direction::Tate);
+                let measure = match (o.float.map(|f| f.area), geometry.spread_block()) {
+                    (Some(crate::FloatArea::Spread), Some(rect)) => match s.direction {
+                        Direction::Yoko => rect.width,
+                        Direction::Tate => rect.height,
+                    },
+                    _ if wide => geometry.span_measure(),
+                    _ => geometry.measure(),
+                };
+                o.length.map_or(if wrap { measure.half() } else { measure }, resolve).min(measure)
+            }
+            kind if kind.spans(geometry) => geometry.span_measure(),
+            _ => geometry.measure(),
+        };
+        (measure - start - end, start)
+    }
+}
+
+/// 行の並びの元。
+pub enum Slot<'a> {
+    /// 段落（[`Source`] の番号）。
+    Para(usize),
+    /// 中扉の中身の始まりと終わり。
+    TitleStart,
+    TitleEnd(&'a crate::TitlePage),
+    /// 次の要素のページにノンブルを置かない。
+    NoFolio,
+    PageColor(Option<&'a crate::Fill>),
+    /// 浮動体の強制排出（次の要素の前）。
+    FloatBarrier,
+    /// 分割禁止のまとまりの始まりと終わり。
+    /// 組版のエンジンが足したもの（短いコードブロック）なら真。入れ子でも診断を返さない。
+    KeepStart(bool),
+    KeepEnd,
+    /// 後ろの全ページに描く重ねて描くものの終わり（名前）。
+    OverlayEnd(&'a str),
+    /// 重ねて描くもの（次の要素のページ）。
+    Overlay(&'a crate::Overlay),
+    /// ブロックの外部オブジェクトと、キャプションの段落の番号。
+    Object(&'a crate::BlockObject, Option<usize>),
+    /// 空き行の数。
+    Blank(u32),
+    /// 改ページ。
+    Break(PageBreak),
+}
+
+/// 組版のエンジンが文書から作るもの：注の番号と後注・脚注の本文、窓見出し、同行見出し・窓見出しと一つにした
+/// 段落、コードブロックの引用（どれもブロックの番号ごと）。[`Sequence`] はここから段落を借りる。
+pub struct Derived<'d> {
+    pub notes: crate::notes::Prepared<'d>,
+    cut_ins: HashMap<usize, CutIn>,
+    run_ins: HashMap<usize, (Paragraph, bool)>,
+    codes: HashMap<usize, Quote>,
+}
+
+impl<'d> Derived<'d> {
+    /// 作り、構造の節（エンジンが作った段落の節は元の段落から）を決める。一つにする段落の注は後ろの段落に
+    /// まとめる。
+    pub fn new(
+        doc: &'d Document,
+        faces: &Fonts<'_>,
+        measure: Sp,
+        resolve: impl Fn(Length) -> Sp,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> (Derived<'d>, crate::special::SpecialPlan) {
+        let s = &doc.settings;
+        let notes = crate::notes::prepare(doc, measure, s.ja_font_size(), resolve, diagnostics);
+        // 窓見出し（JLReq §4.1.10）の見出しの行と領域。
+        let cut_ins: HashMap<usize, CutIn> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::Heading(h) if h.form == HeadingForm::CutIn => Some((bi, cut_in(h, s, faces))),
+                _ => None,
+            })
+            .collect();
+        // 同行見出し（JLReq §4.1.9）と窓見出しは、すぐ後ろの段落と一つの段落にして組む。
+        let run_ins = run_in_paragraphs(doc, &cut_ins);
+        // コードブロックは、元の行ごとの段落の引用にして組む。
+        let codes: HashMap<usize, Quote> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::Code(c) => Some((bi, crate::code::quote(c, faces))),
+                _ => None,
+            })
+            .collect();
+        let mut derived = Derived { notes, cut_ins, run_ins, codes };
+        let specials = derived.specials(doc, diagnostics);
+        derived.join_notes(doc);
+        (derived, specials)
+    }
+
+    /// 構造の節。エンジンが作った段落（窓見出し・同行見出し・注の本文）の節は、元の段落から作る。
+    fn specials(&self, doc: &Document, diagnostics: &mut Vec<Diagnostic>) -> crate::special::SpecialPlan {
+        let mut specials = crate::special::SpecialPlan::new(doc, diagnostics);
+        for (bi, q) in &self.codes {
+            for p in &q.paragraphs {
+                specials.adopt(p, *bi);
+            }
+        }
+        for (bi, (p, with_next)) in &self.run_ins {
+            let Block::Heading(h) = &doc.blocks[*bi] else { continue };
+            let next = match (with_next, doc.blocks.get(bi + 1)) {
+                (true, Some(Block::Paragraph(n))) => Some(Ok(n)),
+                _ => None,
+            };
+            let from: Vec<Result<&Paragraph, usize>> = if self.cut_ins.contains_key(bi) {
+                std::iter::once(Err(1)).chain(next).collect()
+            } else {
+                std::iter::once(Ok(&h.paragraph)).chain(next.map(|n| [Err(1), n]).into_iter().flatten()).collect()
+            };
+            specials.derive(p, origins(&from));
+        }
+        for (bi, c) in &self.cut_ins {
+            if let Block::Heading(h) = &doc.blocks[*bi] {
+                specials.derive(c.paragraph(), origins(&[Ok(&h.paragraph)]));
+            }
+        }
+        for (made, body, map) in self.notes.origins() {
+            specials.derive(made, map.iter().map(|m| m.map(|i| (body, i))));
+        }
+        specials
+    }
+
+    /// 一つにする段落の注を、後ろの段落にまとめる（文書の段落の番号は [`Sequence::new`] と同じに数える）。
+    fn join_notes(&mut self, doc: &Document) {
+        let mut k = 0;
+        for (bi, b) in doc.blocks.iter().enumerate() {
+            if let (Some((_, true)), Block::Heading(h)) = (self.run_ins.get(&bi), b) {
+                self.notes.join(k, k + h.paragraphs().count());
+            }
+            k += match b {
+                Block::Paragraph(_) => 1,
+                Block::Heading(h) => h.paragraphs().count(),
+                Block::Quote(q) => q.paragraphs.len(),
+                Block::TitlePage(t) => t.paragraphs().count(),
+                _ => 0,
+            };
+        }
+    }
+}
+
+/// 段落の並び `from`（インライン要素を順につないだもの。`Err` は元のない要素の数）の、要素ごとの元。
+fn origins<'p>(from: &[Result<&'p Paragraph, usize>]) -> Vec<Option<(&'p Paragraph, usize)>> {
+    from.iter()
+        .flat_map(|f| match f {
+            Ok(p) => (0..p.inlines.len()).map(|i| Some((*p, i))).collect::<Vec<_>>(),
+            Err(n) => vec![None; *n],
+        })
+        .collect()
+}
+
+/// 組む段落の並びと、行の並びの元。
+pub struct Sequence<'a> {
+    pub sources: Vec<Source<'a>>,
+    pub order: Vec<Slot<'a>>,
+    /// 同行見出しの段落（[`Source`] の番号）の見出し。
+    pub run_in_marks: HashMap<usize, &'a Heading>,
+    /// 窓見出しと一つにした段落（[`Source`] の番号）の窓見出し。
+    pub cut_in_of: HashMap<usize, &'a CutIn>,
+    /// 脚注の領域に置く脚注ごとの段落の範囲（行の並びには入れず、ページ組版が脚注の領域に置く）。
+    pub foot_paras: Vec<Range<usize>>,
+}
+
+impl<'a> Sequence<'a> {
+    /// 文書のブロックを並べる。ページなしのモード（`unpaged`）では、ブロックごとに区画を改める
+    /// （[`crate::Page`]）。
+    pub fn new(doc: &'a Document, derived: &'a Derived<'_>, unpaged: bool) -> Self {
+        let notes = &derived.notes;
+        let mut seq = Sequence {
+            sources: Vec::new(),
+            order: Vec::with_capacity(doc.blocks.len()),
+            run_in_marks: HashMap::new(),
+            cut_in_of: HashMap::new(),
+            foot_paras: Vec::new(),
+        };
+        let mut doc_para = 0;
+        let mut caption_note = notes.caption_start;
+        let mut endnotes = 0;
+        // 同行見出しと一つにした段落のブロックの番号。
+        let mut joined: Vec<usize> = Vec::new();
+        let section = |order: &mut Vec<Slot<'_>>| {
+            if unpaged {
+                order.push(Slot::Break(PageBreak::Page));
+            }
+        };
+        for (bi, b) in doc.blocks.iter().enumerate() {
+            match b {
+                Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
+                Block::Paragraph(p) => {
+                    section(&mut seq.order);
+                    seq.para(Source::new(p, Kind::Body, Some(doc_para)));
+                    doc_para += 1;
+                }
+                Block::Heading(h) if matches!(h.form, HeadingForm::RunIn | HeadingForm::CutIn) => {
+                    section(&mut seq.order);
+                    // 段落の番号は、見出しと後ろの段落の二つ分を数える（後ろの段落の番号で組む）。
+                    let (p, with_next) = &derived.run_ins[&bi];
+                    // 副題は使わない（段落の番号だけ数える）。
+                    doc_para += h.paragraphs().count();
+                    let k = if *with_next {
+                        joined.push(bi + 1);
+                        doc_para
+                    } else {
+                        doc_para - h.paragraphs().count()
+                    };
+                    seq.run_in_marks.insert(seq.sources.len(), h);
+                    if let Some(c) = derived.cut_ins.get(&bi) {
+                        seq.cut_in_of.insert(seq.sources.len(), c);
+                    }
+                    seq.para(Source::new(p, Kind::Body, Some(k)));
+                }
+                Block::Heading(h) => {
+                    section(&mut seq.order);
+                    seq.heading(h, &mut doc_para);
+                }
+                Block::Quote(q) => {
+                    section(&mut seq.order);
+                    for p in &q.paragraphs {
+                        seq.para(Source::new(p, Kind::Quote(q), Some(doc_para)));
+                        doc_para += 1;
+                    }
+                }
+                // コードブロックの行は文書の段落に数えない（注・焦点の番号を持たない）。
+                Block::Code(c) => {
+                    section(&mut seq.order);
+                    let q = &derived.codes[&bi];
+                    let keep = c.lines.len() > 1 && c.lines.len() <= c.style.keep_lines as usize;
+                    if keep {
+                        seq.order.push(Slot::KeepStart(true));
+                    }
+                    for p in &q.paragraphs {
+                        seq.para(Source { code: Some(c), ..Source::new(p, Kind::Quote(q), None) });
+                    }
+                    if keep {
+                        seq.order.push(Slot::KeepEnd);
+                    }
+                }
+                Block::Endnotes => {
+                    section(&mut seq.order);
+                    if let Some(q) = notes.endnotes(endnotes) {
+                        seq.quote(q);
+                    }
+                    endnotes += 1;
+                }
+                Block::BlankLines(n) => {
+                    section(&mut seq.order);
+                    seq.order.push(Slot::Blank(*n))
+                }
+                Block::PageBreak(b) => seq.order.push(Slot::Break(*b)),
+                Block::NoFolio => seq.order.push(Slot::NoFolio),
+                Block::PageColor(c) => seq.order.push(Slot::PageColor(c.as_ref())),
+                Block::FloatBarrier => seq.order.push(Slot::FloatBarrier),
+                Block::KeepStart => seq.order.push(Slot::KeepStart(false)),
+                Block::KeepEnd => seq.order.push(Slot::KeepEnd),
+                Block::Overlay(o) => seq.order.push(Slot::Overlay(o)),
+                Block::OverlayEnd(name) => seq.order.push(Slot::OverlayEnd(name)),
+                Block::Object(o) => {
+                    section(&mut seq.order);
+                    seq.object(o, &mut caption_note);
+                }
+                Block::TitlePage(t) => {
+                    seq.order.push(Slot::Break(PageBreak::Recto));
+                    seq.order.push(Slot::TitleStart);
+                    for item in &t.content {
+                        match item {
+                            crate::TitleItem::Heading(h) => seq.heading(h, &mut doc_para),
+                            crate::TitleItem::Paragraph(p) => {
+                                seq.para(Source::new(p, Kind::Body, Some(doc_para)));
+                                doc_para += 1;
+                            }
+                            crate::TitleItem::BlankLines(n) => seq.order.push(Slot::Blank(*n)),
+                            crate::TitleItem::Object(o) => seq.object(o, &mut caption_note),
+                            crate::TitleItem::Overlay(o) => seq.order.push(Slot::Overlay(o)),
+                        }
+                    }
+                    seq.order.push(Slot::TitleEnd(t));
+                }
+            }
+        }
+        // 文書の末尾の後注（ページなしのモードの脚注も）は、まとめて一つのブロックとして扱う。
+        for q in notes.endnotes(endnotes).into_iter().chain(notes.trailing_footnotes()) {
+            section(&mut seq.order);
+            seq.quote(q);
+        }
+        seq.foot_paras = notes
+            .footnotes()
+            .iter()
+            .map(|(_, q)| {
+                let from = seq.sources.len();
+                seq.sources.extend(q.paragraphs.iter().map(|p| Source::new(p, Kind::Quote(q), None)));
+                from..seq.sources.len()
+            })
+            .collect();
+        seq
+    }
+
+    /// 段落を足し、行の並びに入れる。
+    fn para(&mut self, source: Source<'a>) {
+        self.order.push(Slot::Para(self.sources.len()));
+        self.sources.push(source);
+    }
+
+    /// 注の本文（エンジンが作った引用）の段落を足す。
+    fn quote(&mut self, q: &'a Quote) {
+        for p in &q.paragraphs {
+            self.para(Source::new(p, Kind::Quote(q), None));
+        }
+    }
+
+    /// 見出しを足す。副題は見出しのすぐ後ろの段落（行の並びには入れず、見出しの行取りの中に置く）。
+    fn heading(&mut self, h: &'a Heading, doc_para: &mut usize) {
+        self.para(Source::new(&h.paragraph, Kind::Heading(h), Some(*doc_para)));
+        *doc_para += 1;
+        if let Some(sub) = &h.subtitle {
+            self.sources.push(Source::new(&sub.paragraph, Kind::Subtitle(h), Some(*doc_para)));
+            *doc_para += 1;
+        }
+    }
+
+    /// ブロックの外部オブジェクトと、キャプションの段落（行の並びには入れず、図版と一緒に置く）を足す。
+    fn object(&mut self, o: &'a crate::BlockObject, next_note: &mut usize) {
+        let caption = o.caption.as_ref().map(|c| {
+            let i = self.sources.len();
+            self.sources.push(Source::new(&c.paragraph, Kind::Caption(o, *next_note), None));
+            *next_note += 1;
+            i
+        });
+        self.order.push(Slot::Object(o, caption));
+    }
+}
