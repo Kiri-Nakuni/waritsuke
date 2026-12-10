@@ -124,6 +124,7 @@ struct Raw {
     colors: crate::color::ColorTable,
     page_color: Option<waritsuke_core::Color>,
     script_lang: Option<String>,
+    code_family: Option<String>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -584,6 +585,7 @@ impl Raw {
                 put(&mut self.page_color, color, dup)
             }
             "scriptlang" => put(&mut self.script_lang, value.to_owned(), dup),
+            "codefamily" => put(&mut self.code_family, value.to_owned(), dup),
             "facelink" => {
                 let link = parse_link(raw).map_err(&err)?;
                 if self.links.iter().any(|l| l.family == link.family && l.script == link.script) {
@@ -745,6 +747,7 @@ impl Raw {
             script_lang: self.script_lang,
             body: BodyDefaults {
                 colors: self.colors,
+                code_family: self.code_family.unwrap_or_default(),
                 align: self.align.unwrap_or_default(),
                 headings: {
                     let mut levels = HeadingLevels::new(direction);

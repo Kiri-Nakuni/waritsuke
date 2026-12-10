@@ -5668,3 +5668,130 @@ fn special_in_notes_and_items() {
         items.iter().filter_map(|i| if let DisplayItem::Object(o) = i { Some(o.special) } else { None }).collect();
     assert_eq!((rules, waves, objects), (vec![Some(0)], vec![Some(0)], vec![Some(0)]));
 }
+
+/// コードブロック（[`crate::CodeBlock`]）：空白とタブ、折り返しと続きの行の下げ、行番号、背景、合字の機能、
+/// 和文の字の送り。
+#[test]
+fn code_block() {
+    use crate::{CodeBlock, CodeLine, CodeStyle, DisplayItem, Fill, FontFeature, JaWidth};
+    let Some(f) = fonts() else { return };
+    let mut liga = text("fi");
+    liga.style.features = vec![FontFeature::new(b"liga", 1)];
+    let long = "    aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp";
+    let style = CodeStyle {
+        line_numbers: Some(9),
+        background: Some(Fill::new(crate::Color::Gray(Scaled(65536 * 9 / 10)))),
+        ja_width: JaWidth::Double,
+        ..CodeStyle::default()
+    };
+    let code = CodeBlock::new(
+        vec![
+            CodeLine::text("\tx"),
+            CodeLine::text(long),
+            CodeLine::text("fi"),
+            CodeLine::new(vec![liga]),
+            CodeLine::text("日本"),
+        ],
+        Some("rust".into()),
+        style,
+    );
+    let doc = Document {
+        settings: settings(f.clone(), Direction::Yoko, 20),
+        counters: vec![],
+        blocks: vec![
+            Block::Paragraph(para_of(vec![text("前")])),
+            Block::Code(code),
+            Block::Paragraph(para_of(vec![text("後")])),
+        ],
+        script_lang: None,
+        spans: Vec::new(),
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let items: Vec<&DisplayItem> = l.pages.iter().flat_map(|p| p.all_items()).collect();
+    let runs: Vec<&crate::GlyphRun> =
+        items.iter().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None }).collect();
+    let texts: Vec<&str> = runs.iter().map(|r| r.text.trim_start_matches('\n')).collect();
+    assert!(texts.iter().any(|t| t.contains("後")), "PROBE: {texts:?}");
+    // タブは 4 字の位置まで空白にし、行番号は桁をそろえる。
+    assert!(texts.contains(&" 9     x"), "{texts:?}");
+    // 長い行は折り返し、続きの行は行頭の空白（4 字）と行番号の分だけ下げる。
+    let run_of = |t: &str| *runs.iter().find(|r| r.text.trim_start_matches('\n').starts_with(t)).expect(t);
+    let first = run_of("10 ");
+    let cont = run_of("iiii");
+    assert!(cont.glyphs[0].y > first.glyphs[0].y);
+    let column = (first.glyphs[3].x - first.glyphs[2].x).0;
+    assert_eq!((cont.glyphs[0].x - first.glyphs[0].x).0, column * 7, "行番号 3 字と空白 4 字");
+    // 合字は既定で切り、要素の機能で入れられる。
+    let fi: Vec<usize> = runs.iter().filter(|r| r.text.ends_with(" fi")).map(|r| r.glyphs.len()).collect();
+    assert_eq!(fi, vec![5, 4]);
+    // 和文の字は欧文の 2 字分。
+    let ja = run_of("日本");
+    assert_eq!((ja.glyphs[1].x - ja.glyphs[0].x).0, column * 2);
+    // 背景は一つの矩形（行ごとの矩形をつないだもの）。
+    let fills: Vec<&crate::RuleItem> =
+        items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(r) } else { None }).collect();
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    assert!(fills[0].rect.height > Sp(5 * 10 * 65536));
+    // 縦組でも組める（背景は一つ、字はある）。
+    let mut tate = doc.clone();
+    tate.settings.direction = Direction::Tate;
+    let l = Engine::new().layout(&tate, Mode::Preview { focus: None });
+    let items: Vec<&DisplayItem> = l.pages.iter().flat_map(|p| p.all_items()).collect();
+    assert_eq!(items.iter().filter(|i| matches!(i, DisplayItem::Rule(_))).count(), 1);
+    assert!(items.iter().any(|i| matches!(i, DisplayItem::Glyphs(r) if r.text.contains("日本"))));
+}
+
+/// 本文の中の浮動体（[`crate::FloatArea::Here`]）：入ればその位置に、入らなければ次のページの天に置き、後ろの
+/// 本文は先に流す。文書全体最適化では天地どちらでもよい浮動体として組み、診断を返す。
+#[test]
+fn here_float() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(200 * 65536), height: Sp(200 * 65536) },
+        lines_per_page: 8,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(Direction::Yoko),
+        columns: crate::Columns::default(),
+    };
+    let figure = |key: &str, lines| {
+        Block::Object(BlockObject {
+            caption: None,
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(lines),
+            length: None,
+            align: Align::Center,
+            float: Some(Float { area: FloatArea::Here, ..Float::default() }),
+        })
+    };
+    let para = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    // 1 ページ 8 行：本文 1 行、2 行の図（入る：その位置）、本文 1 行、6 行の図（入らない：次のページの天）、本文。
+    let blocks = vec![para("あ"), figure("a.png", 2), para("い"), figure("b.png", 6), para("う")];
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let rect_of = |l: &crate::Layout, key: &str| {
+        l.pages.iter().enumerate().find_map(|(n, p)| {
+            p.all_items().find_map(|i| match i {
+                DisplayItem::Object(o) if o.key == key => Some((n, o.rect)),
+                _ => None,
+            })
+        })
+    };
+    let (pa, ra) = rect_of(&l, "a.png").expect("PROBE: a");
+    let (pb, rb) = rect_of(&l, "b.png").expect("b");
+    let (_, _, ya, ..) = glyph_of(&l, "あ");
+    let (pi, _, yi, ..) = glyph_of(&l, "い");
+    let (pu, _, yu, ..) = glyph_of(&l, "う");
+    // a は「あ」と「い」の間。b は次のページの天で、「う」は先に 1 ページ目に流す。
+    assert_eq!((pa, pi), (0, 0));
+    assert!(ya < ra.y && ra.y + ra.height < yi, "{ya:?} {ra:?} {yi:?}");
+    assert_eq!((pb, pu), (1, 0));
+    assert!(yu > yi);
+    let _ = rb;
+    let l = Engine::new().layout(&doc, Mode::Compile);
+    assert!(l.diagnostics.iter().any(|d| matches!(d.message, crate::Message::HereFloatInCompile)));
+}

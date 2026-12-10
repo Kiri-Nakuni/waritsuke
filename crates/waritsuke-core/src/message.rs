@@ -42,6 +42,8 @@ pub enum Message {
     NestedNote,
     /// 分割禁止のまとまりの入れ子（内側を無視する）。
     NestedKeep,
+    /// 文書全体最適化では、本文の中の浮動体（[`crate::FloatArea::Here`]）を天地どちらでもよい浮動体として組む。
+    HereFloatInCompile,
     /// 分割禁止のまとまりの終わりに始まりがない。
     KeepEndWithoutStart,
     /// 分割禁止のまとまりの終わりがない（無視する）。
@@ -155,6 +157,9 @@ impl fmt::Display for Message {
             HeadnoteInYoko => f.write_str("横組には頭注がない（合印だけを置く）"),
             NestedNote => f.write_str("注の本文の中の注は無視する"),
             NestedKeep => f.write_str("分割禁止のまとまりは入れ子にできない（内側を無視する）"),
+            HereFloatInCompile => {
+                f.write_str("文書全体最適化では、本文の中の浮動体を天地どちらでもよい浮動体として組む")
+            }
             KeepEndWithoutStart => f.write_str("分割禁止のまとまりの終わりに始まりがない"),
             KeepWithoutEnd => f.write_str("分割禁止のまとまりの終わりがない（無視する）"),
             KeepTooLong => f.write_str("分割禁止のまとまりが段より長い（分けて置く）"),

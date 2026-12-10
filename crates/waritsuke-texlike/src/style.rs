@@ -4,7 +4,8 @@
 //! いき、段落の終わりに既定の書体に当てて組版の書体（[`InlineStyle`]）にする。
 
 use waritsuke_core::{
-    Color, Fill, FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp, Stroke,
+    CodeStyle, Color, Fill, FontFeature, FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp,
+    Stroke,
 };
 
 use crate::color::ColorTable;
@@ -34,6 +35,8 @@ pub(crate) struct StyleDelta {
     stroke_opacity: Option<Scaled>,
     /// 背景のベタ塗り（`background=none` は `Some(None)`）。
     background: Option<Option<Color>>,
+    /// OpenType の機能（外の指定の後に内の指定を足す）。
+    features: Vec<FontFeature>,
 }
 
 /// どのキーを読むか。見出しの引数では、大きさ（`size`）は見出しの字の大きさを表し、位置は動かせない。
@@ -52,6 +55,8 @@ impl StyleDelta {
     /// 色のキー：`color`・`stroke`・`background`（色の式。[`crate::color`]。コンマを含む値は `"rgb:1,0,0"` のように
     /// 引用符で囲む。`stroke`・`background` は `none` で消す）、`opacity`・`strokeopacity`（0〜1）、`strokewidth`
     /// （長さ。既定は 0.03em）。
+    ///
+    /// `features`：OpenType の機能（[`parse_features`]）。
     pub fn parse(arg: &str, keys: StyleKeys, colors: &ColorTable) -> Result<StyleDelta, String> {
         let mut d = StyleDelta::default();
         for item in split_items(arg) {
@@ -124,6 +129,7 @@ impl StyleDelta {
             "strokewidth" if keys == StyleKeys::All => self.stroke_width = Some(parse_length(value)?),
             "strokeopacity" if keys == StyleKeys::All => self.stroke_opacity = Some(opacity()?),
             "background" if keys == StyleKeys::All => self.background = Some(maybe_color()?),
+            "features" if keys == StyleKeys::All => self.features.extend(parse_features(value)?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -186,6 +192,7 @@ impl StyleDelta {
             stroke_width: inner.stroke_width.or(self.stroke_width),
             stroke_opacity: inner.stroke_opacity.or(self.stroke_opacity),
             background: inner.background.clone().or_else(|| self.background.clone()),
+            features: self.features.iter().chain(&inner.features).copied().collect(),
         })
     }
 
@@ -232,8 +239,43 @@ impl StyleDelta {
         if let Some(b) = &self.background {
             s.background = b.clone().map(Fill::new);
         }
+        s.features.extend(self.features.iter().copied());
         s
     }
+
+    /// コード（`\code`）の差分：ファミリー `family`（空なら変えない）と、合字・文脈に応じた代替字形を切る機能。
+    pub fn code(family: &str) -> StyleDelta {
+        StyleDelta {
+            family: (!family.is_empty()).then(|| family.to_owned()),
+            features: CodeStyle::default().features,
+            ..StyleDelta::default()
+        }
+    }
+}
+
+/// OpenType の機能の列を読む：空白で区切った `+liga`（入れる）、`-calt`（切る）、`salt=2`（番号）。タグは
+/// 4 字までの ASCII（短ければ空白で埋める）。
+pub(crate) fn parse_features(value: &str) -> Result<Vec<FontFeature>, String> {
+    value
+        .split_whitespace()
+        .map(|item| {
+            let (name, v) = if let Some(n) = item.strip_prefix('+') {
+                (n, 1)
+            } else if let Some(n) = item.strip_prefix('-') {
+                (n, 0)
+            } else if let Some((n, v)) = item.split_once('=') {
+                (n, v.parse::<u32>().map_err(|_| format!("機能の値は 0 以上の整数：`{item}`"))?)
+            } else {
+                return Err(format!("機能は `+tag`・`-tag`・`tag=数`：`{item}`"));
+            };
+            if name.is_empty() || name.len() > 4 || !name.is_ascii() {
+                return Err(format!("機能のタグは 4 字までの ASCII：`{item}`"));
+            }
+            let mut tag = [b' '; 4];
+            tag[..name.len()].copy_from_slice(name.as_bytes());
+            Ok(FontFeature { tag, value: v })
+        })
+        .collect()
 }
 
 /// 輪郭の線の太さの既定（contour パッケージの `\\contourlength` の既定）。

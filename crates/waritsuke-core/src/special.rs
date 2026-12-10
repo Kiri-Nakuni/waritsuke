@@ -81,6 +81,8 @@ pub(crate) struct SpecialPlan {
     items: Vec<SpecialItem>,
     /// 段落の番地で引く（段落は組版の間、文書か、組版のエンジンが作った段落に借りられたまま動かない）。
     by_para: HashMap<*const Paragraph, ParaSpecials>,
+    /// ブロックごとの、包む一番内側のブロックの節。
+    by_block: Vec<Option<u32>>,
     /// ブロックの外部オブジェクトを包む一番内側の節（オブジェクトの番地で引く）。
     by_object: HashMap<*const BlockObject, Option<u32>>,
     /// 行ごとの断片：節の番号、ページの番号、矩形。
@@ -94,6 +96,7 @@ impl SpecialPlan {
             items: Vec::new(),
             by_para: HashMap::new(),
             by_object: HashMap::new(),
+            by_block: Vec::new(),
             fragments: RefCell::new(Vec::new()),
         };
         let mut blocks: Vec<&BlockSpan> = doc.spans.iter().collect();
@@ -114,6 +117,7 @@ impl SpecialPlan {
                 }
             }
             let base = open.last().map(|o| o.0);
+            plan.by_block.push(base);
             let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
                 Block::Paragraph(p) => Box::new(std::iter::once(p)),
                 Block::Heading(h) => Box::new(h.paragraphs()),
@@ -193,6 +197,12 @@ impl SpecialPlan {
         }
         inline.resize(made.inlines.len(), None);
         self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline });
+    }
+
+    /// 組版のエンジンが `bi` 番目のブロックから作った段落 `made`（コードブロックの行）の節：ブロックを包む節。
+    pub fn adopt(&mut self, made: &Paragraph, bi: usize) {
+        let base = self.by_block.get(bi).copied().flatten();
+        self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline: vec![None; made.inlines.len()] });
     }
 
     /// ブロックの外部オブジェクト `o` を包む一番内側の節。

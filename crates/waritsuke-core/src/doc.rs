@@ -93,6 +93,8 @@ pub enum Block {
     Heading(Heading),
     /// 別行の引用（JLReq §4.5.3）。
     Quote(Quote),
+    /// コードブロック（[`crate::CodeBlock`]）。
+    Code(crate::CodeBlock),
     /// 次のブロックを新しいページから始める（改ページ・改丁、JLReq §4.1.4）。直前のページの末尾は空けておく
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。
@@ -305,6 +307,11 @@ pub enum FloatArea {
     Bottom,
     #[default]
     TopOrBottom,
+    /// 本文の中（中央の浮動体）：参照の位置の段に入るなら、その位置（ブロックの間）にそのまま置き、本文を回り込ませ
+    /// ない。入らなければ、置き待ちの浮動体として次の段の天に置く（後ろの本文は先に流す）。前に置き待ちの浮動体が
+    /// あれば、それを追い越さない。プレビューのページ分割（先頭から詰める）でだけ扱い、文書全体最適化
+    /// （[`crate::Mode::Compile`]）では `TopOrBottom` として組んで [`crate::Message::HereFloatInCompile`] を返す。
+    Here,
 }
 
 /// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を
@@ -817,6 +824,8 @@ pub struct ParagraphStyle {
     /// 段落の先頭行の字下げ（§3.5.1。字下げ `start_indent` からの量。負にすると、2 行目以下を下げた形になる）。
     /// `None` なら文書の既定（[`crate::Rules::indent`]）。
     pub first_indent: Option<Length>,
+    /// 空白をそのまま残し、和文の組版の規則をかけずに組む（コードの行。[`crate::Verbatim`]）。`None` は普通の段落。
+    pub verbatim: Option<crate::Verbatim>,
 }
 
 /// そろえの処理（JLReq §3.5.3）。
@@ -933,6 +942,9 @@ pub struct InlineStyle {
     /// 塗る。続く要素が同じ塗りなら一つの矩形にする。網や枠などの込み入った背景は、重ねて描くもの
     /// （[`crate::Overlay`]）や表示の層に任せる。
     pub background: Option<crate::Fill>,
+    /// 字を整形するときに当てる OpenType の機能（前のものを後のものが上書きする）。和文の字間の指定
+    /// （ベタ組の `kern` を切るなど）の後に当てる。
+    pub features: Vec<crate::FontFeature>,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -960,6 +972,7 @@ impl Default for InlineStyle {
             fill: None,
             stroke: None,
             background: None,
+            features: Vec::new(),
         }
     }
 }

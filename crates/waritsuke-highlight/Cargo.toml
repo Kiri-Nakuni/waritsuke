@@ -1,0 +1,19 @@
+[package]
+name = "waritsuke-highlight"
+description = "Waritsuke のコードブロックを、構文の色分け（Tree-sitter など）から作る"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Tree-sitter（tree-sitter-highlight）で色分けする `TreeSitter`。tree-sitter-highlight 0.27 は Rust 1.90 が要る。
+tree-sitter = ["dep:tree-sitter-highlight"]
+
+[dependencies]
+waritsuke-core.workspace = true
+tree-sitter-highlight = { version = "0.27", optional = true }
+
+[dev-dependencies]
+tree-sitter-rust = "0.24"

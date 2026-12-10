@@ -258,6 +258,34 @@ fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> 
     Some((d, fitness, hyphen))
 }
 
+/// 空白を残して組む段落（[`Para::verbatim`]）の行分け：行長を超える前で改行する。行の中の空白の後ろ（`soft`）
+/// のうち最後のものを先に選び、なければ超える字の前で改行する。改行できない段落（折り返さない）は一行。
+fn verbatim_lines(p: &Para, pre: &Prefix, soft: &[bool], measure: Sp) -> Vec<usize> {
+    let n = p.units.len();
+    if p.seams.iter().all(|s| !s.breakable) {
+        return vec![n - 1];
+    }
+    let mut ends = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let m = measure - p.line_indent(ends.len());
+        let mut last = n - 1;
+        let mut after_space = None;
+        for (k, &space) in soft.iter().enumerate().skip(start) {
+            if k > start && pre.line(p, start, k, m).natural > m {
+                last = after_space.unwrap_or(k - 1);
+                break;
+            }
+            if space {
+                after_space = Some(k);
+            }
+        }
+        ends.push(last);
+        start = last + 1;
+    }
+    ends
+}
+
 /// `100 × (used / cap)³`。
 fn cube_ratio(used: Sp, cap: Sp) -> u64 {
     let (u, c) = (i128::from(used.0), i128::from(cap.0.max(1)));
@@ -276,6 +304,9 @@ pub(crate) fn break_lines(p: &Para, measure: Sp, method: Method) -> Vec<usize> {
         return tab_lines(p, tabs, measure).iter().map(|l| l.last).collect();
     }
     let pre = Prefix::new(p);
+    if let Some(soft) = &p.verbatim {
+        return verbatim_lines(p, &pre, soft, measure);
+    }
     match method {
         Method::Greedy => greedy(p, &pre, measure),
         Method::Optimal => optimal(p, &pre, measure),

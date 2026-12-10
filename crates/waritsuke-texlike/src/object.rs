@@ -166,9 +166,10 @@ impl ObjectOptions {
                         "top" => FloatArea::Top,
                         "bottom" => FloatArea::Bottom,
                         "topbottom" => FloatArea::TopOrBottom,
+                        "here" => FloatArea::Here,
                         _ => {
                             return Err(format!(
-                                "`float` は `page`・`spread`・`top`・`bottom`・`topbottom` のどれか：`{value}`"
+                                "`float` は `page`・`spread`・`top`・`bottom`・`topbottom`・`here` のどれか：`{value}`"
                             ));
                         }
                     };

@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code;
 mod color;
 mod compile;
 mod counters;
@@ -35,6 +36,7 @@ mod stack;
 #[cfg(test)]
 mod tests;
 
+pub use code::{CodeBlock, CodeLine, CodeStyle, FontFeature, JaWidth, Verbatim};
 pub use color::{Apocrypha, Color, ColorEntry, ColorId, Fill, Paint, Stroke};
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{

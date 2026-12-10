@@ -38,7 +38,7 @@ use crate::dimen::{parse_length, parse_scaled};
 use crate::heading::{HeadingLevels, HeadingSpec, level_of};
 use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
-use waritsuke_core::{BlockSpan, InlineSpan, Special, SpecialRole};
+use waritsuke_core::{BlockSpan, CodeBlock, CodeLine, CodeStyle, Fill, InlineSpan, JaWidth, Special, SpecialRole};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
 pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Body {
@@ -47,6 +47,7 @@ pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &m
         levels: defaults.headings.clone(),
         align: defaults.align,
         colors: defaults.colors.clone(),
+        code_family: defaults.code_family.clone(),
         ..Builder::default()
     };
     run(&mut sc, &mut b, errors);
@@ -155,6 +156,8 @@ pub(crate) struct BodyDefaults {
     pub align: Align,
     /// 名前で引ける色（フロントマターの `color`）。
     pub colors: ColorTable,
+    /// コード（`\code`・`\begin{code}`）のファミリー（`codefamily`。空は主のファミリー）。
+    pub code_family: String,
 }
 
 /// 本文を読んだ結果。
@@ -397,6 +400,29 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 }
                 return Ok(());
             }
+            if env == "code" {
+                if name == "end" {
+                    return Err(ParseError::new(at, sc.pos, "`\\end{code}` に対応する `\\begin{code}` がない"));
+                }
+                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "コードブロックは引用・注・扉の中に置けない"));
+                }
+                let opts = read_option(sc)?.unwrap_or_default();
+                let (lang, style) = code_options(&opts, b).map_err(|m| ParseError::new(at, sc.pos, m))?;
+                // 中身は `\end{code}` までをそのまま読む（命令を解釈しない）。最初と最後の改行は除く。
+                const END: &str = "\\end{code}";
+                let Some(len) = sc.src[sc.pos..].find(END) else {
+                    return Err(ParseError::new(at, sc.pos, "`\\begin{code}` に対応する `\\end{code}` がない"));
+                };
+                let body = &sc.src[sc.pos..sc.pos + len];
+                let body = body.strip_prefix('\n').unwrap_or(body);
+                let body = body.strip_suffix('\n').unwrap_or(body);
+                let lines = if body.is_empty() { Vec::new() } else { body.split('\n').map(CodeLine::text).collect() };
+                sc.pos += len + END.len();
+                b.end_paragraph();
+                b.blocks.push(Block::Code(CodeBlock::new(lines, lang, style)));
+                return Ok(());
+            }
             if env == "keep" {
                 if b.quote.is_some() || b.in_note || b.title_page.is_some() {
                     return Err(ParseError::new(at, sc.pos, "分割禁止のまとまりは引用・注・扉の中に置けない"));
@@ -420,7 +446,9 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Err(ParseError::new(
                     at,
                     sc.pos,
-                    format!("知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`）"),
+                    format!(
+                        "知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`）"
+                    ),
                 ));
             }
             if name == "end" {
@@ -788,6 +816,18 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if b.inlines.len() > start {
                 b.spans.push(InlineSpan { range: start..b.inlines.len(), special });
             }
+            Ok(())
+        }
+        "code" => {
+            // 中身はそのまま字にする（命令を解釈しない）。
+            let (from, to) = balanced_arg(sc)?;
+            let text = sc.src[from..to].to_owned();
+            let style =
+                b.inline_style.then(&StyleDelta::code(&b.code_family)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let (first, last) = (text.chars().next(), text.chars().last());
+            b.push_inline(InlineKind::Text(text), span(from, to), first, last);
+            b.inline_style = outer;
             Ok(())
         }
         "textcolor" | "colorbox" => {
@@ -1604,6 +1644,7 @@ struct Builder {
     last_start: usize,
     /// 名前で引ける色。
     colors: ColorTable,
+    code_family: String,
     /// 今の段落の構造の節（`inlines` の番号の範囲）。
     spans: Vec<InlineSpan>,
     /// 終えた段落の数（構造の節の中身が段落をまたがないことを確かめる）。
@@ -1867,6 +1908,55 @@ impl Builder {
         self.blocks.push(Block::TitlePage(TitlePage { content, kind: t.kind, folio: t.folio }));
         Ok(())
     }
+}
+
+/// `\begin{code}[…]` の指定を読む：`lang`（言語の名前）、`numbers`（最初の行番号）、`wrap`（`true`・`false`）、
+/// `tab`（タブの幅）、`jawidth`（`font`・`double`・`fivethirds`）、`size`、`leading`、`family`、`background`（色の
+/// 式）、`keep`（この行数以下なら分けない）、`features`（[`crate::style::parse_features`]。既定の機能の後に当てる）。
+fn code_options(arg: &str, b: &Builder) -> Result<(Option<String>, CodeStyle), String> {
+    let mut st = CodeStyle::default();
+    st.family = b.code_family.clone();
+    let mut lang = None;
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        let count = || value.parse::<u32>().map_err(|_| format!("`{key}` は 0 以上の整数：`{value}`"));
+        match key {
+            "lang" => lang = Some(value.to_owned()),
+            "numbers" => st.line_numbers = Some(count()?),
+            "wrap" => {
+                st.wrap = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`wrap` は `true`・`false`：`{value}`")),
+                }
+            }
+            "tab" => st.tab = count()?.max(1),
+            "keep" => st.keep_lines = count()?,
+            "jawidth" => {
+                st.ja_width = match value {
+                    "font" => JaWidth::Font,
+                    "double" => JaWidth::Double,
+                    "fivethirds" => JaWidth::FiveThirds,
+                    _ => return Err(format!("`jawidth` は `font`・`double`・`fivethirds`：`{value}`")),
+                }
+            }
+            "size" => st.size = parse_scaled(value)?,
+            "leading" => st.leading = Some(parse_length(value)?),
+            "family" => st.family = value.to_owned(),
+            "background" => st.background = Some(Fill::new(b.colors.parse(value)?)),
+            "features" => st.features.extend(crate::style::parse_features(value)?),
+            _ => return Err(format!("`code` の知らないキー：`{key}`")),
+        }
+    }
+    Ok((lang, st))
 }
 
 /// `\begin{quote}[…]` の指定（`size`・`leading`・`start`・`end`）を読む。既定は JLReq §4.2.4 の後注の例に

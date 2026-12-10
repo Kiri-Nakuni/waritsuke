@@ -110,7 +110,7 @@ pub(crate) struct FloatSpec {
 impl FloatSpec {
     /// 本文を回り込ませる浮動体か（横組で寄せる側の指定があるもの、縦組の天地）。
     pub fn wraps(&self, direction: Direction) -> bool {
-        !matches!(self.area, crate::FloatArea::Page | crate::FloatArea::Spread)
+        !matches!(self.area, crate::FloatArea::Page | crate::FloatArea::Spread | crate::FloatArea::Here)
             && (self.wrap.is_some() || direction == Direction::Tate)
     }
 }
@@ -754,6 +754,12 @@ impl PageState {
                 return;
             }
             Some(f) if f.wraps(g.direction) => return self.place_wrap(cx, n, piece, out),
+            // 本文の中の浮動体：今の段に入り、置き待ちの浮動体がなければ、流れの中に置く（下へ続ける）。
+            Some(f) if f.area == crate::FloatArea::Here => {
+                if !self.here_fits(cx, &piece) {
+                    return self.place_float(cx, n, piece, crate::FloatArea::Top, out);
+                }
+            }
             Some(f) => return self.place_float(cx, n, piece, f.area, out),
             None => {}
         }
@@ -1174,6 +1180,16 @@ impl PageState {
             return;
         }
         self.float_queue.push((n, piece, spread));
+    }
+
+    /// 本文の中の浮動体 `piece` を、今の段の今の位置に置けるか（置き待ちの浮動体がなく、段の残りに入る）。
+    fn here_fits(&self, cx: &FlowCtx<'_>, piece: &Piece) -> bool {
+        let g = cx.g;
+        if !self.float_queue.is_empty() || !self.wrap_queue.is_empty() || piece.push {
+            return false;
+        }
+        let end = self.start_of(cx, piece) + piece.extent;
+        end <= g.capacity() - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx)
     }
 
     /// 回り込む浮動体を参照の位置で受け取る。段の最初の行から占めるものは今の段が空のときだけ、最後の行まで占める

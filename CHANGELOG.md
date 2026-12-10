@@ -5,6 +5,21 @@
 
 ## 未公開
 
+### 追加
+
+- コードブロック `Block::Code`（`CodeBlock`・`CodeLine`・`CodeStyle`）：字を詰めず（書記素ごとの単位、間の伸び縮み
+  なし）、タブを桁で展開し、既定では合字・文脈に応じた代替字形（`liga`・`clig`・`dlig`・`calt`）を切って組む。
+  折り返しは空白の後ろを優先し、続きの行は行頭の字下げの幅だけ下げる（`wrap = false` で折り返さない）。行番号、
+  背景のベタ塗り（行ごとの罫を一つにまとめる）、和文の字の幅（`JaWidth`：フォントのまま・欧文 2 字分・5/3 字分）。
+  `keep_lines` 行以下なら段・ページで分けない。
+- OpenType の機能 `InlineStyle::features`（`FontFeature`）と、字を詰めない段落 `ParagraphStyle::verbatim`（`Verbatim`）。
+- 中央の浮動体 `FloatArea::Here`：参照の位置の段に入ればその位置に、入らなければ次の段の天に置く。文書全体最適化では
+  天地どちらでもよい浮動体として組み、`Message::HereFloatInCompile` を返す。
+- 新しいクレート `waritsuke-highlight`：構文の色分け（`Highlighter`）と `Theme` からコードブロックを作る `code_block`。
+  feature `tree-sitter` で Tree-sitter の `TreeSitter`。
+- テスト用の記法：`\begin{code}[lang=…, numbers=…, wrap=…, tab=…, jawidth=…, background=…, keep=…, features=…]`、
+  `\code{…}`、フロントマターの `codefamily`、`\textstyle{features=+calt -liga}`。
+
 ## 0.12.0（2026-12-11）
 
 ### 追加

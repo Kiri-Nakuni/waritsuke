@@ -1383,3 +1383,29 @@ fn object_media_descent_and_disc_objects() {
     assert!(!body_err("\\object[descent=1zw, wrap=around]{f}").is_empty());
     assert!(!body_err("\\disc{\\textbf{a}}{}{}").is_empty());
 }
+
+#[test]
+fn code() {
+    use waritsuke_core::{FontFeature, JaWidth};
+    let front = FRONT.replacen("mode = unpaged\n", "mode = unpaged\ncodefamily = mono\n", 1);
+    let d = doc(&format!(
+        "{front}前\\code{{a -> {{b}}}}後\n\n\
+         \\begin{{code}}[lang=rust, numbers=1, jawidth=double, wrap=false, features=+calt]\n\
+         fn main() {{\n\t\\x\n}}\n\\end{{code}}\n\n後ろ"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let code = p.inlines.iter().find(|i| matches!(&i.kind, InlineKind::Text(t) if t == "a -> {b}")).expect("\\code");
+    assert_eq!(code.style.family, "mono");
+    assert!(code.style.features.contains(&FontFeature::new(b"liga", 0)));
+    let Block::Code(c) = &d.blocks[1] else { panic!("{:?}", d.blocks[1]) };
+    assert_eq!(c.lang.as_deref(), Some("rust"));
+    assert_eq!(c.lines.len(), 3);
+    assert_eq!(c.lines[1].inlines[0].kind, InlineKind::Text("\t\\x".into()));
+    assert_eq!((c.style.line_numbers, c.style.ja_width, c.style.wrap), (Some(1), JaWidth::Double, false));
+    assert_eq!(c.style.family, "mono");
+    assert_eq!(c.style.features.last(), Some(&FontFeature::new(b"calt", 1)));
+    assert!(matches!(&d.blocks[2], Block::Paragraph(_)));
+    assert!(!body_err("\\begin{code}\nx").is_empty());
+    assert!(!body_err("\\begin{code}[jawidth=wide]\nx\n\\end{code}").is_empty());
+    assert!(!body_err("\\textstyle{features=+toolong}{a}").is_empty());
+}

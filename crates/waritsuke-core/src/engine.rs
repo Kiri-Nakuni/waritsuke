@@ -342,7 +342,29 @@ impl Engine {
         // 同行見出し（JLReq §4.1.9）と窓見出しは、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
         let run_ins = run_in_paragraphs(doc, &cut_ins);
         // 構造の節。組版のエンジンが作った段落（窓見出し・同行見出し）の節は、元の段落から作る。
+        // コードブロックは、元の行ごとの段落の引用にして組む。
+        let codes: HashMap<usize, Quote> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::Code(c) => Some((bi, crate::code::quote(c, &faces))),
+                _ => None,
+            })
+            .collect();
+        let code_of: HashMap<*const Quote, &crate::CodeBlock> = codes
+            .iter()
+            .filter_map(|(bi, q)| match &doc.blocks[*bi] {
+                Block::Code(c) => Some((q as *const Quote, c)),
+                _ => None,
+            })
+            .collect();
         let mut specials = crate::special::SpecialPlan::new(doc, &mut diagnostics);
+        for (bi, q) in &codes {
+            for p in &q.paragraphs {
+                specials.adopt(p, *bi);
+            }
+        }
         for (bi, (p, with_next)) in &run_ins {
             let Block::Heading(h) = &doc.blocks[*bi] else { continue };
             let next = match (with_next, doc.blocks.get(bi + 1)) {
@@ -449,6 +471,22 @@ impl Engine {
                         doc_para += 1;
                     }
                 }
+                // コードブロックの行は文書の段落に数えない（注・焦点の番号を持たない）。
+                Block::Code(c) => {
+                    section(&mut order);
+                    let q = &codes[&bi];
+                    let keep = c.lines.len() > 1 && c.lines.len() <= c.style.keep_lines as usize;
+                    if keep {
+                        order.push(Slot::KeepStart(true));
+                    }
+                    for p in &q.paragraphs {
+                        order.push(Slot::Para(paragraphs.len()));
+                        paragraphs.push((p, Kind::Quote(q), None));
+                    }
+                    if keep {
+                        order.push(Slot::KeepEnd);
+                    }
+                }
                 Block::Endnotes => {
                     section(&mut order);
                     if let Some(q) = notes.endnotes(endnotes) {
@@ -467,7 +505,7 @@ impl Engine {
                 Block::NoFolio => order.push(Slot::NoFolio),
                 Block::PageColor(c) => order.push(Slot::PageColor(c.as_ref())),
                 Block::FloatBarrier => order.push(Slot::FloatBarrier),
-                Block::KeepStart => order.push(Slot::KeepStart),
+                Block::KeepStart => order.push(Slot::KeepStart(false)),
                 Block::KeepEnd => order.push(Slot::KeepEnd),
                 Block::Overlay(o) => order.push(Slot::Overlay(o)),
                 Block::OverlayEnd(name) => order.push(Slot::OverlayEnd(name)),
@@ -822,11 +860,11 @@ impl Engine {
                         barriers.push(pieces.len());
                         continue;
                     }
-                    Slot::KeepStart => {
+                    Slot::KeepStart(implicit) => {
                         keep_depth += 1;
                         if keep_depth == 1 {
                             keep_open = Some(pieces.len());
-                        } else {
+                        } else if !implicit {
                             diagnostics.push(Diagnostic {
                                 kind: DiagnosticKind::Input,
                                 source: SourceSpan::default(),
@@ -886,7 +924,17 @@ impl Engine {
                             extent: (extent + head_off).max(Sp::ZERO),
                             figure: o.float.is_none(),
                             float: o.float.map(|f| crate::page::FloatSpec {
-                                area: f.area,
+                                area: match (f.area, mode) {
+                                    (crate::FloatArea::Here, Mode::Compile) => {
+                                        diagnostics.push(Diagnostic {
+                                            kind: DiagnosticKind::Input,
+                                            source: o.object.source,
+                                            message: crate::Message::HereFloatInCompile,
+                                        });
+                                        crate::FloatArea::TopOrBottom
+                                    }
+                                    (a, _) => a,
+                                },
                                 wrap: f.wrap,
                                 window: f.window,
                                 // 回り込むとき行から削る長さ：浮動体の長さ（既定は行長の半分）と全角の空き。
@@ -948,15 +996,7 @@ impl Engine {
                     Kind::Quote(q) => {
                         // 引用の最初の行の前は基本版面の行間、引用の中（段落の間も）は引用の行間。
                         let size = s.ja_font_size().scale(kind.scale());
-                        let leading = match q.leading {
-                            Some(l) => para::resolve_length(
-                                l,
-                                size,
-                                s.font_size.scale(kind.scale()),
-                                latin_ex.scale(kind.scale()),
-                            ),
-                            None => geometry.leading().scale(kind.scale()),
-                        };
+                        let leading = quote_leading(q, s, &geometry, latin_ex);
                         let first =
                             !(i > 0 && matches!(paragraphs[i - 1].1, Kind::Quote(prev) if std::ptr::eq(prev, q)));
                         for (j, set) in set_lines.into_iter().enumerate() {
@@ -1377,6 +1417,28 @@ impl Engine {
                     };
                     let para = &self.paras[&keys[*pi].0].value;
                     let p = paragraphs[*pi].0;
+                    // コードブロックの背景：行送りの全体（行と行間）を、行長いっぱいに塗る。
+                    let code_fill = match paragraphs[*pi].1 {
+                        Kind::Quote(q) => code_of
+                            .get(&(q as *const Quote))
+                            .and_then(|c| c.style.background.as_ref())
+                            .map(|f| (f, size + quote_leading(q, s, &geometry, latin_ex))),
+                        _ => None,
+                    };
+                    for &(_, at) in lines.iter().filter(|_| code_fill.is_some()) {
+                        let (fill, pitch) = code_fill.expect("塗る");
+                        let (origin, center) = geometry.line_origin(page_no, column, start + at);
+                        let measure = geometry.measure();
+                        let rect = match s.direction {
+                            Direction::Yoko => {
+                                Rect { x: origin, y: center - pitch.half(), width: measure, height: pitch }
+                            }
+                            Direction::Tate => {
+                                Rect { x: center - pitch.half(), y: origin, width: pitch, height: measure }
+                            }
+                        };
+                        emit.block_fill(fill, rect, emit.specials.and_then(|sp| sp.of(p, 0)), &mut *items);
+                    }
                     for (set, at) in lines {
                         if set.start == 0
                             && let Some(h) = run_in_marks.get(pi)
@@ -1747,6 +1809,17 @@ impl Kind<'_> {
             Kind::Quote(q) => q.size,
         };
         if size.0 > 0 { size } else { Scaled::ONE }
+    }
+}
+
+/// 引用の中の行間（[`Quote::leading`]）。
+fn quote_leading(q: &Quote, s: &Settings, geometry: &Geometry<'_>, latin_ex: Sp) -> Sp {
+    let scale = if q.size.0 > 0 { q.size } else { Scaled::ONE };
+    match q.leading {
+        Some(l) => {
+            para::resolve_length(l, s.ja_font_size().scale(scale), s.font_size.scale(scale), latin_ex.scale(scale))
+        }
+        None => geometry.leading().scale(scale),
     }
 }
 
@@ -2382,6 +2455,39 @@ impl Emit<'_> {
         }
     }
 
+    /// ブロックの背景のベタ塗り（コードブロック）の矩形を足す。前に足した同じ塗りの矩形に行送りの方向で接して
+    /// いれば、それを伸ばして一つにする。
+    pub fn block_fill(&self, fill: &crate::Fill, rect: Rect, special: Option<u32>, items: &mut Vec<DisplayItem>) {
+        let Some(c) = &self.colors else { return };
+        let paint = c.palette.borrow_mut().fill(fill, c.custom);
+        let joined = items.iter_mut().rev().find_map(|i| match i {
+            DisplayItem::Rule(r) if r.fill == Some(paint) && r.special == special => match self.direction {
+                Direction::Yoko
+                    if r.rect.x == rect.x && r.rect.width == rect.width && r.rect.y + r.rect.height == rect.y =>
+                {
+                    Some(r)
+                }
+                Direction::Tate
+                    if r.rect.y == rect.y && r.rect.height == rect.height && rect.x + rect.width == r.rect.x =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        match joined {
+            Some(r) => match self.direction {
+                Direction::Yoko => r.rect.height += rect.height,
+                Direction::Tate => {
+                    r.rect.width += rect.width;
+                    r.rect.x = rect.x;
+                }
+            },
+            None => items.push(DisplayItem::Rule(crate::RuleItem::new(rect, Some(paint), special))),
+        }
+    }
+
     /// 行の背景のベタ塗り（[`crate::InlineStyle::background`]）を、字より前（下）に足す。
     fn backgrounds(
         &self,
@@ -2833,7 +2939,8 @@ enum Slot<'a> {
     /// 浮動体の強制排出（次の要素の前）。
     FloatBarrier,
     /// 分割禁止のまとまりの始まりと終わり。
-    KeepStart,
+    /// 組版のエンジンが足したもの（短いコードブロック）なら真。入れ子でも診断を返さない。
+    KeepStart(bool),
     KeepEnd,
     /// 後ろの全ページに描く重ねて描くものの終わり（名前）。
     OverlayEnd(&'a str),

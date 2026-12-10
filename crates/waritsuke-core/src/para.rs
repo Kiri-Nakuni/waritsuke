@@ -262,6 +262,8 @@ pub(crate) struct Para {
     pub baseline: Sp,
     /// タブ処理（タブ記号のある段落だけ）。
     pub tabs: Option<Tabs>,
+    /// 空白を残して組む段落（[`crate::Verbatim`]）なら、箱ごとの、その後ろで先に改行するか（空白の後ろ）。
+    pub verbatim: Option<Vec<bool>>,
 }
 
 /// 段落のタブ処理（JLReq §3.6）の値。タブ記号は字間（[`Seam::tabs`]）と段落の両端に数える。
@@ -548,7 +550,7 @@ enum Piece {
 }
 
 /// 段落の中間表現を作る。
-pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
+pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
     let mut b = Builder {
         cx: *cx,
         base: *cx,
@@ -569,7 +571,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         furiwake: Vec::new(),
         anchors: Vec::new(),
         descents: Vec::new(),
+        verbatim_soft: Vec::new(),
     };
+    let verbatim = p.style.verbatim;
     let mut tab_inline = None;
     // 箇条書きのラベル：（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）。
     let mut label: Option<(Sp, usize)> = None;
@@ -582,7 +586,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         }
         let cx = b.cx;
         match &inline.kind {
-            InlineKind::Text(t) => b.text(t, idx),
+            InlineKind::Text(t) => match verbatim {
+                Some(v) => b.verbatim_text(t, idx, v),
+                None => b.text(t, idx),
+            },
+            // 空白を残して組む段落は字だけを組む。
+            _ if verbatim.is_some() => {}
             InlineKind::Counter(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
             InlineKind::CounterRef(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
             InlineKind::Step { .. } => {}
@@ -646,7 +655,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         Some((start, _)) => start,
         None => cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent)),
     };
+    let soft = std::mem::take(&mut b.verbatim_soft);
     let mut para = b.finish(first_indent, p.style.align, stops);
+    if let Some(v) = verbatim {
+        verbatim::settle(&mut para, soft, v, first_indent);
+        return para;
+    }
     // ラベルの中と、ラベルの直後では改行しない。
     if let Some((_, n)) = label {
         for seam in para.seams.iter_mut().take(n) {
@@ -676,6 +690,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     para
 }
 
+#[path = "verbatim.rs"]
+mod verbatim;
+
 struct Builder<'b> {
     /// 組んでいる要素の書体と大きさの文脈（要素ごとに `base` から作る）。
     cx: Ctx<'b>,
@@ -692,6 +709,8 @@ struct Builder<'b> {
     anchors: Vec<(u32, usize)>,
     /// [`Para::descents`]。
     descents: Vec<(u32, Sp)>,
+    /// 空白を残して組む段落の、箱ごとの、その後ろが空白の後ろか（[`Para::verbatim`]）。
+    verbatim_soft: Vec<bool>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, crate::Message)>,
@@ -738,15 +757,15 @@ struct PendingRuby {
     jukugo: bool,
 }
 
-impl Builder<'_> {
+impl<'b> Builder<'b> {
     /// 要素の書体と大きさの文脈にする（[`InlineStyle`]）。合う書体がなく替えたら、その旨を問題に足す。
-    fn set_style(&mut self, style: &InlineStyle, idx: u32) {
+    fn set_style(&mut self, style: &'b InlineStyle, idx: u32) {
         let base = self.base;
         let (ja, latin, notes) = base.fonts.select(style);
         self.problems.extend(notes.into_iter().map(|m| (idx, m)));
         let size = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         self.cx = Ctx {
-            fonts: base.fonts.with(ja, latin),
+            fonts: base.fonts.with(ja, latin).with_features(&style.features),
             ja_size: base.ja_size.scale(size),
             latin_size: base.latin_size.scale(size),
             ..base
@@ -2632,6 +2651,7 @@ impl Builder<'_> {
                 self.anchors.iter().filter(|_| units_len > 0).map(|&(i, u)| (i, u.min(last))).collect()
             },
             tabs,
+            verbatim: None,
         }
     }
 
