@@ -1437,6 +1437,21 @@ fn table() {
     assert_eq!(t.placement, TablePlacement::Keep);
     assert_eq!(t.style.direction, Some(Direction::Tate));
     assert!(matches!(&d.blocks[2], Block::Paragraph(_)));
+    // 入れ子の表（`\cell` の中にも、こまにそのままにも書ける）。中の `&`・`\\` は外の表を分けない。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{table}}\n\
+         外 & 側 \\\\\n\
+         \\cell{{前\n\n\\begin{{table}}\na & b \\\\\nc & d \\\\\n\\end{{table}}}} & \
+         \\begin{{table}}[head=0]\ne & f \\\\\n\\end{{table}} \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[0] else { panic!("{:?}", d.blocks[0]) };
+    assert_eq!((t.head.len(), t.body.len(), t.body[0].len(), t.body[0][0].cells.len()), (1, 1, 1, 2));
+    let cell = &t.body[0][0].cells[0];
+    assert!(matches!(&cell.blocks[..], [Block::Paragraph(_), Block::Table(_)]), "{:?}", cell.blocks);
+    let Block::Table(inner) = &t.body[0][0].cells[1].blocks[0] else { panic!() };
+    assert_eq!((inner.head.len(), inner.body[0].len(), inner.body[0][0].cells.len()), (0, 1, 2));
+    assert!(matches!(&d.blocks[1], Block::Paragraph(_)));
     assert!(!body_err("\\begin{table}\na & b\n").is_empty());
     assert!(!body_err("\\begin{table}[cols=q]\na\n\\end{table}").is_empty());
     assert!(!body_err("\\begin{table}\n\\cell[cols=0]{a}\n\\end{table}").is_empty());

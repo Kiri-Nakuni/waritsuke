@@ -16,6 +16,7 @@ use std::ops::Range;
 use super::flow::{Overrides, Row};
 use super::sequence::Kind;
 use super::*;
+use crate::doc::Inline;
 use crate::table::{CellVAlign, ColumnWidth, Grid, RowPart, RuleWeight, TableRule};
 
 /// こまの中身のブロック。
@@ -23,6 +24,8 @@ pub enum CellBlock<'a> {
     /// 段落（[`Source`] の番号）。
     Para(usize),
     Object(&'a crate::BlockObject),
+    /// 入れ子の表（[`TableSeq`] の番号。包む表より小さい）。
+    Table(usize),
 }
 
 /// 並べたこま（[`TablePrep::grid`] のこまと同じ並び）。
@@ -41,27 +44,58 @@ pub struct TableSeq<'a> {
     pub direction: Direction,
     pub cells: Vec<CellSeq<'a>>,
     pub caption: Option<usize>,
+    /// 表の注の段落：表に書いた注の後ろに、こまの注の本文から作ったもの。
     pub notes: Vec<usize>,
 }
 
-/// 組版のエンジンが表から作るもの：こまの並べ方と、こまの中のコードブロックの引用。
+/// 組版のエンジンが表から作るもの：こまの並べ方、こまの中のコードブロックの引用、注の番号と表の注の段落、
+/// 入れ子の表のもの。
 pub struct TablePrep<'d> {
     pub grid: Grid<'d>,
     codes: HashMap<*const crate::CodeBlock, Quote>,
+    nested: HashMap<*const crate::Table, TablePrep<'d>>,
+    /// キャプション・こまの中身・隅の見出しの段落ごとの、注の番号（表ごとに 1 から、出てくる順）。
+    numbers: HashMap<*const Paragraph, Vec<u32>>,
+    /// こまの注の本文から作った表の注の段落と、その元（注の本文の段落と、インライン要素ごとのその中の番号）。
+    notes: Vec<Paragraph>,
+    origins: Vec<(&'d Paragraph, Vec<Option<usize>>)>,
 }
 
 impl<'d> TablePrep<'d> {
-    /// こまを並べ、入れられないブロック・捨てたこま・注の診断を足す。
-    pub fn new(t: &'d crate::Table, faces: &Fonts<'_>, diagnostics: &mut Vec<Diagnostic>) -> TablePrep<'d> {
+    /// こまを並べ、注に番号を振り（入れ子の表の注も、この表の注として通して数える）、入れられないブロック・
+    /// 捨てたこま・置けない入れ子の表の診断を足す。`direction` は表の全体の組方向。
+    pub fn new(
+        t: &'d crate::Table,
+        direction: Direction,
+        s: &Settings,
+        faces: &Fonts<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> TablePrep<'d> {
+        let mut prep = TablePrep::build(t, direction, faces, diagnostics);
+        let mut owners = Vec::new();
+        prep.owners(t, &mut owners);
+        prep.number_notes(owners, direction, t.style.note_size, s, diagnostics);
+        prep
+    }
+
+    /// 注の番号のほかを作る（入れ子の表も）。
+    fn build(
+        t: &'d crate::Table,
+        direction: Direction,
+        faces: &Fonts<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> TablePrep<'d> {
         let grid = Grid::new(t);
-        let mut report = |message| {
+        let report = |diagnostics: &mut Vec<Diagnostic>, message| {
             diagnostics.push(Diagnostic { kind: DiagnosticKind::Input, source: SourceSpan::default(), message })
         };
         if grid.dropped > 0 {
-            report(crate::Message::TableCellsDropped { count: grid.dropped });
+            report(diagnostics, crate::Message::TableCellsDropped { count: grid.dropped });
         }
         let mut codes = HashMap::new();
+        let mut nested = HashMap::new();
         for g in &grid.cells {
+            let cell_direction = g.cell.direction.unwrap_or(direction);
             for b in &g.cell.blocks {
                 match b {
                     Block::Paragraph(_) | Block::Quote(_) => {}
@@ -69,14 +103,133 @@ impl<'d> TablePrep<'d> {
                     Block::Code(c) => {
                         codes.insert(c as *const crate::CodeBlock, crate::code::quote(c, faces));
                     }
-                    _ => report(crate::Message::BlockInTableCell),
+                    Block::Table(inner) => {
+                        let inner_direction = inner.style.direction.unwrap_or(cell_direction);
+                        if cell_direction != direction || inner_direction != cell_direction {
+                            report(diagnostics, crate::Message::NestedTableDirection);
+                            continue;
+                        }
+                        let p = TablePrep::build(inner, inner_direction, faces, diagnostics);
+                        nested.insert(&**inner as *const crate::Table, p);
+                    }
+                    _ => report(diagnostics, crate::Message::BlockInTableCell),
                 }
             }
         }
-        if t.paragraphs().any(|p| p.inlines.iter().any(|i| matches!(i.kind, InlineKind::Note(_)))) {
-            report(crate::Message::NoteInTableCell);
+        TablePrep { grid, codes, nested, numbers: HashMap::new(), notes: Vec::new(), origins: Vec::new() }
+    }
+
+    /// 注を持てる段落を原稿順に並べる：キャプション、こまの中身（入れ子の表は、その場所で同じ順に）、隅の見出し。
+    fn owners(&self, t: &'d crate::Table, out: &mut Vec<&'d Paragraph>) {
+        out.extend(t.caption.iter().map(|c| &c.paragraph));
+        for g in &self.grid.cells {
+            for b in &g.cell.blocks {
+                match b {
+                    Block::Paragraph(p) => out.push(p),
+                    Block::Quote(q) => out.extend(&q.paragraphs),
+                    Block::Table(inner) => {
+                        if let Some(p) = self.nested(inner) {
+                            p.owners(inner, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.extend(g.cell.corner.iter().flat_map(|k| [&k.columns, &k.rows]));
         }
-        TablePrep { grid, codes }
+    }
+
+    /// 注に表ごとの番号を振り、注の本文から表の注の段落を作る：合印の番号、注の字の全角アキ、本文。2 行目以下は
+    /// 全角下げる（合印の番号はぶら下げる）。縦組の表では、番号の ASCII の字の並びを縦中横にする。
+    fn number_notes(
+        &mut self,
+        owners: Vec<&'d Paragraph>,
+        direction: Direction,
+        note_size: Scaled,
+        s: &Settings,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let size = if note_size.0 > 0 { note_size } else { Scaled::ONE };
+        let zw = s.ja_font_size().scale(size);
+        let tate = direction == Direction::Tate;
+        let mut n = 0;
+        for p in owners {
+            let mut list = Vec::new();
+            for mark in &p.inlines {
+                let InlineKind::Note(note) = &mark.kind else { continue };
+                n += 1;
+                list.push(n);
+                if note.body.iter().any(|b| b.inlines.iter().any(|i| matches!(i.kind, InlineKind::Note(_)))) {
+                    diags.push(Diagnostic {
+                        kind: DiagnosticKind::Input,
+                        source: mark.source,
+                        message: crate::Message::NestedNote,
+                    });
+                }
+                let label = s.notes.style(note.kind).numbering.label(n);
+                for (k, body) in note.body.iter().enumerate() {
+                    let mut inlines = Vec::new();
+                    if k == 0 {
+                        let mut rest = label.as_str();
+                        while let Some(c) = rest.chars().next() {
+                            let ascii = tate && c.is_ascii();
+                            let end = rest.find(|d: char| (tate && d.is_ascii()) != ascii).unwrap_or(rest.len());
+                            let (run, tail) = rest.split_at(end);
+                            let kind = if ascii {
+                                InlineKind::TateChuYoko(vec![crate::TcyPart::Text(run.into())])
+                            } else {
+                                InlineKind::Text(run.into())
+                            };
+                            inlines.push(Inline { kind, source: mark.source, style: Default::default() });
+                            rest = tail;
+                        }
+                        inlines.push(Inline {
+                            kind: InlineKind::Kern(Length::Abs(zw)),
+                            source: mark.source,
+                            style: Default::default(),
+                        });
+                    }
+                    let mut map = vec![None; inlines.len()];
+                    for (i, x) in body.inlines.iter().enumerate() {
+                        if !matches!(x.kind, InlineKind::Note(_)) {
+                            inlines.push(x.clone());
+                            map.push(Some(i));
+                        }
+                    }
+                    self.origins.push((body, map));
+                    self.notes.push(Paragraph {
+                        inlines,
+                        tabs: Vec::new(),
+                        spans: Vec::new(),
+                        style: crate::ParagraphStyle {
+                            start_indent: Length::Abs(zw),
+                            end_indent: Length::Abs(Sp::ZERO),
+                            first_indent: Some(Length::Abs(if k == 0 { -zw } else { Sp::ZERO })),
+                            ..body.style
+                        },
+                    });
+                }
+            }
+            if !list.is_empty() {
+                self.numbers.insert(p as *const Paragraph, list);
+            }
+        }
+    }
+
+    /// 段落 `p`（キャプション・こまの中身・隅の見出し。入れ子の表のものも）の注の番号。いちばん外の表のものに
+    /// 聞く。
+    pub fn numbers(&self, p: &Paragraph) -> &[u32] {
+        self.numbers.get(&(p as *const Paragraph)).map_or(&[], Vec::as_slice)
+    }
+
+    /// こまの注の本文から作った表の注の段落（入れ子の表のものは空）。
+    pub fn notes(&self) -> &[Paragraph] {
+        &self.notes
+    }
+
+    /// 入れ子の表 `t` のもの（置けない表は `None`）。
+    pub fn nested(&self, t: &crate::Table) -> Option<&TablePrep<'d>> {
+        self.nested.get(&(t as *const crate::Table))
     }
 
     /// こまの中のコードブロック `c` の引用。
@@ -84,8 +237,9 @@ impl<'d> TablePrep<'d> {
         &self.codes[&(c as *const crate::CodeBlock)]
     }
 
-    /// コードブロックの行の段落を、こまの構造の節に入れる。
-    pub fn adopt_codes(&self, specials: &mut crate::special::SpecialPlan) {
+    /// 組版のエンジンが作った段落の構造の節：コードブロックの行はこまの節に入れ、表の注は注の本文から引き継ぐ
+    /// （入れ子の表も）。
+    pub fn specials(&self, specials: &mut crate::special::SpecialPlan) {
         for g in &self.grid.cells {
             for b in &g.cell.blocks {
                 if let Block::Code(c) = b {
@@ -94,6 +248,12 @@ impl<'d> TablePrep<'d> {
                     }
                 }
             }
+        }
+        for (made, (body, map)) in self.notes.iter().zip(&self.origins) {
+            specials.derive(made, map.iter().map(|m| m.map(|i| (*body, i))));
+        }
+        for p in self.nested.values() {
+            p.specials(specials);
         }
     }
 }
@@ -262,52 +422,36 @@ fn indents(src: &Source<'_>, s: &Settings, latin_ex: Sp) -> (Sp, Sp) {
     (start, end)
 }
 
-/// 表の罫と列の幅（行分割の前に決まるもの）。
-pub struct Columns {
+/// 表の列の自然な幅と最小の幅（こまの余白を含む）。行分割の前に、入れ子の表から（内側から）決める。
+pub struct Needs {
     m: Metrics,
     rules: RuleGrid,
-    /// 列の境の縦の罫の始まり（列の数 + 1）。列 `c` の矩形は `edges[c] + vthick[c]..edges[c + 1]`。
-    edges: Vec<Sp>,
-    /// 罫の外側までの表の幅。
-    total: Sp,
-    /// 表の全体の幅（キャプション・表の注の行長が表より広ければ、その幅）と、キャプション・表の注の行長。
-    width: Sp,
-    caption_measure: Sp,
-    notes_measure: Sp,
+    nat: Vec<Sp>,
+    min: Vec<Sp>,
 }
 
-impl Columns {
-    /// 罫と列の幅を決め、表の中の段落の行長と行頭の下げを `shapes` に、折り返すかを `wraps` に入れる。`paras` は
-    /// 段落（[`Source`] の番号）の中間表現。
-    #[allow(clippy::too_many_arguments)]
+impl Needs {
+    /// `paras` は段落（[`Source`] の番号）の中間表現、`inner` はこの表より前の表（入れ子の表を含む）のもの。
     pub fn new(
         ts: &TableSeq<'_>,
         sources: &[Source<'_>],
         paras: &[&Para],
         s: &Settings,
-        geometry: &Geometry<'_>,
         latin_ex: Sp,
-        shapes: &mut [(Sp, Sp)],
-        wraps: &mut [bool],
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Columns {
+        inner: &[Needs],
+    ) -> Needs {
         let t = ts.table;
         let grid = &ts.prep.grid;
         let m = Metrics::new(t, s, latin_ex);
         let rules = RuleGrid::new(t, grid, &m);
         let n = grid.columns;
-        // 字詰め方向に使える長さ（本文と組方向が違えば、段の行送り方向の大きさ）。
-        let avail = if ts.direction == s.direction { geometry.measure() } else { geometry.capacity() };
-        let rule_sum: Sp = rules.vthick.iter().copied().sum();
-        let room = (avail - rule_sum).max(Sp::ZERO);
         let natural = |i: usize| line::widest_segment(paras[i], |seam| seam.forced);
         let shortest = |i: usize| line::widest_segment(paras[i], |seam| seam.breakable);
         // こまごとの、中身の自然な幅と最小の幅（余白を含まない）。
-        let needs: Vec<(Sp, Sp)> = grid
+        let needs: Vec<(Sp, Sp)> = ts
             .cells
             .iter()
-            .zip(&ts.cells)
-            .map(|(g, cs)| {
+            .map(|cs| {
                 if let Some([a, b]) = cs.corner {
                     let w = natural(a) + natural(b) + m.size;
                     return (w, w);
@@ -339,13 +483,16 @@ impl Columns {
                                 block += object_extent(o, &m);
                             }
                         }
+                        // 入れ子の表は、表と同じ組方向のこまにだけ置く（[`TablePrep::new`]）。
+                        CellBlock::Table(j) => {
+                            nat = nat.max(inner[*j].total(&inner[*j].nat));
+                            min = min.max(inner[*j].total(&inner[*j].min));
+                        }
                     }
                 }
-                let _ = g;
                 if same { (nat, min) } else { (block, block) }
             })
             .collect();
-        // 列ごとの自然な幅と最小の幅（こまの余白を含む）。
         let pads = m.pad + m.pad;
         let mut nat = vec![pads; n];
         let mut min = vec![pads; n];
@@ -365,11 +512,11 @@ impl Columns {
         // 列を合成したこま：合成した列の幅（間の罫を含む）で足りなければ、足りない分を列に等しく分ける。
         for (g, &(a, b)) in grid.cells.iter().zip(&needs).filter(|(g, _)| g.cols > 1) {
             let span = g.col..g.col + g.cols;
-            let inner: Sp = rules.vthick[g.col + 1..g.col + g.cols].iter().copied().sum();
+            let between: Sp = rules.vthick[g.col + 1..g.col + g.cols].iter().copied().sum();
             let targets: Vec<usize> = span.clone().filter(|&j| flexible(j)).collect();
             let targets = if targets.is_empty() { span.clone().collect() } else { targets };
             for (want, list) in [(a, &mut nat), (b, &mut min)] {
-                let have: Sp = list[span.clone()].iter().copied().sum::<Sp>() + inner;
+                let have: Sp = list[span.clone()].iter().copied().sum::<Sp>() + between;
                 let short = want + pads - have;
                 if short > Sp::ZERO {
                     let k = targets.len() as i64;
@@ -379,6 +526,56 @@ impl Columns {
                 }
             }
         }
+        Needs { m, rules, nat, min }
+    }
+
+    /// 列の幅 `widths` の表の、罫の外側までの幅。
+    fn total(&self, widths: &[Sp]) -> Sp {
+        widths.iter().copied().sum::<Sp>() + self.rules.vthick.iter().copied().sum::<Sp>()
+    }
+}
+
+/// [`Columns::new`] が書き込む先：段落ごとの行長と行頭の下げ、折り返すか、表ごとの入れ子の表に使える長さ。
+pub type Outputs<'o> = (&'o mut [(Sp, Sp)], &'o mut [bool], &'o mut [Option<Sp>]);
+
+/// 表の罫と列の幅（行分割の前に決まるもの）。
+pub struct Columns {
+    m: Metrics,
+    rules: RuleGrid,
+    /// 列の境の縦の罫の始まり（列の数 + 1）。列 `c` の矩形は `edges[c] + vthick[c]..edges[c + 1]`。
+    edges: Vec<Sp>,
+    /// 罫の外側までの表の幅。
+    total: Sp,
+    /// 表の全体の幅（キャプション・表の注の行長が表より広ければ、その幅）と、キャプション・表の注の行長。
+    width: Sp,
+    caption_measure: Sp,
+    notes_measure: Sp,
+}
+
+impl Columns {
+    /// 字詰め方向に使える長さ `avail` で列の幅を決め、表の中の段落の行長と行頭の下げを `shapes` に、折り返すかを
+    /// `wraps` に、入れ子の表に使える長さ（こまの中身の幅）を `avails` に入れる。包む表から（外側から）決める。
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        ts: &TableSeq<'_>,
+        needs: Needs,
+        avail: Sp,
+        sources: &[Source<'_>],
+        paras: &[&Para],
+        s: &Settings,
+        latin_ex: Sp,
+        (shapes, wraps, avails): Outputs<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Columns {
+        let t = ts.table;
+        let grid = &ts.prep.grid;
+        let Needs { m, rules, nat, min } = needs;
+        let n = grid.columns;
+        let rule_sum: Sp = rules.vthick.iter().copied().sum();
+        let room = (avail - rule_sum).max(Sp::ZERO);
+        let natural = |i: usize| line::widest_segment(paras[i], |seam| seam.forced);
+        let pads = m.pad + m.pad;
+        let flexible = |j: usize| !matches!(t.columns[j].width, ColumnWidth::Fixed(_));
         // 比で分ける列は、残りの長さを比で分ける（最小の幅より狭くはしない）。
         let mut widths = nat.clone();
         let ratio: i64 =
@@ -462,10 +659,15 @@ impl Columns {
             let cw = content(g.col, g.cols).max(Sp::ZERO);
             let same = cs.direction == ts.direction;
             for b in &cs.blocks {
-                if let CellBlock::Para(i) = b {
-                    let (start, end) = indents(&sources[*i], s, latin_ex);
-                    shapes[*i] = if same { ((cw - start - end).max(Sp::ZERO), start) } else { (natural(*i), start) };
-                    wraps[*i] = same;
+                match b {
+                    CellBlock::Para(i) => {
+                        let (start, end) = indents(&sources[*i], s, latin_ex);
+                        shapes[*i] =
+                            if same { ((cw - start - end).max(Sp::ZERO), start) } else { (natural(*i), start) };
+                        wraps[*i] = same;
+                    }
+                    CellBlock::Table(j) => avails[*j] = Some(cw),
+                    CellBlock::Object(_) => {}
                 }
             }
             for &i in cs.corner.iter().flatten() {
@@ -511,6 +713,8 @@ enum CellItem<'a> {
     Line { para: usize, set: SetLine, size: Sp, i: Sp, b: Sp },
     /// ブロックの外部オブジェクト：始まりと大きさ。
     Object { o: &'a crate::BlockObject, i: Sp, b: Sp, length: Sp, extent: Sp },
+    /// 入れ子の表（[`TableSeq`] の番号）：始まりと大きさ。
+    Table { k: usize, i: Sp, b: Sp, length: Sp, extent: Sp },
 }
 
 /// 組んだこま。
@@ -561,6 +765,8 @@ pub struct TableLayout<'a> {
     head: usize,
     /// 分けてよい本体の行のまとまり（行の合成でつながった行は一つ）。
     units: Vec<Range<usize>>,
+    /// 分けない表の、表の組方向での字詰め方向の長さと行送り方向の大きさ。
+    size: (Sp, Sp),
 }
 
 /// 表の要素の部分：行の範囲と、表の最初・最後の部分か。
@@ -573,12 +779,14 @@ pub struct TablePart {
 }
 
 impl<'a> TableLayout<'a> {
-    /// 表の中の段落の行を確定し、行の高さを決める。`seq` は [`super::sequence::Sequence::tables`] の番号。
+    /// 表の中の段落の行を確定し、行の高さを決める。`seq` は [`super::sequence::Sequence::tables`] の番号、`inner`
+    /// はこの表より前の表（入れ子の表を含む）。
     pub fn new(
         cx: &Cx<'a>,
         seq: usize,
         ts: &TableSeq<'a>,
         cols: Columns,
+        inner: &[TableLayout<'a>],
         diagnostics: &mut Vec<Diagnostic>,
     ) -> TableLayout<'a> {
         let (s, t, grid) = (cx.s, ts.table, &ts.prep.grid);
@@ -618,6 +826,18 @@ impl<'a> TableLayout<'a> {
                             let length = if same { length.min(cw) } else { length };
                             let extent = object_extent(o, &m);
                             items.push(CellItem::Object { o, i: Sp::ZERO, b, length, extent });
+                            gi = gi.max(length);
+                            b += extent;
+                        }
+                        // 入れ子の表は、こまのそろえで字詰め方向に寄せる。
+                        CellBlock::Table(k) => {
+                            let (length, extent) = inner[*k].size;
+                            let i = match g.align(t) {
+                                crate::CellAlign::Center => (cw - length).half(),
+                                crate::CellAlign::End => cw - length,
+                                _ => Sp::ZERO,
+                            };
+                            items.push(CellItem::Table { k: *k, i: i.max(Sp::ZERO), b, length, extent });
                             gi = gi.max(length);
                             b += extent;
                         }
@@ -760,7 +980,26 @@ impl<'a> TableLayout<'a> {
         let caption = ts.caption.map(|i| BlockLines::new(cx, &[i], diagnostics));
         let caption_gap = m.lead + t.caption.as_ref().map_or(Sp::ZERO, |c| cx.resolve(c.gap));
         let notes = (!ts.notes.is_empty()).then(|| BlockLines::new(cx, &ts.notes, diagnostics));
-        TableLayout { seq, cols, lines, pads, cells, caption, caption_gap, notes, head, units }
+        let mut layout = TableLayout {
+            seq,
+            cols,
+            lines,
+            pads,
+            cells,
+            caption,
+            caption_gap,
+            notes,
+            head,
+            units,
+            size: (Sp::ZERO, Sp::ZERO),
+        };
+        layout.size = (layout.cols.width, layout.part_extent(ts, &layout.whole()));
+        layout
+    }
+
+    /// 表の全体を一つの部分にしたもの。
+    fn whole(&self) -> TablePart {
+        TablePart { table: self.seq, rows: 0..self.lines.len() - 1, first: true, last: true }
     }
 
     fn caption_before(&self, ts: &TableSeq<'_>) -> bool {
@@ -865,14 +1104,12 @@ impl<'a> TableLayout<'a> {
 
     /// 分けない表の箱の、本文の組方向での字詰め方向の長さと行送り方向の大きさ。
     fn box_size(&self, ts: &TableSeq<'_>, body: Direction) -> (Sp, Sp) {
-        let rows = self.lines.len() - 1;
-        let whole = TablePart { table: self.seq, rows: 0..rows, first: true, last: true };
-        let (u, v) = (self.cols.width, self.part_extent(ts, &whole));
+        let (u, v) = self.size;
         if ts.direction == body { (u, v) } else { (v, u) }
     }
 
-    /// 部分の行の段落と行（アンカーを集める）。
-    pub fn lines_of(&self, part: &TablePart) -> Vec<(usize, &SetLine)> {
+    /// 部分の行の段落と行（アンカーを集める。入れ子の表の行も）。`tables` は組んだ表の全体。
+    pub fn lines_of<'s>(&'s self, part: &TablePart, tables: &'s [TableLayout<'a>]) -> Vec<(usize, &'s SetLine)> {
         let mut out = Vec::new();
         if part.first
             && let Some(c) = &self.caption
@@ -881,8 +1118,10 @@ impl<'a> TableLayout<'a> {
         }
         for cell in self.cells.iter().filter(|c| part.rows.contains(&c.row)) {
             for item in &cell.items {
-                if let CellItem::Line { para, set, .. } = item {
-                    out.push((*para, set));
+                match item {
+                    CellItem::Line { para, set, .. } => out.push((*para, set)),
+                    CellItem::Table { k, .. } => out.extend(tables[*k].lines_of(&tables[*k].whole(), tables)),
+                    CellItem::Object { .. } => {}
                 }
             }
         }
@@ -900,25 +1139,41 @@ impl<'a> TableLayout<'a> {
     pub fn emit(
         &self,
         cx: &Cx<'a>,
-        ts: &TableSeq<'a>,
+        seqs: &[TableSeq<'a>],
         emit: &Emit<'_>,
         part: &TablePart,
         piece: &Piece,
         (page, column, start): (usize, usize, Sp),
-        (repeat, split_top): (bool, bool),
+        flags: (bool, bool),
         items: &mut Vec<DisplayItem>,
     ) {
-        let (s, geometry) = (cx.s, cx.geometry);
-        let t = ts.table;
-        let m = &self.cols.m;
+        let geometry = cx.geometry;
         // 要素の矩形（表の全体の幅を、段の行長の中央に置く）。
         let measure = match piece.float {
             Some(f) if matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread) => geometry.span_measure(),
             _ => geometry.measure(),
         };
-        let (length, _) = self.box_size(ts, s.direction);
+        let (length, _) = self.box_size(&seqs[self.seq], cx.s.direction);
         let inline = (measure - length).half().max(Sp::ZERO);
         let rect = geometry.area(page, column, start, piece.extent, inline, length);
+        self.draw(cx, seqs, emit, part, (page, rect), flags, items);
+    }
+
+    /// 部分を矩形 `rect` に描く（`repeat`・`split_top` は [`TableLayout::emit`] と同じ）。
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        cx: &Cx<'a>,
+        seqs: &[TableSeq<'a>],
+        emit: &Emit<'_>,
+        part: &TablePart,
+        (page, rect): (usize, Rect),
+        (repeat, split_top): (bool, bool),
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let ts = &seqs[self.seq];
+        let t = ts.table;
+        let m = &self.cols.m;
         let frame = Frame { direction: ts.direction, rect };
         let table_emit = emit.with_direction(ts.direction);
         let grid_u = (self.cols.width - self.cols.total).half();
@@ -945,12 +1200,12 @@ impl<'a> TableLayout<'a> {
         }
         let rules = &self.cols.rules;
         if repeat {
-            self.emit_rows(cx, ts, emit, &frame, (grid_u, v - self.lines[0]), 0..self.head, page, items);
+            self.emit_rows(cx, seqs, emit, &frame, (grid_u, v - self.lines[0]), 0..self.head, page, items);
             self.emit_rules(&frame, (grid_u, v - self.lines[0]), 0..self.head, None, false, emit, items);
             v += self.head_extent();
         }
         let shift = v - self.lines[part.rows.start];
-        self.emit_rows(cx, ts, emit, &frame, (grid_u, shift), part.rows.clone(), page, items);
+        self.emit_rows(cx, seqs, emit, &frame, (grid_u, shift), part.rows.clone(), page, items);
         // 前の部分の罫：ヘッダー行を繰り返したなら、ヘッダー行の後ろの罫。別の段に分けたなら、表の前の罫（見える罫）。
         let top = if repeat {
             Some(rules.h[self.head].clone())
@@ -980,7 +1235,7 @@ impl<'a> TableLayout<'a> {
     fn emit_rows(
         &self,
         cx: &Cx<'a>,
-        ts: &TableSeq<'a>,
+        seqs: &[TableSeq<'a>],
         emit: &Emit<'_>,
         frame: &Frame,
         (du, dv): (Sp, Sp),
@@ -988,6 +1243,7 @@ impl<'a> TableLayout<'a> {
         page: usize,
         items: &mut Vec<DisplayItem>,
     ) {
+        let ts = &seqs[self.seq];
         let m = &self.cols.m;
         let grid = &ts.prep.grid;
         let (edges, vthick, hthick) = (&self.cols.edges, &self.cols.rules.vthick, &self.cols.rules.hthick);
@@ -1074,6 +1330,15 @@ impl<'a> TableLayout<'a> {
                         if let Some(p) = emit.specials {
                             p.object_fragment(o, page, rect);
                         }
+                    }
+                    CellItem::Table { k, i, b, length, extent } => {
+                        let (a, c) = at(*i, *b);
+                        let rect = match cs.direction {
+                            Direction::Yoko => Rect { x: a, y: c, width: *length, height: *extent },
+                            Direction::Tate => Rect { x: c - *extent, y: a, width: *extent, height: *length },
+                        };
+                        let nested = &cx.tables[*k];
+                        nested.draw(cx, seqs, emit, &nested.whole(), (page, rect), (false, false), items);
                     }
                 }
             }

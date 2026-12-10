@@ -93,8 +93,9 @@ impl TableRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TableCell {
-    /// 中身：段落、引用、コードブロック、その場に置くブロックの外部オブジェクト。ほかのブロックは無視して診断を
-    /// 返す。
+    /// 中身：段落、引用、コードブロック、その場に置くブロックの外部オブジェクト、入れ子の表。ほかのブロックは
+    /// 無視して診断を返す。入れ子の表は、こまの組方向で、分けない一つの箱として組む（こまと組方向の違う表と、
+    /// 表と組方向の違うこまの中の表は置かない）。中身の注は、表の注に送る（表ごとに 1 から番号を振る）。
     pub blocks: Vec<Block>,
     /// 列の合成（字詰め方向にいくつの列にわたるか）と行の合成。1 以上。
     pub col_span: u32,
@@ -473,19 +474,20 @@ impl<'t> Grid<'t> {
 
 impl Table {
     /// 表の段落（キャプション、こまの段落・引用の段落・隅の見出し、表の注）。コードブロックの行は含まない。
-    pub(crate) fn paragraphs(&self) -> impl Iterator<Item = &crate::Paragraph> {
+    pub(crate) fn paragraphs(&self) -> Box<dyn Iterator<Item = &crate::Paragraph> + '_> {
         let cells = self.rows().flat_map(|(_, r)| &r.cells).flat_map(|c| {
             let blocks = c.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &crate::Paragraph> + '_> {
                 match b {
                     Block::Paragraph(p) => Box::new(std::iter::once(p)),
                     Block::Quote(q) => Box::new(q.paragraphs.iter()),
                     Block::Object(o) => Box::new(o.caption.iter().map(|c| &c.paragraph)),
+                    Block::Table(t) => t.paragraphs(),
                     _ => Box::new(std::iter::empty()),
                 }
             });
             blocks.chain(c.corner.iter().flat_map(|k| [&k.columns, &k.rows]))
         });
-        self.caption.iter().map(|c| &c.paragraph).chain(cells).chain(&self.notes)
+        Box::new(self.caption.iter().map(|c| &c.paragraph).chain(cells).chain(&self.notes))
     }
 
     /// [`Table::paragraphs`] と同じ段落を `f` に渡す。
@@ -504,6 +506,7 @@ impl Table {
                             f(&mut c.paragraph);
                         }
                     }
+                    Block::Table(t) => t.paragraphs_mut(f),
                     _ => {}
                 }
             }

@@ -309,24 +309,37 @@ impl Engine {
         let para_keys = cache_paras((&mut self.paras, self.generation), s, &faces, &derived.notes, &seq.sources);
         // 表の列の幅を、段落の中間表現から決める（表の中の段落の行長が決まる）。
         let mut wraps = vec![true; seq.sources.len()];
+        // 自然な幅と最小の幅は内側の表から、列の幅は外側の表から決める（入れ子の表は包む表より前に並ぶ）。
         let columns: Vec<table::Columns> = {
             let paras: Vec<&Para> = para_keys.iter().map(|k| &self.paras[k].value).collect();
-            seq.tables
-                .iter()
-                .map(|t| {
-                    table::Columns::new(
-                        t,
-                        &seq.sources,
-                        &paras,
-                        s,
-                        &geometry,
-                        latin_ex,
-                        &mut shapes,
-                        &mut wraps,
-                        &mut diagnostics,
-                    )
-                })
-                .collect()
+            let mut needs = Vec::with_capacity(seq.tables.len());
+            for t in &seq.tables {
+                let n = table::Needs::new(t, &seq.sources, &paras, s, latin_ex, &needs);
+                needs.push(n);
+            }
+            let mut avails: Vec<Option<Sp>> = vec![None; seq.tables.len()];
+            let mut columns: Vec<Option<table::Columns>> = (0..seq.tables.len()).map(|_| None).collect();
+            for (k, n) in needs.into_iter().enumerate().rev() {
+                let t = &seq.tables[k];
+                // 本文の中の表は、段の行長（本文と組方向が違えば段の行送り方向の大きさ）を使える。
+                let avail = avails[k].unwrap_or(if t.direction == s.direction {
+                    geometry.measure()
+                } else {
+                    geometry.capacity()
+                });
+                columns[k] = Some(table::Columns::new(
+                    t,
+                    n,
+                    avail,
+                    &seq.sources,
+                    &paras,
+                    s,
+                    latin_ex,
+                    (&mut shapes, &mut wraps, &mut avails),
+                    &mut diagnostics,
+                ));
+            }
+            columns.into_iter().map(|c| c.expect("どの表も決めた")).collect()
         };
         let break_keys = cache_breaks(
             (&self.paras, &mut self.breaks, self.generation),
@@ -351,12 +364,12 @@ impl Engine {
         let notes = &derived.notes;
         let tables: Vec<table::TableLayout<'_>> = {
             let cx = Cx { s, geometry: &geometry, latin_ex, entries: &entries, notes, tables: &[] };
-            seq.tables
-                .iter()
-                .zip(columns)
-                .enumerate()
-                .map(|(k, (t, c))| table::TableLayout::new(&cx, k, t, c, &mut diagnostics))
-                .collect()
+            let mut tables = Vec::with_capacity(seq.tables.len());
+            for (k, (t, c)) in seq.tables.iter().zip(columns).enumerate() {
+                let layout = table::TableLayout::new(&cx, k, t, c, &tables, &mut diagnostics);
+                tables.push(layout);
+            }
+            tables
         };
         let cx = Cx { s, geometry: &geometry, latin_ex, entries: &entries, notes, tables: &tables };
 
@@ -476,6 +489,7 @@ fn cache_paras(
         };
         let numbers = match src.kind {
             Kind::Caption(_, k) => notes.numbers(k),
+            Kind::Cell(c) => c.numbers,
             _ => src.doc_para.map_or(&[][..], |k| notes.numbers(k)),
         };
         let key = paragraph_key(src.paragraph, ctx_key, scale, heading, numbers, cell);

@@ -185,6 +185,7 @@ impl SpecialPlan {
                             self.paragraph(&c.paragraph, Some(id), doc, diagnostics);
                         }
                     }
+                    Block::Table(inner) => self.table(inner, Some(id), doc, diagnostics),
                     _ => {}
                 }
             }

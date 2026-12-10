@@ -50,8 +50,8 @@ pub enum Message {
     BlockInTableCell,
     /// 表の幅が行長を超えた（列を最小の幅まで縮めても入らない）。
     TableTooWide { overflow: Sp },
-    /// 表のこまの中の注は、まだ表の注に送らない（合印だけを置く）。
-    NoteInTableCell,
+    /// 入れ子の表を置けない組方向（こまと組方向の違う表、表と組方向の違うこまの中の表）。置かない。
+    NestedTableDirection,
     /// 分割禁止のまとまりの終わりに始まりがない。
     KeepEndWithoutStart,
     /// 分割禁止のまとまりの終わりがない（無視する）。
@@ -173,7 +173,9 @@ impl fmt::Display for Message {
             TableTooWide { overflow } => {
                 write!(f, "表の幅が行長を {:.2} pt 超えた", overflow.0 as f64 / 65536.0)
             }
-            NoteInTableCell => f.write_str("表のこまの中の注は、まだ表の注に送らない（合印だけを置く）"),
+            NestedTableDirection => {
+                f.write_str("入れ子の表は、表と同じ組方向のこまに、こまと同じ組方向でだけ置ける（この表は置かない）")
+            }
             KeepEndWithoutStart => f.write_str("分割禁止のまとまりの終わりに始まりがない"),
             KeepWithoutEnd => f.write_str("分割禁止のまとまりの終わりがない（無視する）"),
             KeepTooLong => f.write_str("分割禁止のまとまりが段より長い（分けて置く）"),

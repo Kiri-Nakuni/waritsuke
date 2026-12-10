@@ -30,6 +30,17 @@ font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyre
 3 & \cell[bg=lightgray]{体育} & \cell[diag=down]{} \\
 \end{table}
 
+こまの中の注は表の注として表の下に置き、番号は表ごとに振る。こまの中には表を入れられる。
+
+\begin{table}[cols="l x{1}", caption="表4　費用の内訳"]
+項目 & 内訳 \\
+費用\footnote{税込みの金額。} & \begin{table}[cols="l n", rules=none, head=0]
+材料 & 1200 \\
+工賃\footnote{二人で半日の分。} & 30000 \\
+\end{table} \\
+期間 & 三日\footnote{雨の日を除く。} \\
+\end{table}
+
 表の後ろの本文。
 
 横組の表を縦組の本に入れると、分けない一つの箱になる。

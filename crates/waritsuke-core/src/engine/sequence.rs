@@ -22,13 +22,14 @@ pub enum Kind<'a> {
     Cell(InTable<'a>),
 }
 
-/// 表の中の段落の組み方：字の大きさ（本文に対する比）、組方向、そろえの上書き、包む引用。
+/// 表の中の段落の組み方：字の大きさ（本文に対する比）、組方向、そろえの上書き、包む引用、注の番号（表ごと）。
 #[derive(Clone, Copy)]
 pub struct InTable<'a> {
     pub scale: Scaled,
     pub direction: Direction,
     pub align: Option<crate::Align>,
     pub quote: Option<&'a Quote>,
+    pub numbers: &'a [u32],
 }
 
 impl Kind<'_> {
@@ -179,7 +180,9 @@ impl<'d> Derived<'d> {
             .iter()
             .enumerate()
             .filter_map(|(bi, b)| match b {
-                Block::Table(t) => Some((bi, TablePrep::new(t, faces, diagnostics))),
+                Block::Table(t) => {
+                    Some((bi, TablePrep::new(t, t.style.direction.unwrap_or(s.direction), s, faces, diagnostics)))
+                }
                 _ => None,
             })
             .collect();
@@ -198,7 +201,7 @@ impl<'d> Derived<'d> {
             }
         }
         for t in self.tables.values() {
-            t.adopt_codes(&mut specials);
+            t.specials(&mut specials);
         }
         for (bi, (p, with_next)) in &self.run_ins {
             let Block::Heading(h) = &doc.blocks[*bi] else { continue };
@@ -429,66 +432,78 @@ impl<'a> Sequence<'a> {
 
     /// 表を足す：こまの中身・隅の見出し・キャプション・表の注の段落は、行の並びには入れず、表と一緒に置く。
     fn table(&mut self, t: &'a crate::Table, prep: &'a TablePrep<'a>, s: &Settings) {
-        let direction = t.style.direction.unwrap_or(s.direction);
+        let k = self.table_seq(t, prep, prep, t.style.direction.unwrap_or(s.direction));
+        self.order.push(Slot::Table(k));
+    }
+
+    /// 表（組方向 `direction`）の段落を足して [`Sequence::tables`] に入れ、その番号を返す。入れ子の表を先に入れる
+    /// （行の並びには入れず、包む表と一緒に置く）。`root` はいちばん外の表のもの（注の番号を持つ）。
+    fn table_seq(
+        &mut self,
+        t: &'a crate::Table,
+        prep: &'a TablePrep<'a>,
+        root: &'a TablePrep<'a>,
+        direction: Direction,
+    ) -> usize {
         let size = if t.style.size.0 > 0 { t.style.size } else { Scaled::ONE };
         let note_size = if t.style.note_size.0 > 0 { t.style.note_size } else { size };
-        let plain = InTable { scale: size, direction, align: None, quote: None };
+        let plain = InTable { scale: size, direction, align: None, quote: None, numbers: &[] };
         let add = |sources: &mut Vec<Source<'a>>, p: &'a Paragraph, cell: InTable<'a>| {
-            sources.push(Source::new(p, Kind::Cell(cell), None));
+            sources.push(Source::new(p, Kind::Cell(InTable { numbers: root.numbers(p), ..cell }), None));
             sources.len() - 1
         };
         let caption = t.caption.as_ref().map(|c| add(&mut self.sources, &c.paragraph, plain));
-        let cells = prep
-            .grid
-            .cells
-            .iter()
-            .map(|g| {
-                let tc: &'a crate::TableCell = g.cell;
-                let direction = tc.direction.unwrap_or(direction);
-                let align = match g.align(t) {
-                    crate::CellAlign::Start => None,
-                    crate::CellAlign::Center => Some(crate::Align::Center),
-                    crate::CellAlign::End => Some(crate::Align::End),
-                    crate::CellAlign::Distribute => Some(crate::Align::Distribute),
-                    _ => Some(crate::Align::Start),
-                };
-                let cell = InTable { direction, align, ..plain };
-                let mut blocks = Vec::new();
-                for b in &tc.blocks {
-                    match b {
-                        Block::Paragraph(p) => blocks.push(CellBlock::Para(add(&mut self.sources, p, cell))),
-                        Block::Quote(q) => {
-                            let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
-                            for p in &q.paragraphs {
-                                let i = add(&mut self.sources, p, InTable { scale, quote: Some(q), ..cell });
-                                blocks.push(CellBlock::Para(i));
-                            }
+        let mut cells = Vec::with_capacity(prep.grid.cells.len());
+        for g in &prep.grid.cells {
+            let tc: &'a crate::TableCell = g.cell;
+            let direction = tc.direction.unwrap_or(direction);
+            let align = match g.align(t) {
+                crate::CellAlign::Start => None,
+                crate::CellAlign::Center => Some(crate::Align::Center),
+                crate::CellAlign::End => Some(crate::Align::End),
+                crate::CellAlign::Distribute => Some(crate::Align::Distribute),
+                _ => Some(crate::Align::Start),
+            };
+            let cell = InTable { direction, align, ..plain };
+            let mut blocks = Vec::new();
+            for b in &tc.blocks {
+                match b {
+                    Block::Paragraph(p) => blocks.push(CellBlock::Para(add(&mut self.sources, p, cell))),
+                    Block::Quote(q) => {
+                        let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
+                        for p in &q.paragraphs {
+                            let i = add(&mut self.sources, p, InTable { scale, quote: Some(q), ..cell });
+                            blocks.push(CellBlock::Para(i));
                         }
-                        Block::Code(c) => {
-                            let q = prep.code(c);
-                            let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
-                            for p in &q.paragraphs {
-                                let i =
-                                    add(&mut self.sources, p, InTable { scale, align: None, quote: Some(q), ..cell });
-                                self.sources[i].code = Some(c);
-                                blocks.push(CellBlock::Para(i));
-                            }
-                        }
-                        Block::Object(o) if o.float.is_none() => blocks.push(CellBlock::Object(o)),
-                        _ => {}
                     }
+                    Block::Code(c) => {
+                        let q = prep.code(c);
+                        let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
+                        for p in &q.paragraphs {
+                            let i = add(&mut self.sources, p, InTable { scale, align: None, quote: Some(q), ..cell });
+                            self.sources[i].code = Some(c);
+                            blocks.push(CellBlock::Para(i));
+                        }
+                    }
+                    Block::Object(o) if o.float.is_none() => blocks.push(CellBlock::Object(o)),
+                    Block::Table(inner) => {
+                        if let Some(p) = prep.nested(inner) {
+                            blocks.push(CellBlock::Table(self.table_seq(inner, p, root, direction)));
+                        }
+                    }
+                    _ => {}
                 }
-                let corner = tc.corner.as_ref().map(|k| {
-                    let label = InTable { align: Some(crate::Align::Start), ..cell };
-                    [add(&mut self.sources, &k.columns, label), add(&mut self.sources, &k.rows, label)]
-                });
-                CellSeq { direction, blocks, corner }
-            })
-            .collect();
+            }
+            let corner = tc.corner.as_ref().map(|k| {
+                let label = InTable { align: Some(crate::Align::Start), ..cell };
+                [add(&mut self.sources, &k.columns, label), add(&mut self.sources, &k.rows, label)]
+            });
+            cells.push(CellSeq { direction, blocks, corner });
+        }
         let note = InTable { scale: note_size, ..plain };
-        let notes = t.notes.iter().map(|p| add(&mut self.sources, p, note)).collect();
-        self.order.push(Slot::Table(self.tables.len()));
+        let notes = t.notes.iter().chain(prep.notes()).map(|p| add(&mut self.sources, p, note)).collect();
         self.tables.push(TableSeq { table: t, prep, direction, cells, caption, notes });
+        self.tables.len() - 1
     }
 
     /// ブロックの外部オブジェクトと、キャプションの段落（行の並びには入れず、図版と一緒に置く）を足す。

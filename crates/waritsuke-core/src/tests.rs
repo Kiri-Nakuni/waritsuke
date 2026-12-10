@@ -6001,3 +6001,95 @@ fn table_other_direction_is_one_box() {
     assert!(y_before < ya && yb < y_after);
     let _ = rot;
 }
+
+#[test]
+fn table_cell_notes_go_below_table() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(crate::Note { kind: crate::NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"], &["三", "四"]], |t| {
+        t.body[0][0].cells[0] = crate::TableCell::paragraph(para_of(vec![text("一"), note("首")]));
+        t.body[0][1].cells[0] = crate::TableCell::paragraph(para_of(vec![text("三"), note("港")]));
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (p1, x1, y1, ..) = glyph_of(&l, "首");
+    let (_, x2, y2, size, _) = glyph_of(&l, "港");
+    let (_, xa, ..) = glyph_of(&l, "甲");
+    let (_, _, y3, ..) = glyph_of(&l, "三");
+    let (_, _, y_after, ..) = glyph_of(&l, "後");
+    // 表の注は表の下に、表の注の字の大きさ（本文の 7/9）で、表の左の端から番号をぶら下げて並ぶ。
+    assert_eq!(p1, 0);
+    assert_eq!(size, Sp(10 * 65536).scale(Scaled(65536 * 7 / 9)));
+    assert!(y3 < y1 && y1 < y2 && y2 < y_after, "{y3:?} {y1:?} {y2:?} {y_after:?}");
+    assert!(x1 == x2 && x1 > xa, "{x1:?} {x2:?} {xa:?}");
+    // 合印と注の番号は表ごとに 1 から（横組の既定は `1)`）。脚注の領域には置かない。
+    let texts: Vec<String> = l.pages[0]
+        .all_items()
+        .filter_map(|i| if let crate::DisplayItem::Glyphs(g) = i { Some(g.text.clone()) } else { None })
+        .collect();
+    let count = |c: char| texts.iter().filter(|t| t.trim_start().starts_with(c)).count();
+    assert_eq!((count('1'), count('2')), (2, 2), "{texts:?}");
+}
+
+#[test]
+fn table_nested() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let note = |t: &str| Inline {
+        kind: InlineKind::Note(crate::Note { kind: crate::NoteKind::Footnote, body: vec![para_of(vec![text(t)])] }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let inner = |direction| {
+        let mut t = crate::Table::new(
+            vec![crate::TableColumn::default()],
+            vec![crate::TableRow::new(vec![crate::TableCell::paragraph(para_of(vec![text("内")]))])],
+            vec![vec![crate::TableRow::new(vec![crate::TableCell::paragraph(para_of(vec![text("芯"), note("核")]))])]],
+        );
+        t.style.direction = direction;
+        Block::Table(Box::new(t))
+    };
+    let doc = table_doc(s.clone(), &["甲", "乙"], &[&["一", "二"]], |t| {
+        t.body[0][0].cells[1] =
+            crate::TableCell::new(vec![Block::Paragraph(para_of(vec![text("外"), note("殻")])), inner(None)]);
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, xb, yb, ..) = glyph_of(&l, "乙");
+    let (_, x1, y1, ..) = glyph_of(&l, "一");
+    let (_, xo, yo, ..) = glyph_of(&l, "外");
+    let (_, xi, yi, ..) = glyph_of(&l, "内");
+    let (_, xc, yc, ..) = glyph_of(&l, "芯");
+    let (_, _, y_after, ..) = glyph_of(&l, "後");
+    // 入れ子の表はこまの中の段落の後ろに、こまの中身の始まりから置く（入れ子の表のこまの余白の分だけ下げる）。
+    let size = Sp(10 * 65536).scale(Scaled(65536 * 8 / 9));
+    assert!(xo == xb && xi == xc && xi - xb == size.half() && x1 < xb, "{xb:?} {xo:?} {xi:?} {xc:?}");
+    // 同じ行の「一」は、行の高さの中央（入れ子の表の高さまで広がる）。
+    assert!(yb < yo && yo < yi && yi < yc && yc < y_after, "{yo:?} {yi:?} {yc:?}");
+    assert!(yo < y1 && y1 < yc, "{y1:?}");
+    // 入れ子の表の注も、外の表の注として通して数え、外の表の下に置く。
+    let (_, x_shell, y_shell, ..) = glyph_of(&l, "殻");
+    let (_, x_core, y_core, ..) = glyph_of(&l, "核");
+    assert!(x_shell == x_core && yc < y_shell && y_shell < y_core && y_core < y_after);
+    let texts: Vec<String> = l.pages[0]
+        .all_items()
+        .filter_map(|i| if let crate::DisplayItem::Glyphs(g) = i { Some(g.text.clone()) } else { None })
+        .collect();
+    let count = |c: char| texts.iter().filter(|t| t.trim_start().starts_with(c)).count();
+    assert_eq!((count('1'), count('2')), (2, 2), "{texts:?}");
+    // 入れ子の表の罫（上・ヘッダーの後ろ・下）も引く：外の表の 6 本に 3 本足す。
+    assert_eq!(rules_of(&l, 0).len(), 9);
+    // こまと組方向の違う表は置かない。
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"]], |t| {
+        t.body[0][0].cells[1] = crate::TableCell::new(vec![inner(Some(Direction::Tate))]);
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.iter().any(|d| d.message == crate::Message::NestedTableDirection));
+}

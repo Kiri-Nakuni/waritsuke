@@ -60,7 +60,7 @@ pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed]) -> Vec<crate::A
                 }
             }
             Row::Table(part) => {
-                for (i, set) in cx.tables[part.table].lines_of(part) {
+                for (i, set) in cx.tables[part.table].lines_of(part, cx.tables) {
                     in_lines(i, &[set], at, &mut add);
                 }
             }
@@ -232,16 +232,7 @@ pub fn emit_body<'a>(
                     && n.checked_sub(1).is_some_and(|k| (placed[k].page, placed[k].column) != (page_no, column));
                 let repeat = split && geometry.repeats_head(piece, page_no, column);
                 let layout = &cx.tables[part.table];
-                layout.emit(
-                    cx,
-                    &seq.tables[part.table],
-                    emit,
-                    part,
-                    piece,
-                    (page_no, column, start),
-                    (repeat, split),
-                    items,
-                );
+                layout.emit(cx, &seq.tables, emit, part, piece, (page_no, column, start), (repeat, split), items);
             }
             Row::Object(o, cap)
                 if piece.float.is_some_and(|f| f.area == crate::FloatArea::Spread) && geometry.paper().is_some() =>

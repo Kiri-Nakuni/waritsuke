@@ -8,7 +8,7 @@
 //!   `topbottom`・`page`、`dir=tate`・`yoko`、`snap=false`、`repeathead=always`、`groupevery=5`。
 //! - こま：`\cell[cols=2, rows=2, align=c, valign=top, dir=tate, diag=down, bg=色]{中身}`（`valign` は
 //!   `top`・`center`・`bottom`、`diag` は `down`（`╲`）・`up`（`╱`））、`\corner{列の見出し}{行の見出し}`（隅のこま）。
-//!   中身は本文と同じに書け、空行で段落を分ける。引用・コードブロックも書ける。
+//!   中身は本文と同じに書け、空行で段落を分ける。引用・コードブロック・入れ子の表（`\begin{table}`）も書ける。
 
 use waritsuke_core::{
     CellAlign, CellVAlign, ColumnWidth, Corner, Float, FloatArea, Table, TableCell, TableColumn, TablePlacement,
@@ -26,11 +26,10 @@ pub(super) fn table(
 ) -> Result<(), ParseError> {
     let options_start = sc.pos + 1;
     let options = read_option(sc)?.unwrap_or_default();
-    const END: &str = "\\end{table}";
-    let Some(len) = sc.src[sc.pos..].find(END) else {
+    let Some(to) = matching_end(sc.src, sc.pos) else {
         return Err(ParseError::new(at, sc.pos, "`\\begin{table}` に対応する `\\end{table}` がない"));
     };
-    let (from, to) = (sc.pos, sc.pos + len);
+    let from = sc.pos;
     sc.pos = to + END.len();
     let mut spec = Spec::parse(&options, options_start).map_err(|m| ParseError::new(at, from, m))?;
     // 行とこまの区切り。
@@ -109,6 +108,28 @@ pub(super) fn table(
     Ok(())
 }
 
+const BEGIN: &str = "\\begin{table}";
+const END: &str = "\\end{table}";
+
+/// `src[from..]` の、入れ子の `\begin{table}` と組にして残る最初の `\end{table}` の位置。
+fn matching_end(src: &str, from: usize) -> Option<usize> {
+    let (mut depth, mut i) = (0usize, from);
+    loop {
+        let end = i + src[i..].find(END)?;
+        match src[i..end].find(BEGIN) {
+            Some(k) => {
+                depth += 1;
+                i += k + BEGIN.len();
+            }
+            None if depth == 0 => return Some(end),
+            None => {
+                depth -= 1;
+                i = end + END.len();
+            }
+        }
+    }
+}
+
 /// 区切りの種類。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sep {
@@ -116,7 +137,8 @@ enum Sep {
     Cell,
 }
 
-/// `src[from..to]` を、括弧の外の区切り（行は `\\`、こまは `&`）で分けた範囲。コードブロックの中では分けない。
+/// `src[from..to]` を、括弧の外の区切り（行は `\\`、こまは `&`）で分けた範囲。コードブロック・入れ子の表の
+/// 中では分けない。
 fn split(src: &str, from: usize, to: usize, sep: Sep) -> impl Iterator<Item = (usize, usize)> {
     let mut out = Vec::new();
     let (mut start, mut depth, mut i) = (from, 0usize, from);
@@ -125,6 +147,10 @@ fn split(src: &str, from: usize, to: usize, sep: Sep) -> impl Iterator<Item = (u
         match bytes[i] {
             b'\\' if src[i..to].starts_with("\\begin{code}") => {
                 i = src[i..to].find("\\end{code}").map_or(to, |k| i + k + "\\end{code}".len());
+                continue;
+            }
+            b'\\' if src[i..to].starts_with(BEGIN) => {
+                i = matching_end(&src[..to], i + BEGIN.len()).map_or(to, |e| e + END.len());
                 continue;
             }
             b'\\' if sep == Sep::Row && depth == 0 && bytes.get(i + 1) == Some(&b'\\') => {
