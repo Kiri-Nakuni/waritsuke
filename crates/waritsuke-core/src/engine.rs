@@ -2347,6 +2347,37 @@ impl Emit<'_> {
         }
     }
 
+    /// 行の背景のベタ塗り（[`crate::InlineStyle::background`]）を、字より前（下）に足す。
+    fn backgrounds(
+        &self,
+        para: &Para,
+        p: &Paragraph,
+        set: &SetLine,
+        (origin, center): (Sp, Sp),
+        size: Sp,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        let Some(c) = &self.colors else { return };
+        let mut spans: Vec<(crate::Paint, Sp, Sp)> = Vec::new();
+        for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
+            let Some(bg) = &p.inlines[u.inline as usize].style.background else { continue };
+            let paint = c.palette.borrow_mut().fill(bg, c.custom);
+            let (from, to) = (set.positions[n], set.positions[n] + u.width);
+            match spans.last_mut() {
+                Some(l) if l.0 == paint && l.2 >= from => l.2 = l.2.max(to),
+                _ => spans.push((paint, from, to)),
+            }
+        }
+        for (paint, from, to) in spans {
+            let (a, len) = (origin + from, to - from);
+            let rect = match self.direction {
+                Direction::Yoko => Rect { x: a, y: center - size.half(), width: len, height: size },
+                Direction::Tate => Rect { x: center - size.half(), y: a, width: size, height: len },
+            };
+            items.push(DisplayItem::Rule(crate::RuleItem::new(rect, Some(paint))));
+        }
+    }
+
     /// 行の傍線・打ち消し線（[`crate::InlineStyle::side_line`]・`strike`）を引く。続く要素が同じ線なら一本に
     /// つなぐ。太さは字の大きさの 1/20、波線の振幅は字の大きさの 1/20、一周期は字の大きさの 1/4。傍線は字の枠
     /// （横組は下、縦組は右。縦組で回した欧文は、字の下にあたる左）から字の大きさの 1/10 離す。
@@ -2508,6 +2539,7 @@ impl Emit<'_> {
         (page, items): (usize, &mut Vec<DisplayItem>),
     ) -> Vec<(u32, Rect)> {
         self.special_fragments(para, p, set, (origin, center), ja_size, page);
+        self.backgrounds(para, p, set, (origin, center), ja_size, items);
         // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
         let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
         shifts.extend(para::warichu_layout(para, set.start, set.last, &set.positions, self.direction, ja_size));

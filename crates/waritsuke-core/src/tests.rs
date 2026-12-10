@@ -5519,3 +5519,52 @@ fn special_spans() {
     assert!(l.diff(&plain).specials_changed);
     assert!(!l.diff(&l).specials_changed);
 }
+
+#[test]
+fn background_fill() {
+    use crate::{Color, DisplayItem, Fill};
+    let Some(f) = fonts() else { return };
+    let doc = |bg: bool| {
+        let mut a = text("地色");
+        let mut b = text("続き");
+        if bg {
+            a.style.background = Some(Fill::new(Color::Gray(Scaled(0))));
+            b.style.background = Some(Fill::new(Color::Gray(Scaled(0))));
+        }
+        Document {
+            settings: settings(f.clone(), Direction::Yoko, 20),
+            counters: vec![],
+            blocks: vec![Block::Paragraph(para_of(vec![text("前"), a, b, text("後")]))],
+            script_lang: None,
+            spans: Vec::new(),
+        }
+    };
+    let plain = Engine::new().layout(&doc(false), Mode::Preview { focus: None });
+    let l = Engine::new().layout(&doc(true), Mode::Preview { focus: None });
+    let items: Vec<&DisplayItem> = l.pages[0].all_items().collect();
+    let glyphs_of = |l: &crate::Layout| -> Vec<(u32, Sp, Sp)> {
+        l.pages[0]
+            .all_items()
+            .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+            .flat_map(|r| r.glyphs.iter().map(|g| (g.id, g.x, g.y)))
+            .collect()
+    };
+    assert!(!glyphs_of(&plain).is_empty(), "PROBE");
+    assert_eq!(glyphs_of(&plain), glyphs_of(&l));
+    // 続く二つの要素は一つの矩形にまとまり、字より前（下）に置く。
+    let rules: Vec<(usize, &crate::RuleItem)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(k, i)| if let DisplayItem::Rule(r) = i { Some((k, r)) } else { None })
+        .collect();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    let (k, r) = rules[0];
+    assert!(r.fill.is_some());
+    let first_glyph = items.iter().position(|i| matches!(i, DisplayItem::Glyphs(_))).unwrap();
+    assert!(k < first_glyph);
+    // 「地色続き」の四字の送りを覆い、「前」「後」は覆わない。
+    let xs: Vec<Sp> = glyphs_of(&l).iter().map(|g| g.1).collect();
+    assert!(r.rect.x > xs[0] && r.rect.x <= xs[1]);
+    assert!(r.rect.x + r.rect.width <= *xs.last().unwrap());
+    assert_eq!(l.colors.len(), 1);
+}

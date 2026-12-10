@@ -925,6 +925,10 @@ pub struct InlineStyle {
     pub fill: Option<crate::Fill>,
     /// 字の輪郭の線（`None` は引かない）。太さは本文の字の大きさで解決する。
     pub stroke: Option<crate::Stroke>,
+    /// 背景のベタ塗り（`None` は塗らない）。行の中の範囲（字の送りの全体）を、行の和文の字の大きさの枠で、字の下に
+    /// 塗る。続く要素が同じ塗りなら一つの矩形にする。網や枠などの込み入った背景は、重ねて描くもの
+    /// （[`crate::Overlay`]）や表示の層に任せる。
+    pub background: Option<crate::Fill>,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -951,6 +955,7 @@ impl Default for InlineStyle {
             strike: None,
             fill: None,
             stroke: None,
+            background: None,
         }
     }
 }

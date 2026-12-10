@@ -11,6 +11,8 @@
   （正典）と、組版が作る正規の形（外典 `Apocrypha`：灰・sRGB・CMYK・XYZ(D50)）の組で、`Layout::colors` の色の表に
   一つずつ置き、表示リストの字形の並び・罫・波線は `Paint` で表の番号を指す。傍線・取り消し線・波線とダッシュの
   間の罫は字の塗りで引く。色を使わない文書の結果は変わらない。`LayoutDiff::colors_changed`。
+- 背景のベタ塗り `InlineStyle::background`：行の中の範囲を行の和文の字の大きさの枠で塗り、字の下に罫
+  （`DisplayItem::Rule`）として置く。続く要素の同じ塗りは一つにまとめる。網・枠などは重ねて描くものに任せる。
 - 独自の色空間 `Color::Custom` の言い換え `Engine::set_custom_colors`。代わりの色は入れ子でもたどり、どこでも
   作れなければ黒にして `Message::ColorUnresolved` で知らせる。
 - SVG と Qt の描画が字・罫・波線の色と不透明度、字の輪郭の線を描く。
