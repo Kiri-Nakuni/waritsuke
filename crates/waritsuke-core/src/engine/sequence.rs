@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use super::heading::{CutIn, cut_in, run_in_paragraphs};
+use super::table::{CellBlock, CellSeq, TablePrep, TableSeq};
 use super::*;
 
 /// 段落の種類。
@@ -17,6 +18,17 @@ pub enum Kind<'a> {
     /// 見出しの副題。
     Subtitle(&'a Heading),
     Quote(&'a Quote),
+    /// 表の中の段落（こまの中身・隅の見出し・キャプション・表の注）。
+    Cell(InTable<'a>),
+}
+
+/// 表の中の段落の組み方：字の大きさ（本文に対する比）、組方向、そろえの上書き、包む引用。
+#[derive(Clone, Copy)]
+pub struct InTable<'a> {
+    pub scale: Scaled,
+    pub direction: Direction,
+    pub align: Option<crate::Align>,
+    pub quote: Option<&'a Quote>,
 }
 
 impl Kind<'_> {
@@ -32,6 +44,7 @@ impl Kind<'_> {
             Kind::Heading(h) => h.size,
             Kind::Subtitle(h) => h.subtitle.as_ref().map_or(h.size, |s| s.size),
             Kind::Quote(q) => q.size,
+            Kind::Cell(c) => c.scale,
         };
         if size.0 > 0 { size } else { Scaled::ONE }
     }
@@ -109,6 +122,8 @@ pub enum Slot<'a> {
     Overlay(&'a crate::Overlay),
     /// ブロックの外部オブジェクトと、キャプションの段落の番号。
     Object(&'a crate::BlockObject, Option<usize>),
+    /// 表（[`Sequence::tables`] の番号）。
+    Table(usize),
     /// 空き行の数。
     Blank(u32),
     /// 改ページ。
@@ -122,6 +137,7 @@ pub struct Derived<'d> {
     cut_ins: HashMap<usize, CutIn>,
     run_ins: HashMap<usize, (Paragraph, bool)>,
     codes: HashMap<usize, Quote>,
+    tables: HashMap<usize, TablePrep<'d>>,
 }
 
 impl<'d> Derived<'d> {
@@ -158,7 +174,16 @@ impl<'d> Derived<'d> {
                 _ => None,
             })
             .collect();
-        let mut derived = Derived { notes, cut_ins, run_ins, codes };
+        let tables: HashMap<usize, TablePrep<'d>> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::Table(t) => Some((bi, TablePrep::new(t, faces, diagnostics))),
+                _ => None,
+            })
+            .collect();
+        let mut derived = Derived { notes, cut_ins, run_ins, codes, tables };
         let specials = derived.specials(doc, diagnostics);
         derived.join_notes(doc);
         (derived, specials)
@@ -171,6 +196,9 @@ impl<'d> Derived<'d> {
             for p in &q.paragraphs {
                 specials.adopt(p, *bi);
             }
+        }
+        for t in self.tables.values() {
+            t.adopt_codes(&mut specials);
         }
         for (bi, (p, with_next)) in &self.run_ins {
             let Block::Heading(h) = &doc.blocks[*bi] else { continue };
@@ -234,6 +262,8 @@ pub struct Sequence<'a> {
     pub cut_in_of: HashMap<usize, &'a CutIn>,
     /// 脚注の領域に置く脚注ごとの段落の範囲（行の並びには入れず、ページ組版が脚注の領域に置く）。
     pub foot_paras: Vec<Range<usize>>,
+    /// 表（[`Slot::Table`] の番号）。
+    pub tables: Vec<TableSeq<'a>>,
 }
 
 impl<'a> Sequence<'a> {
@@ -247,6 +277,7 @@ impl<'a> Sequence<'a> {
             run_in_marks: HashMap::new(),
             cut_in_of: HashMap::new(),
             foot_paras: Vec::new(),
+            tables: Vec::new(),
         };
         let mut doc_para = 0;
         let mut caption_note = notes.caption_start;
@@ -333,6 +364,10 @@ impl<'a> Sequence<'a> {
                     section(&mut seq.order);
                     seq.object(o, &mut caption_note);
                 }
+                Block::Table(t) => {
+                    section(&mut seq.order);
+                    seq.table(t, &derived.tables[&bi], &doc.settings);
+                }
                 Block::TitlePage(t) => {
                     seq.order.push(Slot::Break(PageBreak::Recto));
                     seq.order.push(Slot::TitleStart);
@@ -390,6 +425,70 @@ impl<'a> Sequence<'a> {
             self.sources.push(Source::new(&sub.paragraph, Kind::Subtitle(h), Some(*doc_para)));
             *doc_para += 1;
         }
+    }
+
+    /// 表を足す：こまの中身・隅の見出し・キャプション・表の注の段落は、行の並びには入れず、表と一緒に置く。
+    fn table(&mut self, t: &'a crate::Table, prep: &'a TablePrep<'a>, s: &Settings) {
+        let direction = t.style.direction.unwrap_or(s.direction);
+        let size = if t.style.size.0 > 0 { t.style.size } else { Scaled::ONE };
+        let note_size = if t.style.note_size.0 > 0 { t.style.note_size } else { size };
+        let plain = InTable { scale: size, direction, align: None, quote: None };
+        let add = |sources: &mut Vec<Source<'a>>, p: &'a Paragraph, cell: InTable<'a>| {
+            sources.push(Source::new(p, Kind::Cell(cell), None));
+            sources.len() - 1
+        };
+        let caption = t.caption.as_ref().map(|c| add(&mut self.sources, &c.paragraph, plain));
+        let cells = prep
+            .grid
+            .cells
+            .iter()
+            .map(|g| {
+                let tc: &'a crate::TableCell = g.cell;
+                let direction = tc.direction.unwrap_or(direction);
+                let align = match g.align(t) {
+                    crate::CellAlign::Start => None,
+                    crate::CellAlign::Center => Some(crate::Align::Center),
+                    crate::CellAlign::End => Some(crate::Align::End),
+                    crate::CellAlign::Distribute => Some(crate::Align::Distribute),
+                    _ => Some(crate::Align::Start),
+                };
+                let cell = InTable { direction, align, ..plain };
+                let mut blocks = Vec::new();
+                for b in &tc.blocks {
+                    match b {
+                        Block::Paragraph(p) => blocks.push(CellBlock::Para(add(&mut self.sources, p, cell))),
+                        Block::Quote(q) => {
+                            let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
+                            for p in &q.paragraphs {
+                                let i = add(&mut self.sources, p, InTable { scale, quote: Some(q), ..cell });
+                                blocks.push(CellBlock::Para(i));
+                            }
+                        }
+                        Block::Code(c) => {
+                            let q = prep.code(c);
+                            let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
+                            for p in &q.paragraphs {
+                                let i =
+                                    add(&mut self.sources, p, InTable { scale, align: None, quote: Some(q), ..cell });
+                                self.sources[i].code = Some(c);
+                                blocks.push(CellBlock::Para(i));
+                            }
+                        }
+                        Block::Object(o) if o.float.is_none() => blocks.push(CellBlock::Object(o)),
+                        _ => {}
+                    }
+                }
+                let corner = tc.corner.as_ref().map(|k| {
+                    let label = InTable { align: Some(crate::Align::Start), ..cell };
+                    [add(&mut self.sources, &k.columns, label), add(&mut self.sources, &k.rows, label)]
+                });
+                CellSeq { direction, blocks, corner }
+            })
+            .collect();
+        let note = InTable { scale: note_size, ..plain };
+        let notes = t.notes.iter().map(|p| add(&mut self.sources, p, note)).collect();
+        self.order.push(Slot::Table(self.tables.len()));
+        self.tables.push(TableSeq { table: t, prep, direction, cells, caption, notes });
     }
 
     /// ブロックの外部オブジェクトと、キャプションの段落（行の並びには入れず、図版と一緒に置く）を足す。

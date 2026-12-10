@@ -5795,3 +5795,209 @@ fn here_float() {
     let l = Engine::new().layout(&doc, Mode::Compile);
     assert!(l.diagnostics.iter().any(|d| matches!(d.message, crate::Message::HereFloatInCompile)));
 }
+
+/// 表の試験の文書：列 `cols`（そろえ）、ヘッダー行 `head`、本体の行 `body`（どれも字だけのこま）。
+fn table_doc(s: Settings, head: &[&str], body: &[&[&str]], style: impl FnOnce(&mut crate::Table)) -> Document {
+    use crate::{Table, TableCell, TableColumn, TableRow};
+    let row =
+        |cells: &[&str]| TableRow::new(cells.iter().map(|t| TableCell::paragraph(para_of(vec![text(t)]))).collect());
+    let columns = head.iter().map(|_| TableColumn::default()).collect();
+    let mut t = Table::new(columns, vec![row(head)], vec![body.iter().map(|r| row(r)).collect()]);
+    style(&mut t);
+    let blocks = vec![
+        Block::Paragraph(para_of(vec![text("前")])),
+        Block::Table(Box::new(t)),
+        Block::Paragraph(para_of(vec![text("後")])),
+    ];
+    Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() }
+}
+
+fn paged(s: &mut Settings, direction: Direction, lines: u32) {
+    s.page.mode = PageMode::Paged {
+        paper: crate::PaperSize { width: Sp(500 * 65536), height: Sp(500 * 65536) },
+        lines_per_page: lines,
+        head: Sp(10 * 65536),
+        gutter: Sp(10 * 65536),
+        pagination: crate::Pagination::for_direction(direction),
+        columns: crate::Columns::default(),
+    };
+}
+
+/// ページの罫（`Rule`）の矩形。
+fn rules_of(l: &crate::Layout, page: usize) -> Vec<crate::Rect> {
+    l.pages[page]
+        .all_items()
+        .filter_map(|i| if let crate::DisplayItem::Rule(r) = i { Some(r.rect) } else { None })
+        .collect()
+}
+
+#[test]
+fn table_yoko() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"], &["三", "四"]], |_| {});
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, xa, ya, size, _) = glyph_of(&l, "甲");
+    let (_, xb, yb, ..) = glyph_of(&l, "乙");
+    let (_, x1, y1, ..) = glyph_of(&l, "一");
+    let (_, x3, y3, ..) = glyph_of(&l, "三");
+    let (_, _, y_before, ..) = glyph_of(&l, "前");
+    let (_, _, y_after, ..) = glyph_of(&l, "後");
+    // 表の字は本文の 8/9。列は左から右、行は上から下。表は本文の間。
+    assert_eq!(size, Sp(10 * 65536).scale(Scaled(65536 * 8 / 9)));
+    assert!(xa < xb && ya == yb, "{xa:?} {xb:?}");
+    assert!(x1 == xa && x3 == xa && ya < y1 && y1 < y3);
+    assert!(y_before < ya && y3 < y_after);
+    // 罫：表の上（中細罫）・ヘッダーの後ろ・表の下（表罫）の三本を、列ごとに引く。縦の罫はない。
+    let rules = rules_of(&l, 0);
+    assert_eq!(rules.len(), 6, "罫：{rules:?}");
+    assert!(rules.iter().all(|r| r.width > r.height));
+    let tops: Vec<Sp> = rules.iter().map(|r| r.y).collect();
+    assert!(tops.iter().filter(|&&y| y < ya).count() == 2 && tops.iter().filter(|&&y| y > y3).count() == 2);
+    assert!(rules.iter().any(|r| r.height == crate::table::RuleWeight::MEDIUM));
+}
+
+#[test]
+fn table_tate() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Tate, 20);
+    paged(&mut s, Direction::Tate, 20);
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"]], |t| t.style.rules = crate::TableRules::grid());
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, xa, ya, ..) = glyph_of(&l, "甲");
+    let (_, xb, yb, ..) = glyph_of(&l, "乙");
+    let (_, x1, y1, ..) = glyph_of(&l, "一");
+    // 縦組の表：こまは上から下、行は右から左。
+    assert!(xa == xb && ya < yb, "{xa:?} {ya:?} {xb:?} {yb:?}");
+    assert!(x1 < xa && y1 == ya);
+    // 格子の罫：横の罫 3 本 × 2 行、縦の罫 3 本 × 2 列（列の境ごと、行ごと）。
+    let rules = rules_of(&l, 0);
+    assert_eq!(rules.len(), 12, "{rules:?}");
+}
+
+#[test]
+fn table_split_repeats_head() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 8);
+    let rows: Vec<Vec<String>> =
+        (0..12).map(|k| vec![if k == 11 { "終".into() } else { format!("行{k}") }, "値".into()]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|s| s.as_str()).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
+    let doc = table_doc(s, &["見出", "値"], &rows, |t| {
+        // 本体の行を一行ずつのまとまりにする（分けてよい位置）。
+        let body = std::mem::take(&mut t.body).concat();
+        t.body = body.into_iter().map(|r| vec![r]).collect();
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (p_last, ..) = glyph_of(&l, "終");
+    assert!(p_last >= 1, "分けて置く");
+    // ヘッダー行は、後ろのページの先頭にも置く。
+    let heads = |page: usize| {
+        l.pages[page]
+            .all_items()
+            .filter(|i| matches!(i, crate::DisplayItem::Glyphs(r) if r.text.contains("見出")))
+            .count()
+    };
+    for page in 0..=p_last {
+        assert_eq!(heads(page), 1, "{page}");
+    }
+}
+
+#[test]
+fn table_split_tate_head_on_verso_only() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Tate, 10);
+    paged(&mut s, Direction::Tate, 6);
+    let rows: Vec<Vec<String>> = (0..30).map(|k| vec![if k == 29 { "終".into() } else { format!("{k}") }]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|s| s.as_str()).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
+    let doc = table_doc(s, &["見出"], &rows, |t| {
+        let body = std::mem::take(&mut t.body).concat();
+        t.body = body.into_iter().map(|r| vec![r]).collect();
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (p_last, ..) = glyph_of(&l, "終");
+    assert!(p_last >= 2, "最後の行のページ {p_last}");
+    let heads = |page: usize| {
+        l.pages[page]
+            .all_items()
+            .filter(|i| matches!(i, crate::DisplayItem::Glyphs(r) if r.text.contains("見出")))
+            .count()
+    };
+    // 最初のページ（1 ページ目、奇数）には表の始まり、偶数ページ（2 ページ目）の先頭には繰り返し、奇数ページには
+    // 繰り返さない。
+    assert_eq!(heads(0), 1);
+    assert_eq!(heads(1), 1);
+    assert_eq!(heads(2), 0);
+}
+
+#[test]
+fn table_corner_and_char_align() {
+    use crate::{CellAlign, Corner, TableCell};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["", "値"], &[&["甲", "1.5"], &["乙", "12.25"]], |t| {
+        t.head[0].cells[0] = TableCell {
+            corner: Some(Corner::new(para_of(vec![text("列")]), para_of(vec![text("行")]))),
+            ..TableCell::new(vec![])
+        };
+        t.columns[1].align = CellAlign::Char('.');
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    // 隅のこま：列の見出しは右上、行の見出しは左下、間に斜めの線。
+    let (_, xc, yc, ..) = glyph_of(&l, "列");
+    let (_, xr, yr, ..) = glyph_of(&l, "行");
+    assert!(xc > xr && yc < yr, "{xc:?} {yc:?} {xr:?} {yr:?}");
+    let line = l.pages[0]
+        .all_items()
+        .find_map(|i| if let crate::DisplayItem::Line(x) = i { Some(*x) } else { None })
+        .expect("斜めの線");
+    // 線は二つの見出しの間を通る：「列」の左下は線より上、「行」の右上は線より下。
+    let below = |(x, y): (Sp, Sp)| {
+        let (dx, dy) = (line.to.0 - line.from.0, line.to.1 - line.from.1);
+        i128::from((x - line.from.0).0) * i128::from(dy.0) - i128::from((y - line.from.1).0) * i128::from(dx.0) < 0
+    };
+    let size = Sp(10 * 65536).scale(Scaled(65536 * 8 / 9));
+    assert!(!below((xc, yc + size.half())) && below((xr + size, yr - size.half())));
+    // 小数点でそろえる。
+    let dot = |t: &str| {
+        l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                crate::DisplayItem::Glyphs(r) if r.text.contains(t) => {
+                    let k = (0..r.glyphs.len()).find(|&k| r.glyph_text(k).starts_with('.'))?;
+                    Some(r.glyphs[k].x)
+                }
+                _ => None,
+            })
+            .expect("小数点")
+    };
+    assert_eq!(dot("1.5"), dot("12.25"));
+}
+
+#[test]
+fn table_other_direction_is_one_box() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"]], |t| t.style.direction = Some(Direction::Tate));
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (_, xa, ya, _, rot) = glyph_of(&l, "甲");
+    let (_, xb, yb, ..) = glyph_of(&l, "乙");
+    let (_, x1, ..) = glyph_of(&l, "一");
+    let (_, _, y_before, ..) = glyph_of(&l, "前");
+    let (_, _, y_after, ..) = glyph_of(&l, "後");
+    // 横組の本文の中の縦組の表：こまは上から下、行は右から左。
+    assert!(xa == xb && ya < yb && x1 < xa, "{xa:?} {ya:?} {xb:?} {yb:?} {x1:?}");
+    assert!(y_before < ya && yb < y_after);
+    let _ = rot;
+}

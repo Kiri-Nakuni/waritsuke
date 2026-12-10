@@ -19,6 +19,8 @@ pub enum Row<'a> {
     Heading { para: usize, lines: Vec<SetLine>, sub: Option<(usize, Vec<SetLine>)> },
     /// ブロックの外部オブジェクト。
     Object(&'a crate::BlockObject, Option<CaptionLines>),
+    /// 表の部分。
+    Table(super::table::TablePart),
 }
 
 /// 図版と一緒に配置するキャプションの行と、図版・キャプションの行送り方向の位置。
@@ -291,6 +293,12 @@ pub fn stack<'a>(
                 flow.push(row, piece, notes);
                 continue;
             }
+            Slot::Table(k) => {
+                for (row, piece) in cx.tables[k].pieces(cx, &seq.tables[k], mode, diagnostics) {
+                    flow.push(row, piece, Vec::new());
+                }
+                continue;
+            }
             Slot::Break(b) => {
                 breaks.push((flow.len(), b));
                 continue;
@@ -347,6 +355,7 @@ pub fn stack<'a>(
                 }
             }
             Kind::Caption(..) => unreachable!("キャプションは図版と一緒に置く"),
+            Kind::Cell(_) => unreachable!("表の中の段落は表と一緒に置く"),
             Kind::Subtitle(_) => unreachable!("副題は見出しと一緒に置く"),
             Kind::Heading(h) => {
                 let sub = h.subtitle.is_some().then(|| (i + 1, cx.set_lines(i + 1, overrides, diagnostics)));

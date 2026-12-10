@@ -36,7 +36,7 @@ impl Engine {
                     m
                 }
                 Row::Object(_, Some(c)) => marks_in(c.para, &mut c.lines.iter().map(|s| (s.start, s.last))),
-                Row::Blank | Row::Object(_, None) => Vec::new(),
+                Row::Blank | Row::Object(_, None) | Row::Table(_) => Vec::new(),
             }
         };
         let mut flow_cx = crate::page::FlowCtx {

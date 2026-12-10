@@ -99,6 +99,11 @@ pub struct Scaled(pub i32);
 
 impl Scaled {
     pub const ONE: Scaled = Scaled(65536);
+
+    /// 二つの比の積。
+    pub(crate) fn scale_by(self, k: Scaled) -> Scaled {
+        Scaled((i64::from(self.0) * i64::from(k.0) / 65536) as i32)
+    }
 }
 
 /// 組版の入力で使う長さ。

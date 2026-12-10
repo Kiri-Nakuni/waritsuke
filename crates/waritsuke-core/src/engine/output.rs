@@ -59,6 +59,11 @@ pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed]) -> Vec<crate::A
                     }
                 }
             }
+            Row::Table(part) => {
+                for (i, set) in cx.tables[part.table].lines_of(part) {
+                    in_lines(i, &[set], at, &mut add);
+                }
+            }
             Row::Blank => {}
         }
     }
@@ -217,10 +222,27 @@ pub fn emit_body<'a>(
         note_regions: vec![Vec::new(); page_count],
     };
     let rows = stacked.flow.rows().iter().zip(stacked.flow.pieces()).zip(placed);
-    for ((row, piece), &Placed { page: page_no, column, start }) in rows {
+    for (n, ((row, piece), &Placed { page: page_no, column, start })) in rows.enumerate() {
         let items = &mut out.items[page_no];
         match row {
             Row::Blank => {}
+            Row::Table(part) => {
+                // 前の部分と別の段・ページに置いた部分は、段の先頭でヘッダー行を繰り返す（ページ組版と同じ判断）。
+                let split = !part.first
+                    && n.checked_sub(1).is_some_and(|k| (placed[k].page, placed[k].column) != (page_no, column));
+                let repeat = split && geometry.repeats_head(piece, page_no, column);
+                let layout = &cx.tables[part.table];
+                layout.emit(
+                    cx,
+                    &seq.tables[part.table],
+                    emit,
+                    part,
+                    piece,
+                    (page_no, column, start),
+                    (repeat, split),
+                    items,
+                );
+            }
             Row::Object(o, cap)
                 if piece.float.is_some_and(|f| f.area == crate::FloatArea::Spread) && geometry.paper().is_some() =>
             {
@@ -580,7 +602,8 @@ pub fn pages(
         if let (Some(place), Some(text_block), Some((pw, ph, pagination))) =
             (place, geometry.text_block(page_no), geometry.paper())
         {
-            let mut canvas = Canvas::new(s, emit.fonts, cx.latin_ex, &mut decorations);
+            let mut canvas =
+                Canvas::new(s, emit.fonts, cx.latin_ex, &mut decorations, Some((colors.palette, colors.custom)));
             let folios = canvas.folio_marks(
                 marks.blank[page_no] || marks.folio_hidden[page_no],
                 page_no,

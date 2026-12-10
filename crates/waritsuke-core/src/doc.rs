@@ -95,6 +95,8 @@ pub enum Block {
     Quote(Quote),
     /// コードブロック（[`crate::CodeBlock`]）。
     Code(crate::CodeBlock),
+    /// 表（[`crate::Table`]、JLReq §4.4）。
+    Table(Box<crate::Table>),
     /// 次のブロックを新しいページから始める（改ページ・改丁、JLReq §4.1.4）。直前のページの末尾は空けておく
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。

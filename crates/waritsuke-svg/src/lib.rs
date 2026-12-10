@@ -77,6 +77,20 @@ pub fn page_svg_special(
             writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"{fill}/>"#).unwrap();
             continue;
         }
+        if let DisplayItem::Line(l) = item {
+            writeln!(
+                s,
+                r#"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}"{} stroke-width="{:.3}"/>"#,
+                pt(l.from.0),
+                pt(l.from.1),
+                pt(l.to.0),
+                pt(l.to.1),
+                paint_attr(layout, "stroke", l.stroke, Some("black")),
+                pt(l.thickness)
+            )
+            .unwrap();
+            continue;
+        }
         if let DisplayItem::Wave(w) = item {
             let points: Vec<String> =
                 w.centerline().iter().map(|&(x, y)| format!("{:.3},{:.3}", pt(x), pt(y))).collect();

@@ -144,6 +144,7 @@ impl Page {
                 }
                 DisplayItem::Rule(r) => r.hash(&mut h),
                 DisplayItem::Wave(w) => w.hash(&mut h),
+                DisplayItem::Line(l) => l.hash(&mut h),
                 DisplayItem::Object(o) => o.hash(&mut h),
             }
         }
@@ -278,6 +279,28 @@ pub enum DisplayItem {
     Object(PlacedObject),
     /// 波線（傍線・打ち消し線、[`crate::LineStyle::Wavy`]）。
     Wave(Wave),
+    /// 線分（表の斜めの線、飾りの線など）。
+    Line(LineItem),
+}
+
+/// 線分：`from` から `to` へ、太さ `thickness` の線を引く（端は切りっぱなし）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct LineItem {
+    pub from: (Sp, Sp),
+    pub to: (Sp, Sp),
+    pub thickness: Sp,
+    /// 線の色（`None` は不透明の黒）。
+    pub stroke: Option<crate::Paint>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
+}
+
+impl LineItem {
+    pub(crate) fn new(from: (Sp, Sp), to: (Sp, Sp), thickness: Sp, stroke: Option<crate::Paint>) -> LineItem {
+        LineItem { from, to, thickness, stroke, special: None }
+    }
 }
 
 /// 波線：矩形 `rect` の長い方の辺に沿って、`rect` の中に収まる正弦波を、太さ `thickness` の線で引く。波の

@@ -97,6 +97,7 @@ pub fn any_inline(doc: &Document, test: &dyn Fn(&InlineKind) -> bool) -> bool {
         Block::Heading(h) => h.paragraphs().any(check),
         Block::Quote(q) => q.paragraphs.iter().any(check),
         Block::Object(o) => object(o),
+        Block::Table(t) => t.paragraphs().any(check),
         Block::TitlePage(t) => t.content.iter().any(|item| match item {
             crate::TitleItem::Heading(h) => h.paragraphs().any(check),
             crate::TitleItem::Paragraph(p) => check(p),
@@ -135,6 +136,7 @@ pub fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind, Sour
             Block::Paragraph(p) => para(p, f),
             Block::Heading(h) => heading(h, f),
             Block::Quote(q) => q.paragraphs.iter_mut().for_each(|p| para(p, f)),
+            Block::Table(t) => t.paragraphs_mut(&mut |p| para(p, f)),
             Block::TitlePage(t) => {
                 for item in &mut t.content {
                     match item {

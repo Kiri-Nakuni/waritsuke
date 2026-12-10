@@ -1,0 +1,33 @@
+---
+direction = yoko
+fontsize = 13Q
+chars = 34
+lines = 30
+baselineskip = 22H
+paper = 148mm x 210mm
+head = 20mm
+gutter = 18mm
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+---
+表は、こまを列と行に並べたものである。次の表は、JLReq の例にならい、表の上の辺を中細罫、ヘッダー行の後ろと表の下の辺を表罫にし、縦の罫を引かない。
+
+\begin{table}[cols="l . n c", caption="表1　都市の人口と面積"]
+都市 & 人口（万人） & 面積（km²） & 備考 \\
+東京 & 1404.7 & 2194 & 首都 \\
+大阪 & 877.8 & 1905 & \\
+\hline
+札幌 & 197.3 & 1121 & 政令指定都市としては北の端 \\
+那覇 & 31.7 & 41 & \\
+\end{table}
+
+格子の表は、すべての辺に表罫を引く。隅のこまは、斜めの線で分けて二つの見出しを置く。列の合成・行の合成もできる。
+
+\begin{table}[cols="hc c c c", rules=grid, caption="表2　時間割", captionside=after]
+\corner{曜日}{時限} & 月 & 火 & 水 \\
+1 & 国語 & \cell[cols=2]{数学（二時間続き）} \\
+2 & \cell[rows=2, valign=center]{理科} & 英語 & 社会 \\
+3 & \cell[bg=lightgray]{体育} & \cell[diag=down]{} \\
+\end{table}
+
+表の後ろの本文。

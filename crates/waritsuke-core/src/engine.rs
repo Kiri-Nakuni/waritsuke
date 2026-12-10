@@ -30,6 +30,7 @@ mod output;
 mod plan;
 mod refs;
 mod sequence;
+mod table;
 
 pub(crate) use emit::{Emit, EmitColors};
 use flow::{FootArea, Overrides};
@@ -304,21 +305,41 @@ impl Engine {
         let (derived, specials) = Derived::new(doc, &faces, geometry.measure(), resolve, &mut diagnostics);
         let paged = matches!(s.page.mode, crate::PageMode::Paged { .. });
         let seq = Sequence::new(doc, &derived, !paged);
-        let shapes: Vec<(Sp, Sp)> = seq.sources.iter().map(|src| src.shape(s, &geometry, resolve)).collect();
-        let keys = cache_paras(
-            (&mut self.paras, &mut self.breaks, self.generation),
+        let mut shapes: Vec<(Sp, Sp)> = seq.sources.iter().map(|src| src.shape(s, &geometry, resolve)).collect();
+        let para_keys = cache_paras((&mut self.paras, self.generation), s, &faces, &derived.notes, &seq.sources);
+        // 表の列の幅を、段落の中間表現から決める（表の中の段落の行長が決まる）。
+        let mut wraps = vec![true; seq.sources.len()];
+        let columns: Vec<table::Columns> = {
+            let paras: Vec<&Para> = para_keys.iter().map(|k| &self.paras[k].value).collect();
+            seq.tables
+                .iter()
+                .map(|t| {
+                    table::Columns::new(
+                        t,
+                        &seq.sources,
+                        &paras,
+                        s,
+                        &geometry,
+                        latin_ex,
+                        &mut shapes,
+                        &mut wraps,
+                        &mut diagnostics,
+                    )
+                })
+                .collect()
+        };
+        let break_keys = cache_breaks(
+            (&self.paras, &mut self.breaks, self.generation),
             s,
-            &faces,
-            &derived.notes,
             mode,
             &seq.sources,
-            &shapes,
+            (&para_keys, &shapes, &wraps),
         );
         let entries: Vec<Entry<'_>> = seq
             .sources
             .iter()
             .zip(&shapes)
-            .zip(&keys)
+            .zip(para_keys.iter().zip(&break_keys))
             .map(|((&source, &(measure, indent)), (key, bkey))| Entry {
                 source,
                 para: &self.paras[key].value,
@@ -327,7 +348,17 @@ impl Engine {
                 indent,
             })
             .collect();
-        let cx = Cx { s, geometry: &geometry, latin_ex, entries: &entries, notes: &derived.notes };
+        let notes = &derived.notes;
+        let tables: Vec<table::TableLayout<'_>> = {
+            let cx = Cx { s, geometry: &geometry, latin_ex, entries: &entries, notes, tables: &[] };
+            seq.tables
+                .iter()
+                .zip(columns)
+                .enumerate()
+                .map(|(k, (t, c))| table::TableLayout::new(&cx, k, t, c, &mut diagnostics))
+                .collect()
+        };
+        let cx = Cx { s, geometry: &geometry, latin_ex, entries: &entries, notes, tables: &tables };
 
         let mut foot_diagnostics = Vec::new();
         let foot = FootArea::new(&cx, &seq.foot_paras, &mut foot_diagnostics);
@@ -421,23 +452,24 @@ impl Engine {
     }
 }
 
-/// 段落ごとに、中間表現と行分割を（キャッシュ `caches` から、なければ作って）得て、二つのキャッシュの鍵を返す。
-/// `caches` の世代 `generation` に使ったものとして印を付け、使わなかったものを捨てる。
-type ParaCaches<'c> = (&'c mut HashMap<u128, Cached<Para>>, &'c mut HashMap<u128, Cached<Vec<usize>>>, u64);
-
+/// 段落ごとに、中間表現を（キャッシュ `paras` から、なければ作って）得て、キャッシュの鍵を返す。世代
+/// `generation` に使ったものとして印を付け、使わなかったものを捨てる。
 fn cache_paras(
-    (paras, breaks, generation): ParaCaches<'_>,
+    (paras, generation): (&mut HashMap<u128, Cached<Para>>, u64),
     s: &Settings,
     faces: &Fonts<'_>,
     notes: &crate::notes::Prepared<'_>,
-    mode: Mode,
     sources: &[Source<'_>],
-    shapes: &[(Sp, Sp)],
-) -> Vec<(u128, u128)> {
+) -> Vec<u128> {
     let ctx_key = context_key(s);
     let mut keys = Vec::with_capacity(sources.len());
-    for (src, &(measure, _)) in sources.iter().zip(shapes) {
+    for src in sources {
         let scale = src.kind.scale();
+        // 表の中の段落：組方向とそろえを替え、本文の段落の字下げを使わない。
+        let cell = match src.kind {
+            Kind::Cell(c) => Some((c.direction, c.align)),
+            _ => None,
+        };
         let heading = match src.kind {
             Kind::Heading(h) | Kind::Subtitle(h) => Some(h.punctuation),
             _ => None,
@@ -446,13 +478,17 @@ fn cache_paras(
             Kind::Caption(_, k) => notes.numbers(k),
             _ => src.doc_para.map_or(&[][..], |k| notes.numbers(k)),
         };
-        let key = paragraph_key(src.paragraph, ctx_key, scale, heading, numbers);
+        let key = paragraph_key(src.paragraph, ctx_key, scale, heading, numbers, cell);
         let entry = paras.entry(key).or_insert_with(|| {
             // 見出しは字の大きさを変え、本文の段落の字下げを使わない。
-            let rules = if heading.is_some() { Rules { indent: Length::Abs(Sp::ZERO), ..s.rules } } else { s.rules };
+            let rules = if heading.is_some() || cell.is_some() {
+                Rules { indent: Length::Abs(Sp::ZERO), ..s.rules }
+            } else {
+                s.rules
+            };
             let cx = Ctx {
                 fonts: faces.view(),
-                direction: s.direction,
+                direction: cell.map_or(s.direction, |c| c.0),
                 ja_size: s.ja_font_size().scale(scale),
                 latin_size: s.font_size.scale(scale),
                 rules,
@@ -460,9 +496,33 @@ fn cache_paras(
                 numbers,
                 heading_punctuation: heading.unwrap_or_default(),
             };
-            Cached { value: para::build(src.paragraph, &cx), used: generation }
+            let mut value = para::build(src.paragraph, &cx);
+            if let Some((_, Some(align))) = cell {
+                value.align = align;
+            }
+            Cached { value, used: generation }
         });
         entry.used = generation;
+        keys.push(key);
+    }
+    paras.retain(|_, c| c.used == generation);
+    keys
+}
+
+/// 段落ごとに、行分割を（キャッシュ `breaks` から、なければ作って）得て、キャッシュの鍵を返す。段落は中間表現の
+/// 鍵と行長・行頭の下げ（`shapes`）と、折り返すか（`wraps`。折り返さない段落は強制改行だけで分ける）で決まる。
+type BreakCaches<'c> = (&'c HashMap<u128, Cached<Para>>, &'c mut HashMap<u128, Cached<Vec<usize>>>, u64);
+
+fn cache_breaks(
+    (paras, breaks, generation): BreakCaches<'_>,
+    s: &Settings,
+    mode: Mode,
+    sources: &[Source<'_>],
+    (keys, shapes, wraps): (&[u128], &[(Sp, Sp)], &[bool]),
+) -> Vec<u128> {
+    let mut out = Vec::with_capacity(sources.len());
+    for (((src, &key), &(measure, _)), &wrap) in sources.iter().zip(keys).zip(shapes).zip(wraps) {
+        let para = &paras[&key].value;
         let method = match mode {
             Mode::Preview { focus } if focus.is_some() && focus == src.doc_para => match s.focus_breaking {
                 LineBreaking::Greedy => Method::Greedy,
@@ -470,17 +530,16 @@ fn cache_paras(
             },
             Mode::Preview { .. } | Mode::Compile => Method::Optimal,
         };
-        let bkey = break_key(key, measure, method);
+        let bkey = break_key(key, if wrap { measure } else { Sp(-1) }, method);
         if let std::collections::hash_map::Entry::Vacant(e) = breaks.entry(bkey) {
-            let ends = line::break_lines(&entry.value, measure, method);
+            let ends = if wrap { line::break_lines(para, measure, method) } else { line::forced_ends(para) };
             e.insert(Cached { value: ends, used: generation });
         }
         breaks.get_mut(&bkey).expect("入れた").used = generation;
-        keys.push((key, bkey));
+        out.push(bkey);
     }
-    paras.retain(|_, c| c.used == generation);
     breaks.retain(|_, c| c.used == generation);
-    keys
+    out
 }
 
 /// 組む段落の一つと、その中間表現・最適な行分割（キャッシュから）・行長と行頭の字下げ。段落の番号（添え字）は
@@ -501,6 +560,8 @@ struct Cx<'a> {
     latin_ex: Sp,
     entries: &'a [Entry<'a>],
     notes: &'a crate::notes::Prepared<'a>,
+    /// 組んだ表（[`Sequence::tables`] と同じ並び）。
+    tables: &'a [table::TableLayout<'a>],
 }
 
 impl Cx<'_> {
@@ -535,6 +596,8 @@ impl Cx<'_> {
             keep: Sp::ZERO,
             adjustable: false,
             target: None,
+            head: Sp::ZERO,
+            head_verso: false,
         }
     }
 
@@ -640,9 +703,11 @@ fn paragraph_key(
     scale: Scaled,
     heading: Option<crate::HeadingPunctuation>,
     numbers: &[u32],
+    cell: Option<(Direction, Option<crate::Align>)>,
 ) -> u128 {
     let mut h = Xxh3::new();
     ctx.hash(&mut h);
+    cell.hash(&mut h);
     scale.hash(&mut h);
     heading.hash(&mut h);
     p.style.hash(&mut h);

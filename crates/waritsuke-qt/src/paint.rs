@@ -180,7 +180,8 @@ pub fn page_rules(page: &Page, colors: &[ColorEntry], scale: f64) -> Vec<f64> {
         .collect()
 }
 
-/// ページの波線を、`scale`（px / pt）で [`ffi::paint_waves`] の列にする。`(dx, dy)` だけ動かす。
+/// ページの波線と線分（二点の折れ線）を、`scale`（px / pt）で [`ffi::paint_waves`] の列にする。`(dx, dy)` だけ
+/// 動かす。
 pub fn page_waves(page: &Page, colors: &[ColorEntry], scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut out = Vec::new();
@@ -189,6 +190,10 @@ pub fn page_waves(page: &Page, colors: &[ColorEntry], scale: f64, (dx, dy): (f64
             let points = w.centerline();
             out.extend([f64::from(argb(colors, w.stroke)), px(w.thickness), points.len() as f64]);
             out.extend(points.iter().flat_map(|&(x, y)| [px(x) + dx, px(y) + dy]));
+        }
+        if let DisplayItem::Line(l) = item {
+            out.extend([f64::from(argb(colors, l.stroke)), px(l.thickness), 2.0]);
+            out.extend([l.from, l.to].iter().flat_map(|&(x, y)| [px(x) + dx, px(y) + dy]));
         }
     }
     out

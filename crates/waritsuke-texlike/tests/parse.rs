@@ -1409,3 +1409,35 @@ fn code() {
     assert!(!body_err("\\begin{code}[jawidth=wide]\nx\n\\end{code}").is_empty());
     assert!(!body_err("\\textstyle{features=+toolong}{a}").is_empty());
 }
+
+#[test]
+fn table() {
+    use waritsuke_core::{CellAlign, ColumnWidth, Direction, TablePlacement};
+    let d = doc(&format!(
+        "{FRONT}前\n\n\
+         \\begin{{table}}[cols=\"hl . p{{3zw}} x{{2}}\", caption=\"表の\\ruby{{題}}{{だい}}\", place=keep, dir=tate]\n\
+         \\corner{{列}}{{行}} & 値 & 幅 & 比 \\\\\n\
+         甲 & 1.5 & \\cell[cols=2, valign=top, diag=down]{{二段落\n\n目}} \\\\\n\
+         \\hline\n\
+         乙 & 12.25 & a & b \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[1] else { panic!("{:?}", d.blocks[1]) };
+    assert_eq!(t.columns.len(), 4);
+    assert!(t.columns[0].header);
+    assert_eq!(t.columns[1].align, CellAlign::Char('.'));
+    assert!(matches!(t.columns[2].width, ColumnWidth::Fixed(_)));
+    assert_eq!(t.columns[3].width, ColumnWidth::Ratio(2));
+    assert_eq!((t.head.len(), t.body.len(), t.body[0].len(), t.body[1].len()), (1, 2, 1, 1));
+    assert!(t.head[0].cells[0].corner.is_some());
+    let c = &t.body[0][0].cells[2];
+    assert_eq!((c.col_span, c.blocks.len()), (2, 2));
+    assert!(c.rules.down.is_some());
+    assert!(t.caption.is_some());
+    assert_eq!(t.placement, TablePlacement::Keep);
+    assert_eq!(t.style.direction, Some(Direction::Tate));
+    assert!(matches!(&d.blocks[2], Block::Paragraph(_)));
+    assert!(!body_err("\\begin{table}\na & b\n").is_empty());
+    assert!(!body_err("\\begin{table}[cols=q]\na\n\\end{table}").is_empty());
+    assert!(!body_err("\\begin{table}\n\\cell[cols=0]{a}\n\\end{table}").is_empty());
+}

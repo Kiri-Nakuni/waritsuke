@@ -44,6 +44,14 @@ pub enum Message {
     NestedKeep,
     /// 文書全体最適化では、本文の中の浮動体（[`crate::FloatArea::Here`]）を天地どちらでもよい浮動体として組む。
     HereFloatInCompile,
+    /// 表の行のこまが列の数を超えた（`count` 個を捨てた）。
+    TableCellsDropped { count: usize },
+    /// 表のこまに入れられないブロック（見出し・浮動体・改ページなど。無視した）。
+    BlockInTableCell,
+    /// 表の幅が行長を超えた（列を最小の幅まで縮めても入らない）。
+    TableTooWide { overflow: Sp },
+    /// 表のこまの中の注は、まだ表の注に送らない（合印だけを置く）。
+    NoteInTableCell,
     /// 分割禁止のまとまりの終わりに始まりがない。
     KeepEndWithoutStart,
     /// 分割禁止のまとまりの終わりがない（無視する）。
@@ -160,6 +168,12 @@ impl fmt::Display for Message {
             HereFloatInCompile => {
                 f.write_str("文書全体最適化では、本文の中の浮動体を天地どちらでもよい浮動体として組む")
             }
+            TableCellsDropped { count } => write!(f, "表の行のこまが列の数を超えた（{count} 個を捨てた）"),
+            BlockInTableCell => f.write_str("表のこまには見出し・浮動体・改ページなどを入れられない（無視した）"),
+            TableTooWide { overflow } => {
+                write!(f, "表の幅が行長を {:.2} pt 超えた", overflow.0 as f64 / 65536.0)
+            }
+            NoteInTableCell => f.write_str("表のこまの中の注は、まだ表の注に送らない（合印だけを置く）"),
             KeepEndWithoutStart => f.write_str("分割禁止のまとまりの終わりに始まりがない"),
             KeepWithoutEnd => f.write_str("分割禁止のまとまりの終わりがない（無視する）"),
             KeepTooLong => f.write_str("分割禁止のまとまりが段より長い（分けて置く）"),

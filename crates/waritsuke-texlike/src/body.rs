@@ -40,6 +40,8 @@ use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
 use waritsuke_core::{BlockSpan, CodeBlock, CodeLine, CodeStyle, Fill, InlineSpan, JaWidth, Special, SpecialRole};
 
+mod table;
+
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
 pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Body {
     let mut sc = Scanner { src, pos: start };
@@ -400,6 +402,15 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 }
                 return Ok(());
             }
+            if env == "table" {
+                if name == "end" {
+                    return Err(ParseError::new(at, sc.pos, "`\\end{table}` に対応する `\\begin{table}` がない"));
+                }
+                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "表は引用・注・扉の中に置けない"));
+                }
+                return table::table(sc, b, at, errors);
+            }
             if env == "code" {
                 if name == "end" {
                     return Err(ParseError::new(at, sc.pos, "`\\end{code}` に対応する `\\begin{code}` がない"));
@@ -447,7 +458,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     at,
                     sc.pos,
                     format!(
-                        "知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`）"
+                        "知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`・`table`）"
                     ),
                 ));
             }

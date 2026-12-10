@@ -226,6 +226,8 @@ pub struct Canvas<'a> {
     layers: Vec<PlacedObject>,
     /// 名前を付けて公開した領域（[`Canvas::region`]）。
     regions: Vec<(String, Rect)>,
+    /// 色の表と、独自の色空間の言い換え（色を付けるとき）。
+    colors: Option<(&'a std::cell::RefCell<crate::color::Palette>, Option<&'a crate::color::CustomColors>)>,
 }
 
 impl<'a> Canvas<'a> {
@@ -234,8 +236,15 @@ impl<'a> Canvas<'a> {
         fonts: &'a Fonts<'a>,
         latin_ex: Sp,
         items: &'a mut Vec<DisplayItem>,
+        colors: Option<(&'a std::cell::RefCell<crate::color::Palette>, Option<&'a crate::color::CustomColors>)>,
     ) -> Canvas<'a> {
-        Canvas { s, fonts, latin_ex, items, layers: Vec::new(), regions: Vec::new() }
+        Canvas { s, fonts, latin_ex, items, layers: Vec::new(), regions: Vec::new(), colors }
+    }
+
+    /// 塗り `fill` の色の表の番号（色を付けないなら `None`）。
+    fn paint(&self, fill: Option<&crate::Fill>) -> Option<crate::Paint> {
+        let (palette, custom) = self.colors?;
+        fill.map(|f| palette.borrow_mut().fill(f, custom))
     }
 
     /// 置いた外部オブジェクトの、番号と名前と重なりの指定と、公開した領域。
@@ -275,6 +284,19 @@ impl<'a> Canvas<'a> {
     pub fn rule(&mut self, rect: Rect) {
         let Rect { x, y, width, height } = rect;
         self.items.push(DisplayItem::Rule(crate::RuleItem::new(Rect { x, y, width, height }, None, None)));
+    }
+
+    /// 塗り `fill`（色と不透明度）の矩形を足す。
+    pub fn rule_filled(&mut self, rect: Rect, fill: &crate::Fill) {
+        let paint = self.paint(Some(fill));
+        self.items.push(DisplayItem::Rule(crate::RuleItem::new(rect, paint, None)));
+    }
+
+    /// `from` から `to` への線分（斜めの線にも使う）を、太さ `width`（本文の字の大きさで解決する）と塗り `fill`
+    /// （`None` は黒）で足す。
+    pub fn line(&mut self, from: (Sp, Sp), to: (Sp, Sp), width: Length, fill: Option<&crate::Fill>) {
+        let (thickness, stroke) = (self.resolve(width), self.paint(fill));
+        self.items.push(DisplayItem::Line(crate::LineItem::new(from, to, thickness, stroke)));
     }
 
     /// 長さを、本文の字の大きさで解決する（`zw` は基本版面の和文の字の大きさ）。

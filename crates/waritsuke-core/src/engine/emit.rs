@@ -57,7 +57,7 @@ pub(crate) struct EmitColors<'a> {
     pub resolve: &'a dyn Fn(crate::Length) -> Sp,
 }
 
-impl Emit<'_> {
+impl<'a> Emit<'a> {
     /// 書式の字の塗りと輪郭の線。
     fn paints(&self, style: &crate::InlineStyle) -> (Option<crate::Paint>, Option<(crate::Paint, Sp)>) {
         let Some(c) = &self.colors else { return (None, None) };
@@ -97,6 +97,57 @@ impl Emit<'_> {
                 Direction::Tate => Rect { x: center - size.half(), y: a, width: size, height: len },
             };
             plan.add_fragment(id, page, rect);
+        }
+    }
+
+    /// 行の組方向だけを `direction` にしたもの（表の中の、組方向の違うこま）。
+    pub fn with_direction(&self, direction: Direction) -> Emit<'a> {
+        Emit {
+            direction,
+            connect_dashes: self.connect_dashes,
+            fonts: self.fonts,
+            pitch: self.pitch,
+            colors: self.colors.as_ref().map(|c| EmitColors {
+                palette: c.palette,
+                custom: c.custom,
+                resolve: c.resolve,
+            }),
+            specials: self.specials,
+        }
+    }
+
+    /// 塗り `fill` の色の表の番号（色を付けない、または `fill` がなければ `None`：不透明の黒）。
+    fn paint(&self, fill: Option<&crate::Fill>) -> Option<crate::Paint> {
+        let c = self.colors.as_ref()?;
+        fill.map(|f| c.palette.borrow_mut().fill(f, c.custom))
+    }
+
+    /// 塗り `fill` の矩形（表のこまの背景）を足す。
+    pub fn fill(&self, fill: &crate::Fill, rect: Rect, special: Option<u32>, items: &mut Vec<DisplayItem>) {
+        if let Some(paint) = self.paint(Some(fill)) {
+            items.push(DisplayItem::Rule(crate::RuleItem::new(rect, Some(paint), special)));
+        }
+    }
+
+    /// 罫（塗り `fill`、`None` は黒）の矩形を足す。
+    pub fn rule(&self, rect: Rect, fill: Option<&crate::Fill>, items: &mut Vec<DisplayItem>) {
+        items.push(DisplayItem::Rule(crate::RuleItem::new(rect, self.paint(fill), None)));
+    }
+
+    /// 太さ `thickness` の線分（表の斜めの線）を足す。
+    pub fn segment(
+        &self,
+        from: (Sp, Sp),
+        to: (Sp, Sp),
+        thickness: Sp,
+        fill: Option<&crate::Fill>,
+        special: Option<u32>,
+        items: &mut Vec<DisplayItem>,
+    ) {
+        if thickness > Sp::ZERO {
+            let mut line = crate::LineItem::new(from, to, thickness, self.paint(fill));
+            line.special = special;
+            items.push(DisplayItem::Line(line));
         }
     }
 

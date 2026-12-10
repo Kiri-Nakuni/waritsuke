@@ -33,6 +33,7 @@ mod settings;
 mod shape;
 mod special;
 mod stack;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -40,8 +41,8 @@ pub use code::{CodeBlock, CodeLine, CodeStyle, FontFeature, JaWidth, Verbatim};
 pub use color::{Apocrypha, Color, ColorEntry, ColorId, Fill, Paint, Stroke};
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace,
-    PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
+    AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, LineItem, Page,
+    PagePlace, PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
 };
 pub use doc::{
     Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Caption, CaptionSide, CounterDef,
@@ -67,3 +68,7 @@ pub use settings::{
     SidenoteSide, StyledFont, TcyFit,
 };
 pub use special::{BlockSpan, InlineSpan, Special, SpecialItem, SpecialRole};
+pub use table::{
+    CellAlign, CellPadding, CellRules, CellVAlign, ColumnWidth, Corner, RuleWeight, Table, TableCell, TableColumn,
+    TablePlacement, TableRow, TableRule, TableRules, TableStyle,
+};

@@ -94,6 +94,10 @@ pub(crate) struct Piece {
     /// 行長を決め直せる本文の行（文書全体最適化の対象の段落の行）。決め直せない要素は、回り込む浮動体の占める行を
     /// 飛ばして置く。
     pub adjustable: bool,
+    /// 分けた表の後ろの部分なら、段の先頭に置いたときに繰り返すヘッダー行の大きさ（0 は繰り返さない）。
+    pub head: Sp,
+    /// ヘッダー行を、偶数ページの最初の段の先頭に置いたときだけ繰り返す（縦組の本、JLReq §4.4.6）。
+    pub head_verso: bool,
 }
 
 /// 浮動体の要素の置き方。
@@ -383,6 +387,13 @@ impl<'a> Geometry<'a> {
         }
     }
 
+    /// 分けた表の後ろの部分 `piece` を、ページ `page_no` の段 `column` の先頭に置いたとき、ヘッダー行を繰り返すか
+    /// （[`Piece::head_verso`] なら、偶数ページの最初の段だけ）。
+    pub fn repeats_head(&self, piece: &Piece, page_no: usize, column: usize) -> bool {
+        piece.head > Sp::ZERO
+            && (!piece.head_verso || (column == 0 && self.place(page_no).is_none_or(|p| !p.is_recto())))
+    }
+
     /// ページ `page_no` の段 `column` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の
     /// 位置と、中心線の位置（ページの座標）。段抜きの行は段 0。
     pub fn line_origin(&self, page_no: usize, column: usize, center: Sp) -> (Sp, Sp) {
@@ -530,6 +541,8 @@ impl<'a> Geometry<'a> {
             keep: Sp::ZERO,
             target: None,
             adjustable: false,
+            head: Sp::ZERO,
+            head_verso: false,
         }
     }
 }
@@ -778,7 +791,14 @@ impl PageState {
         }
         let all: Vec<(usize, usize)> =
             notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))).collect();
+        let base = piece;
         loop {
+            // 分けた表の後ろの部分は、段の先頭ならヘッダー行の分も取る。
+            let piece = if self.end.is_none() && g.repeats_head(&base, self.page, self.column) {
+                Piece { extent: base.extent + base.head, ..base }
+            } else {
+                base
+            };
             // 注の領域のない段では、注を領域のある段まで回す（段・ページを移るたびに決め直す）。
             let area = self.at_area(cx);
             let mut new = if area { all.clone() } else { Vec::new() };

@@ -559,6 +559,37 @@ pub(crate) fn range_natural_width(p: &Para, start: usize, last: usize) -> Sp {
     Prefix::new(p).line(p, start, last, Sp(i64::MAX / 4)).natural
 }
 
+/// 段落を、`cut` が真の字間ですべて改行したときの、最も長い行の調整しない長さ（表の列の幅を決める）。強制改行
+/// だけで切れば中身の自然な幅、改行できる所すべてで切れば、それより縮められない幅。
+pub(crate) fn widest_segment(p: &Para, cut: impl Fn(&crate::para::Seam) -> bool) -> Sp {
+    let n = p.units.len();
+    let prefix = Prefix::new(p);
+    let (mut start, mut widest) = (0, Sp::ZERO);
+    for k in 0..n {
+        if k + 1 == n || p.seams.get(k).is_some_and(&cut) {
+            widest = widest.max(prefix.line(p, start, k, Sp(i64::MAX / 4)).natural);
+            start = k + 1;
+        }
+    }
+    widest
+}
+
+/// 強制改行だけで分けた行の終わり（[`break_lines`] と同じ形。折り返さない行の並び）。
+pub(crate) fn forced_ends(p: &Para) -> Vec<usize> {
+    let n = p.units.len();
+    (0..n).filter(|&k| k + 1 == n || p.seams.get(k).is_some_and(|s| s.forced)).collect()
+}
+
+/// 確定した行 `set` の、行頭から最後の字の終わりまでの長さ。
+pub(crate) fn set_width(p: &Para, set: &SetLine) -> Sp {
+    set.positions.last().map_or(Sp::ZERO, |&x| x + p.units[set.last].width)
+}
+
+/// 確定した行 `set` の中の最初の字 `c` の、行頭からの位置。
+pub(crate) fn char_position(p: &Para, set: &SetLine, c: char) -> Option<Sp> {
+    char_offset(p, set.start..set.last + 1, &set.positions, c)
+}
+
 /// 段落の全体を一行に組んだときの、調整しない長さ（割注・ぶら下げは考えない。ページの飾りの短い文字列用）。
 pub(crate) fn natural_width(p: &Para) -> Sp {
     let n = p.units.len();
