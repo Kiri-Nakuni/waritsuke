@@ -40,3 +40,29 @@ fn fixtures_lay_out_cleanly() {
     }
     eprintln!("{laid_out}/{} の原稿を組んだ", paths.len());
 }
+
+/// 構造の節の中身の SVG を、節の断片の矩形にそのまま描く。
+#[test]
+fn special_content_is_drawn() {
+    use waritsuke_core::{Block, InlineSpan, Special, SpecialRole};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let text = std::fs::read_to_string(dir.join("sample-tate.tex")).unwrap();
+    let fonts = waritsuke_texlike::SystemFonts::new();
+    let Ok(mut doc) = waritsuke_texlike::parse(&text).unwrap().into_document(|f| fonts.load(f, &dir)) else {
+        eprintln!("フォントがないので飛ばす");
+        return;
+    };
+    let p = doc.blocks.iter_mut().find_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).unwrap();
+    p.spans.push(InlineSpan { range: 0..1, special: Special::new(SpecialRole::Formula, "式") });
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let (page, _) = layout.specials[0].fragments[0];
+    let content = r#"<svg viewBox="0 0 1 1"><rect width="1" height="1"/></svg>"#;
+    let svg = waritsuke_svg::page_svg_special(
+        &layout,
+        &layout.pages[page as usize],
+        &mut waritsuke_svg::Outlines::default(),
+        &|k| k.to_string(),
+        &|s| (s.key == "式").then(|| content.to_string()),
+    );
+    assert!(svg.contains(&format!(r#"overflow="visible">{content}</svg>"#)), "{svg}");
+}

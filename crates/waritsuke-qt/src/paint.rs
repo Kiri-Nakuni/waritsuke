@@ -49,6 +49,15 @@ pub mod ffi {
         clip_height: f64,
     }
 
+    /// 構造の節の中身の SVG 一つ。矩形は px で、SVG の全体をこの矩形に伸ばして描く。
+    struct PaintSvg {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        svg: String,
+    }
+
     /// ページの領域一つ（確認用の表示）。矩形は px。
     struct PaintRegion {
         x: f64,
@@ -109,6 +118,13 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_objects(painter: *mut QPainter, objects: &[PaintObject], frames: bool);
 
+        /// 構造の節の中身の SVG を、それぞれの矩形に描く（読めない SVG は飛ばす）。
+        ///
+        /// # Safety
+        ///
+        /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
+        unsafe fn paint_svgs(painter: *mut QPainter, svgs: &[PaintSvg]);
+
         /// ページの領域の枠と名前を描く（確認用）。
         ///
         /// # Safety
@@ -131,7 +147,7 @@ pub mod ffi {
     }
 }
 
-pub use ffi::{PaintGlyph, PaintObject, PaintRegion, PaintRun};
+pub use ffi::{PaintGlyph, PaintObject, PaintRegion, PaintRun, PaintSvg};
 
 /// 組版の結果のフォントを、描画の側に登録する（フォントの集合は単体のフォントにしてから）。
 pub fn register_fonts(layout: &Layout) {
@@ -267,4 +283,31 @@ pub fn page_regions(page: &Page, scale: f64) -> Vec<PaintRegion> {
             PaintRegion { x: px(r.x), y: px(r.y), width: px(r.width), height: px(r.height), label }
         })
         .collect()
+}
+
+/// ページ `page`（[`Layout::pages`] の番号）の構造の節の断片を、`scale`（px / pt）で、中身の SVG を描く矩形にする。
+/// `content` は節から中身の SVG を引く（`None` の節は描かない）。
+pub fn page_specials(
+    layout: &Layout,
+    page: usize,
+    scale: f64,
+    content: &dyn Fn(&waritsuke_core::SpecialItem) -> Option<String>,
+) -> Vec<PaintSvg> {
+    let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
+    let mut out = Vec::new();
+    for special in &layout.specials {
+        let mut frags = special.fragments.iter().filter(|f| f.0 as usize == page).peekable();
+        if frags.peek().is_none() {
+            continue;
+        }
+        let Some(svg) = content(special) else { continue };
+        out.extend(frags.map(|&(_, r)| PaintSvg {
+            x: px(r.x),
+            y: px(r.y),
+            width: px(r.width),
+            height: px(r.height),
+            svg: svg.clone(),
+        }));
+    }
+    out
 }

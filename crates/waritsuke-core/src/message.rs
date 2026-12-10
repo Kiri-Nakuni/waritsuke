@@ -74,6 +74,10 @@ pub enum Message {
     CounterLabelMissing { label: String },
     /// 独自の色空間の色を言い換えられず、代わりの色もない（黒で描く）。
     ColorUnresolved { space: String },
+    /// 構造の節の範囲が空か、段落・文書の外に出ている（節を外す）。
+    SpecialOutOfRange { key: String },
+    /// 構造の節の範囲が、前の節の範囲と交差する（後の節を外す）。
+    SpecialCrossing { key: String },
 }
 
 /// 書体の求め（[`Message::FaceMissing`]）。
@@ -182,6 +186,8 @@ impl fmt::Display for Message {
             ColorUnresolved { space } => {
                 write!(f, "色空間 `{space}` の色を言い換えられず、代わりの色もない（黒で描く）")
             }
+            SpecialOutOfRange { key } => write!(f, "構造の節 `{key}` の範囲が空か、範囲の外に出ている（節を外す）"),
+            SpecialCrossing { key } => write!(f, "構造の節 `{key}` の範囲が前の節と交差する（節を外す）"),
         }
     }
 }

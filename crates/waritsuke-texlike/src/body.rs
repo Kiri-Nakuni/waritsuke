@@ -1562,7 +1562,7 @@ impl Builder {
                 style.start_indent = add_lengths(style.start_indent, indent).unwrap_or(style.start_indent);
                 inlines.splice(0..0, label);
             }
-            let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs) };
+            let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs), spans: Vec::new() };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
                 return;

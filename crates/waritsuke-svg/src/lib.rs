@@ -48,6 +48,20 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
 /// [`page_svg`] と同じで、外部オブジェクトの画像の参照を `href`（鍵から参照へ）で決める。原稿と別のフォルダに
 /// 書き出すとき、相対パスの鍵を書き出し先から見たパスに直すのに使う。
 pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href: &dyn Fn(&str) -> String) -> String {
+    page_svg_special(layout, page, outlines, href, &|_| None)
+}
+
+/// [`page_svg_with`] と同じで、構造の節（[`Layout::specials`]）の中身の SVG を、節の断片の矩形にそのまま描く
+/// （本文の上）。`content` は節から中身の SVG（`<svg viewBox="…">…</svg>` など、そのまま入れられる SVG の断片）を
+/// 引く。`None` の節は描かない。断片は入れ子の `svg` の枠（矩形の大きさ）に入るので、中身の `svg` に幅と高さを
+/// 書かなければ枠いっぱいに伸びる。
+pub fn page_svg_special(
+    layout: &Layout,
+    page: &Page,
+    outlines: &mut Outlines,
+    href: &dyn Fn(&str) -> String,
+    content: &dyn Fn(&waritsuke_core::SpecialItem) -> Option<String>,
+) -> String {
     let (w, h) = (pt(page.width), pt(page.height));
     let mut s = String::new();
     writeln!(s, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#)
@@ -139,6 +153,25 @@ pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href
         }
         if group {
             s.push_str("</g>\n");
+        }
+    }
+    let index = layout.pages.iter().position(|p| std::ptr::eq(p, page)).map(|i| i as u32);
+    for special in &layout.specials {
+        let frags: Vec<_> = special.fragments.iter().filter(|f| Some(f.0) == index).map(|f| f.1).collect();
+        if frags.is_empty() {
+            continue;
+        }
+        let Some(svg) = content(special) else { continue };
+        for r in frags {
+            writeln!(
+                s,
+                r#"<svg x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" overflow="visible">{svg}</svg>"#,
+                pt(r.x),
+                pt(r.y),
+                pt(r.width),
+                pt(r.height)
+            )
+            .unwrap();
         }
     }
     s.push_str("</svg>\n");

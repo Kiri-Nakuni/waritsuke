@@ -21,6 +21,9 @@ pub struct Layout {
     pub anchors: Vec<AnchorPlace>,
     /// 色の表（[`crate::Paint::color`] の番号で引く）。文書の中で最初に使った順。色を使わない文書では空。
     pub colors: Vec<crate::ColorEntry>,
+    /// 構造の節（[`crate::Paragraph::spans`]・[`crate::Document::spans`]）。原稿の順（外の節が内の節より前）。
+    /// 字形の並びは [`GlyphRun::special`] でこの番号を指す。
+    pub specials: Vec<crate::SpecialItem>,
 }
 
 /// アンカーの置かれたページ。
@@ -59,6 +62,7 @@ impl Layout {
             new_fonts,
             diagnostics_changed: self.diagnostics != previous.diagnostics,
             colors_changed: self.colors != previous.colors,
+            specials_changed: self.specials != previous.specials,
         }
     }
 }
@@ -77,6 +81,8 @@ pub struct LayoutDiff {
     pub diagnostics_changed: bool,
     /// 色の表（[`Layout::colors`]）が変わったか。変われば、番号の指す色が変わるので全ページを描き直す。
     pub colors_changed: bool,
+    /// 構造の節（[`Layout::specials`]）が変わったか。節の番号が変わったページは [`LayoutDiff::changed`] にも入る。
+    pub specials_changed: bool,
 }
 
 /// ページ。ページなしのモードでは、ブロック一つずつの区画（区画の間に空きはない）。区画の大きさは中身に合わせ、
@@ -111,7 +117,7 @@ impl Page {
     /// 1. `(width, height, place, folio)`
     /// 2. `regions`
     /// 3. `items`、`decorations` の要素を順に。字形の並びはフォント、大きさ、回転、横の倍率、字形、文字列、
-    ///    役割、原稿の位置の順。罫と外部オブジェクトはそのもの。
+    ///    役割、原稿の位置、塗り、線、構造の節の順。罫と外部オブジェクトはそのもの。
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = xxhash_rust::xxh3::Xxh3::new();
@@ -131,6 +137,7 @@ impl Page {
                     r.source.hash(&mut h);
                     r.fill.hash(&mut h);
                     r.stroke.hash(&mut h);
+                    r.special.hash(&mut h);
                 }
                 DisplayItem::Rule(r) => r.hash(&mut h),
                 DisplayItem::Wave(w) => w.hash(&mut h),
@@ -353,6 +360,8 @@ pub struct GlyphRun {
     pub fill: Option<crate::Paint>,
     /// 字の輪郭の線と太さ（`None` は引かない）。
     pub stroke: Option<(crate::Paint, Sp)>,
+    /// この字形の並びを包む一番内側の構造の節（[`Layout::specials`] の番号）。節の境で並びを分ける。
+    pub special: Option<u32>,
 }
 
 /// 塗りつぶした矩形（罫、[`DisplayItem::Rule`]）。

@@ -14,6 +14,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
+#include <QtSvg/QSvgRenderer>
 
 namespace waritsuke {
 
@@ -201,6 +202,18 @@ void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bo
         painter->drawRect(rect);
     }
     painter->restore();
+}
+
+void paint_svgs(QPainter* painter, rust::Slice<const PaintSvg> svgs)
+{
+    for (const auto& s : svgs) {
+        QSvgRenderer renderer(QByteArray(s.svg.data(), static_cast<qsizetype>(s.svg.size())));
+        if (!renderer.isValid()) {
+            continue;
+        }
+        renderer.setAspectRatioMode(Qt::IgnoreAspectRatio);
+        renderer.render(painter, QRectF(s.x, s.y, s.width, s.height));
+    }
 }
 
 void paint_regions(QPainter* painter, rust::Slice<const PaintRegion> regions)

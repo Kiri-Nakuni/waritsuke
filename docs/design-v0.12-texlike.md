@@ -27,23 +27,19 @@ v0.12.0 でコアに入ったが、テスト用の記法（texlike）からま�
 - `\textstyle` のキーを足す。
   - `color=色`：字の塗り（傍線・打ち消し線・波線も同じ色で引く）。
   - `opacity=0.5`：塗りの不透明度（既定 1）。
-  - `stroke=色`、`strokewidth=0.05zw`、`strokeopacity=…`：字の輪郭の線。`strokewidth` の既定は案として 0.05zw。
+  - `stroke=色`、`strokewidth=0.03em`、`strokeopacity=…`：字の輪郭の線（既定の太さは下）。
 - 略記 `\textcolor{色}{中身}`（xcolor から）。
-- 色の書き方（値にコンマや空白を含めるときは `"…"` で囲む）。
-  - `gray 0.5`、`rgb 1 0 0`、`#ff0000`、`cmyk 0 1 1 0`、`lab 50 20 -10`、`xyz 0.96 1 0.82`
-  - `spot "DIC 156" 0.8 fallback="cmyk 0 0.6 1 0"`（`fallback` は必須）
-  - `icc 鍵 0.1 0.2 0.3 fallback="…"`（`fallback` は必須）
-  - それ以外の名前は独自の色空間：`x-hsv 0 1 1 fallback="…"`。texlike からは言い換えの関数
-    （`Engine::set_custom_colors`）を決められないので、`fallback` を書かなければ診断の後に黒になる。
-- 名前の付いた色：フロントマターの `color = 名前 値` で定義し（`face` と同じく繰り返して足す）、`color=名前` で
-  使う。既定の名前を持つか（`black`・`red` など）は未定。
+- 色の書き方は xcolor にならう。
+  - 名前：CSS の名前付きの色（148 個、`red`・`rebeccapurple` など）を持ち、sRGB として読む。
+  - 色空間を指定した値：`\textcolor[rgb]{1,0,0}{…}`、`[RGB]{255,0,0}`、`[HTML]{FF0000}`、`[cmyk]{0,1,1,0}`、
+    `[gray]{0.5}`、`[Lab]{50,20,-10}`、`[XYZ]{0.96,1,0.82}`。`\textstyle` では `color="rgb:1,0,0"` のように書く。
+  - 混ぜる式：`red!30`（白と混ぜる）、`red!30!blue`。外典の sRGB で混ぜた色を正典にする。
+  - 特色・ICC・独自の色空間は記法から書かない（API だけ）。必要になったら足す。
+- 名前の付いた色の定義：フロントマターの `color = 名前 値`（`face` と同じく繰り返して足す。xcolor の
+  `\definecolor` に当たる）。
+- 輪郭の線の太さ `strokewidth` の既定は 0.03em（contour パッケージの `\contourlength` の既定の値）。
+  コアの線は輪郭の両側に半分ずつ引くので、字の外側に出るのは 0.015em になる。
 - 今の `tests/parse.rs` には `\textstyle{color=red}` を誤りとする試験があるので、入れるときに直す。
-
-## 5. 決めること
-
-- 色の書き方（上の綴りでよいか、xcolor の `rgb:` 形式などに寄せるか）。
-- 既定の色の名前を持つか。持つなら、どの一覧か。
-- `strokewidth` の既定値。
 
 ## 入れないもの
 

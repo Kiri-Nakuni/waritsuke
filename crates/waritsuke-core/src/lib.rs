@@ -30,6 +30,7 @@ mod parallel;
 mod ruby;
 mod settings;
 mod shape;
+mod special;
 mod stack;
 #[cfg(test)]
 mod tests;
@@ -63,3 +64,4 @@ pub use settings::{
     ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
     SidenoteSide, StyledFont, TcyFit,
 };
+pub use special::{BlockSpan, InlineSpan, Special, SpecialItem, SpecialRole};

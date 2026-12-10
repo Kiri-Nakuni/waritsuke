@@ -122,6 +122,6 @@ impl Manuscript {
         settings.rules = f.rules;
         settings.focus_breaking = f.focus_breaking;
         settings.notes = f.notes;
-        Ok(Document { settings, blocks: self.blocks, counters: self.counters })
+        Ok(Document { settings, blocks: self.blocks, counters: self.counters, spans: Vec::new(), script_lang: None })
     }
 }

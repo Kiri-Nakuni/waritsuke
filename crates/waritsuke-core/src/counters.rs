@@ -162,6 +162,8 @@ mod tests {
             settings,
             counters: Vec::new(),
             blocks: vec![Block::Paragraph(Paragraph { inlines, ..Default::default() })],
+            script_lang: None,
+            spans: Vec::new(),
         }
     }
     fn advance(counter: &str, label: Option<&str>) -> InlineKind {

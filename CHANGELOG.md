@@ -14,6 +14,15 @@
 - 独自の色空間 `Color::Custom` の言い換え `Engine::set_custom_colors`。代わりの色は入れ子でもたどり、どこでも
   作れなければ黒にして `Message::ColorUnresolved` で知らせる。
 - SVG と Qt の描画が字・罫・波線の色と不透明度、字の輪郭の線を描く。
+- 構造の節：`Paragraph::spans`（`InlineSpan`）・`Document::spans`（`BlockSpan`）に、範囲と `Special`（役割
+  `SpecialRole`：`Link`・`Formula`・`Mark`・`Script { lang }`・`Custom` と鍵）を書く。入れ子にでき、交差・空・範囲外の
+  節は外して `Message::SpecialCrossing`・`SpecialOutOfRange` で知らせる。組んだ節は `Layout::specials`
+  （`SpecialItem`：包む節と、行ごとの断片の矩形）に返り、`GlyphRun::special` が一番内側の節を指す。字形の並びは
+  節の境で分かれるが、字の位置と行・ページの切れ目は変わらない（節のない文書の結果は前と同じ）。
+  `Document::script_lang` はスクリプトの既定の言語の名前。`LayoutDiff::specials_changed`。注の本文の中の節は
+  まだ扱わない。
+- SVG の `page_svg_special` と Qt の `page_specials`・`paint_svgs`：節の中身の SVG を節の矩形にそのまま描く。Qt の層は
+  Qt Svg を使うようになった（CMake の `find_package` に `Svg` が要る）。
 
 ### 変更（互換を壊す）
 
@@ -21,6 +30,9 @@
   大きさは中身に合わせる（横組は高さ、縦組は幅）。文書の末尾にまとめる後注・脚注も一つの区画になる。ブロックを
   またぐ行の位置は、区画を続けて並べれば前と同じ。
 - `Mode::Compile` を非推奨にした（文書の上だけ。外すのは後の版）。
+
+- `Paragraph`・`Document` にフィールド（`spans`、`script_lang`）を足したので、構造体リテラルで作っている
+  コードは互換を壊す。
 
 - `InlineStyle`・`ParagraphStyle` と、表示リストの `Layout`・`Page`・`GlyphRun`・`PositionedGlyph`・
   `PlacedObject`・`Wave` を `non_exhaustive` にした。`DisplayItem::Rule` は `RuleItem`（矩形と塗り）を持つ。

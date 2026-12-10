@@ -2325,7 +2325,7 @@ impl Builder<'_> {
                     .chain(std::iter::once(wrap("一")))
                     .collect();
                 let style = crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() };
-                let alone = build(&Paragraph { inlines, style, tabs: Vec::new() }, &cx);
+                let alone = build(&Paragraph { inlines, style, tabs: Vec::new(), spans: Vec::new() }, &cx);
                 let n = alone.units.len();
                 let mid = |k: usize| alone.glue(alone.seams[k].mid).natural + alone.seams[k].mid.kern;
                 let text: String = parts.iter().map(LabelPart::text).collect();

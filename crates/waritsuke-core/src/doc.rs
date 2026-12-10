@@ -14,6 +14,10 @@ pub struct Document {
     pub blocks: Vec<Block>,
     /// カウンタの宣言（順は問わない）。
     pub counters: Vec<CounterDef>,
+    /// ブロックの並びの構造の節（[`crate::BlockSpan`]。順は問わない。入れ子にできるが、交差はできない）。
+    pub spans: Vec<crate::BlockSpan>,
+    /// スクリプトの節（[`crate::SpecialRole::Script`]）の既定の言語の名前。
+    pub script_lang: Option<String>,
 }
 
 /// カウンタの宣言。宣言のない名前は親のないカウンタとして使える。
@@ -622,6 +626,9 @@ pub struct Paragraph {
     /// タブ位置（JLReq §3.6）。段落の中のタブ記号（[`InlineKind::Tab`]）の直後の文字列を、行頭から順に対応させて
     /// そろえる。並びはタブ位置の順（位置の小さい順）にする。
     pub tabs: Vec<TabStop>,
+    /// 段落の中の構造の節（[`crate::InlineSpan`]。順は問わない。入れ子にできるが、交差はできない）。組版の結果は
+    /// 変えない。
+    pub spans: Vec<crate::InlineSpan>,
 }
 
 impl Paragraph {

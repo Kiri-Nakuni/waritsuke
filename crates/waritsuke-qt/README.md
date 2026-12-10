@@ -25,7 +25,7 @@ Qt 6 の開発用パッケージ、QML の実行時のモジュール（Debian�
 （bfd）なら `lld`・`gold`・`mold` の順に代わりを探すが、`gold` ではリンクに失敗する（初期化関数が見つからない）。
 
 ```bash
-sudo apt install qt6-base-dev qt6-declarative-dev lld \
+sudo apt install qt6-base-dev qt6-declarative-dev qt6-svg-dev lld \
   qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 ```
@@ -37,7 +37,7 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtu
 静的ライブラリとしてビルドする。要るのは Qt 6、CMake 3.24 以上、Rust のツールチェーン、上の `lld`。
 
 ```cmake
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Svg)
 add_subdirectory(<waritsuke>/crates/waritsuke-qt waritsuke)
 target_link_libraries(app PRIVATE Waritsuke::Qt)
 ```

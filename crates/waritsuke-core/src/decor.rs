@@ -302,6 +302,7 @@ impl<'a> Canvas<'a> {
                 style: Default::default(),
             }],
             tabs: Vec::new(),
+            spans: Vec::new(),
             style: ParagraphStyle {
                 align: Align::Start,
                 first_indent: Some(Length::Abs(Sp::ZERO)),
@@ -332,8 +333,9 @@ impl<'a> Canvas<'a> {
             fonts: self.fonts,
             pitch: text.ja_size,
             colors: None,
+            specials: None,
         };
-        emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
+        emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, (0, &mut *self.items));
     }
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描き、それぞれの字の枠を返す。`hidden` なら描かない。

@@ -285,7 +285,14 @@ impl Engine {
         // この文書で使わないフォントを捨てる。
         self.faces.retain(|id, _| fonts.iter().any(|f| f.id() == *id));
         if !diagnostics.is_empty() {
-            return Layout { pages: vec![], fonts, diagnostics, anchors: Vec::new(), colors: Vec::new() };
+            return Layout {
+                pages: vec![],
+                fonts,
+                diagnostics,
+                anchors: Vec::new(),
+                colors: Vec::new(),
+                specials: Vec::new(),
+            };
         }
         let faces = Fonts::new(&s.fonts, &self.faces);
         let latin = faces.latin();
@@ -324,6 +331,27 @@ impl Engine {
             .collect();
         // 同行見出し（JLReq §4.1.9）と窓見出しは、すぐ後ろの段落と一つの段落にして組む（ブロックの番号ごと）。
         let run_ins = run_in_paragraphs(doc, &cut_ins);
+        // 構造の節。組版のエンジンが作った段落（窓見出し・同行見出し）の節は、元の段落から作る。
+        let mut specials = crate::special::SpecialPlan::new(doc, &mut diagnostics);
+        for (bi, (p, with_next)) in &run_ins {
+            let Block::Heading(h) = &doc.blocks[*bi] else { continue };
+            let next = match (with_next, doc.blocks.get(bi + 1)) {
+                (true, Some(Block::Paragraph(n))) => Some(Ok(n)),
+                _ => None,
+            };
+            let from: Vec<Result<&Paragraph, usize>> = if cut_ins.contains_key(bi) {
+                std::iter::once(Err(1)).chain(next).collect()
+            } else {
+                std::iter::once(Ok(&h.paragraph)).chain(next.map(|n| [Err(1), n]).into_iter().flatten()).collect()
+            };
+            specials.derive(p, &from);
+        }
+        for (bi, c) in &cut_ins {
+            if let Block::Heading(h) = &doc.blocks[*bi] {
+                specials.derive(&c.paragraph, &[Ok(&h.paragraph)]);
+            }
+        }
+        let specials = specials;
         {
             // 一つにする段落の注を、後ろの段落にまとめる（文書の段落の番号は下の並べ方と同じに数える）。
             let mut k = 0;
@@ -1142,11 +1170,12 @@ impl Engine {
                 custom: self.custom_colors.as_deref(),
                 resolve: &resolve_width,
             }),
+            specials: Some(&specials),
         };
         // 名前の付いたインライン・ブロックの外部オブジェクトの、ページと箱（重ねて描くものの置き場所）。
         let mut named: HashMap<&str, (usize, Rect)> = HashMap::new();
         let mut items_of: Vec<Vec<DisplayItem>> = (0..page_count).map(|_| Vec::new()).collect();
-        let emit_caption = |c: &CaptionLines, origin: Sp, first: Sp, items: &mut Vec<DisplayItem>| {
+        let emit_caption = |c: &CaptionLines, origin: Sp, first: Sp, (page, items): (usize, &mut Vec<DisplayItem>)| {
             let i = c.para;
             let advance = if s.direction == Direction::Yoko { pitch } else { -pitch };
             for (j, line) in c.lines.iter().enumerate() {
@@ -1156,7 +1185,7 @@ impl Engine {
                     line,
                     (origin + shapes[i].1, first + Sp(advance.0 * j as i64)),
                     s.ja_font_size(),
-                    items,
+                    (page, &mut *items),
                 );
             }
         };
@@ -1226,7 +1255,7 @@ impl Engine {
                                     Direction::Yoko => (origin - shift, center),
                                     Direction::Tate => (origin, center - shift),
                                 };
-                                emit_caption(c, origin, center, items);
+                                emit_caption(c, origin, center, (page_no, items));
                             }
                         }
                     }
@@ -1274,7 +1303,7 @@ impl Engine {
                     if let Some(c) = cap {
                         let (origin, center) =
                             geometry.line_origin(page_no, column, start + c.caption_start + s.ja_font_size().half());
-                        emit_caption(c, origin + inline, center, items);
+                        emit_caption(c, origin + inline, center, (page_no, items));
                     }
                     let start = start + cap.as_ref().map_or(Sp::ZERO, |c| c.object_start);
                     // 長さで指定した行取りは、オブジェクトを行取りの中央に置く。
@@ -1328,7 +1357,9 @@ impl Engine {
                             });
                         }
                         let (origin, center) = geometry.line_origin(page_no, column, start + at);
-                        for (inline, rect) in emit.line(para, p, set, (origin + shapes[*pi].1, center), size, items) {
+                        for (inline, rect) in
+                            emit.line(para, p, set, (origin + shapes[*pi].1, center), size, (page_no, &mut *items))
+                        {
                             if let Some(c) = cut_in_of.get(pi).filter(|_| inline == 0) {
                                 // 窓見出しの領域：外部オブジェクトの代わりに、見出しの行を置く。
                                 items.retain(
@@ -1344,7 +1375,7 @@ impl Engine {
                                         + Sp((c.size.0 + gap.0) * k as i64);
                                     let (o, ctr) = geometry.line_origin(page_no, column, start + off);
                                     let at = (o + shapes[*pi].1 + em.half(), ctr);
-                                    emit.line(&c.para, &c.paragraph, hs, at, c.size, items);
+                                    emit.line(&c.para, &c.paragraph, hs, at, c.size, (page_no, &mut *items));
                                 }
                                 continue;
                             }
@@ -1380,7 +1411,14 @@ impl Engine {
                     for ((p, set), (c, size)) in all.zip(centers) {
                         let center = Sp(mid.0 + sign * (c - extent.half()).0);
                         let para = &self.paras[&keys[p].0].value;
-                        emit.line(para, paragraphs[p].0, set, (origin + shapes[p].1, center), size, items);
+                        emit.line(
+                            para,
+                            paragraphs[p].0,
+                            set,
+                            (origin + shapes[p].1, center),
+                            size,
+                            (page_no, &mut *items),
+                        );
                     }
                 }
             }
@@ -1416,14 +1454,21 @@ impl Engine {
                 set,
                 (origin + shapes[*pi].1, center),
                 foot_size,
-                &mut items_of[l.at.page],
+                (l.at.page, &mut items_of[l.at.page]),
             );
         }
         for &(kind, l, size) in &parallel_lines {
             let (pi, set) = &foot_sets[l.note][l.line];
             let (origin, center) = geometry.parallel_origin(kind, l.page, l.start + size.half());
             let para = &self.paras[&keys[*pi].0].value;
-            emit.line(para, paragraphs[*pi].0, set, (origin + shapes[*pi].1, center), size, &mut items_of[l.page]);
+            emit.line(
+                para,
+                paragraphs[*pi].0,
+                set,
+                (origin + shapes[*pi].1, center),
+                size,
+                (l.page, &mut items_of[l.page]),
+            );
         }
         // 本文の層の名前（インライン・ブロックの外部オブジェクトの名前。重なりの順で本文の層を指す）。
         let text_names: std::collections::HashSet<&str> = named.keys().copied().collect();
@@ -1565,7 +1610,7 @@ impl Engine {
             source: SourceSpan::default(),
             message: crate::Message::ColorUnresolved { space },
         }));
-        Layout { pages, fonts, diagnostics, anchors, colors }
+        Layout { pages, fonts, diagnostics, anchors, colors, specials: specials.finish() }
     }
 }
 
@@ -2090,7 +2135,7 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
             }
             style.first_indent = Some(Length::Abs(c.body.half()));
             let tabs = next.map_or_else(Vec::new, |p| p.tabs.clone());
-            out.insert(bi, (Paragraph { inlines, style, tabs }, next.is_some()));
+            out.insert(bi, (Paragraph { inlines, style, tabs, spans: Vec::new() }, next.is_some()));
             continue;
         }
         if h.form != HeadingForm::RunIn {
@@ -2119,7 +2164,7 @@ fn run_in_paragraphs(doc: &Document, cut_ins: &HashMap<usize, CutIn>) -> HashMap
             }
             None => h.paragraph.style,
         };
-        out.insert(bi, (Paragraph { inlines, style, tabs }, next.is_some()));
+        out.insert(bi, (Paragraph { inlines, style, tabs, spans: Vec::new() }, next.is_some()));
     }
     out
 }
@@ -2247,6 +2292,8 @@ pub(crate) struct Emit<'a> {
     /// 色（書式の `fill`・`stroke`）を使うなら、色の表と、独自の色空間の言い換えと、線の太さの解決。`None` なら
     /// 色を付けない（ページの飾りの字）。
     pub colors: Option<EmitColors<'a>>,
+    /// 構造の節（`None` なら付けない：ページの飾りの字）。
+    pub specials: Option<&'a crate::special::SpecialPlan>,
 }
 
 /// 行の字形に色を付けるのに要るもの（[`Emit::colors`]）。
@@ -2265,6 +2312,39 @@ impl Emit<'_> {
         let fill = style.fill.as_ref().map(|f| palette.fill(f, c.custom));
         let stroke = style.stroke.as_ref().map(|s| palette.stroke(s, (c.resolve)(s.width), c.custom));
         (fill, stroke)
+    }
+
+    /// 行の中の構造の節の断片（節ごとに、行の中の範囲と、行の字の大きさの枠）を足す。節を包む節にも同じ範囲を足す。
+    fn special_fragments(
+        &self,
+        para: &Para,
+        p: &Paragraph,
+        set: &SetLine,
+        (origin, center): (Sp, Sp),
+        size: Sp,
+        page: usize,
+    ) {
+        let Some(plan) = self.specials else { return };
+        let mut extents: Vec<(u32, Sp, Sp)> = Vec::new();
+        for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
+            let Some(id) = plan.of(p, u.inline) else { continue };
+            let (from, to) = (set.positions[n], set.positions[n] + u.width);
+            for a in plan.with_ancestors(id) {
+                match extents.iter_mut().find(|e| e.0 == a) {
+                    Some(e) => (e.1, e.2) = (e.1.min(from), e.2.max(to)),
+                    None => extents.push((a, from, to)),
+                }
+            }
+        }
+        extents.sort_by_key(|e| e.0);
+        for (id, from, to) in extents {
+            let (a, len) = (origin + from, to - from);
+            let rect = match self.direction {
+                Direction::Yoko => Rect { x: a, y: center - size.half(), width: len, height: size },
+                Direction::Tate => Rect { x: center - size.half(), y: a, width: size, height: len },
+            };
+            plan.add_fragment(id, page, rect);
+        }
     }
 
     /// 行の傍線・打ち消し線（[`crate::InlineStyle::side_line`]・`strike`）を引く。続く要素が同じ線なら一本に
@@ -2366,6 +2446,7 @@ impl Emit<'_> {
                         text: String::new(),
                         role: RunRole::Leader,
                         source: p.inlines[*inline as usize].source,
+                        special: self.specials.and_then(|s| s.of(p, *inline)),
                     };
                     while k + unit <= fill.to {
                         for gi in glyphs.clone() {
@@ -2424,8 +2505,9 @@ impl Emit<'_> {
         set: &SetLine,
         (origin, center): (Sp, Sp),
         ja_size: Sp,
-        items: &mut Vec<DisplayItem>,
+        (page, items): (usize, &mut Vec<DisplayItem>),
     ) -> Vec<(u32, Rect)> {
+        self.special_fragments(para, p, set, (origin, center), ja_size, page);
         // 割注の字を、この行の中で二行に組み直す（字形ごとのずれ）。
         let mut shifts: std::collections::HashMap<u32, (Sp, Sp)> = std::collections::HashMap::new();
         shifts.extend(para::warichu_layout(para, set.start, set.last, &set.positions, self.direction, ja_size));
@@ -2480,6 +2562,7 @@ impl Emit<'_> {
         for (pos, inline, glyph_range) in boxes {
             let source = p.inlines[inline as usize].source;
             let (fill, stroke) = self.paints(&p.inlines[inline as usize].style);
+            let special = self.specials.and_then(|s| s.of(p, inline));
             for gi in glyph_range {
                 let g = &para.glyphs[gi as usize];
                 let (shift_inline, shift_block) = shifts.get(&gi).copied().unwrap_or_default();
@@ -2501,6 +2584,7 @@ impl Emit<'_> {
                         && r.source == source
                         && r.fill == fill
                         && r.stroke == stroke
+                        && r.special == special
                 };
                 let found = if g.role == RunRole::Text {
                     last_text.filter(|&k| fits(&open[k]))
@@ -2520,6 +2604,7 @@ impl Emit<'_> {
                         source,
                         fill,
                         stroke,
+                        special,
                     });
                     open.len() - 1
                 });

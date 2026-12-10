@@ -337,7 +337,13 @@ fn incremental_equals_full() {
         }
     };
     for direction in [Direction::Tate, Direction::Yoko] {
-        let mut doc = Document { counters: vec![], settings: settings(f.clone(), direction, 12), blocks: vec![] };
+        let mut doc = Document {
+            counters: vec![],
+            settings: settings(f.clone(), direction, 12),
+            blocks: vec![],
+            script_lang: None,
+            spans: Vec::new(),
+        };
         let mut engine = Engine::new();
         for step in 0..40 {
             // 編集：段落を足す・消す・段落の中に要素を足す。原稿の範囲もずらす。
@@ -434,6 +440,8 @@ fn warichu_two_rows() {
         counters: vec![],
         settings: s.clone(),
         blocks: vec![Block::Paragraph(para_of(vec![text("本文"), wari, text("続き")]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let para = build(
         &s,
@@ -823,7 +831,13 @@ fn alignment_and_block_indent() {
     let mut p = para_of(vec![text("あいうえおかきくけこ")]);
     p.style.start_indent = Length::Zw(Scaled(2 * 65536));
     p.style.end_indent = Length::Zw(Scaled::ONE);
-    let doc = Document { counters: vec![], settings: s.clone(), blocks: vec![Block::Paragraph(p)] };
+    let doc = Document {
+        counters: vec![],
+        settings: s.clone(),
+        blocks: vec![Block::Paragraph(p)],
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let xs: Vec<Sp> = layout.pages[0]
         .items
@@ -911,6 +925,8 @@ fn hyphenation() {
         counters: vec![],
         settings: s.clone(),
         blocks: vec![Block::Paragraph(para_of(vec![text("あいうえおか typesetting")]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let glyphs: usize = layout.pages[0]
@@ -946,8 +962,13 @@ fn soft_hyphen() {
     assert_eq!(build(&s, &para_of(vec![text("\u{AD}type\u{AD}")])).units.len(), 1);
     // 狭い行では書いた位置で改行し、ハイフンを描く。任意のハイフンの字形は描かない。
     let glyphs = |t: &str| {
-        let doc =
-            Document { counters: vec![], settings: s.clone(), blocks: vec![Block::Paragraph(para_of(vec![text(t)]))] };
+        let doc = Document {
+            counters: vec![],
+            settings: s.clone(),
+            blocks: vec![Block::Paragraph(para_of(vec![text(t)]))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
         let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
         layout.pages[0]
             .items
@@ -1112,6 +1133,8 @@ fn run_text() {
             counters: vec![],
             settings: s,
             blocks: vec![Block::Paragraph(first), Block::Paragraph(para_of(vec![text("次")]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
         let mut by_role = std::collections::HashMap::<RunRole, String>::new();
@@ -1147,7 +1170,13 @@ fn blank_lines() {
         let mut blocks = vec![Block::Paragraph(para_of(vec![text("前")]))];
         blocks.extend(blank.map(Block::BlankLines));
         blocks.push(Block::Paragraph(para_of(vec![text("後")])));
-        let doc = Document { counters: vec![], settings: settings(f.clone(), Direction::Yoko, 9), blocks };
+        let doc = Document {
+            counters: vec![],
+            settings: settings(f.clone(), Direction::Yoko, 9),
+            blocks,
+            script_lang: None,
+            spans: Vec::new(),
+        };
         let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
         glyph_of(&layout, "後").2.0 - glyph_of(&layout, "前").2.0
     };
@@ -1172,6 +1201,8 @@ fn dashes() {
                     counters: vec![],
                     settings: s,
                     blocks: vec![Block::Paragraph(para_of(vec![text(&format!("あ{dash}い"))]))],
+                    script_lang: None,
+                    spans: Vec::new(),
                 };
                 let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
                 let items = &layout.pages[0].items;
@@ -1265,6 +1296,8 @@ fn heading_subtitle() {
                 counters: vec![],
                 settings: settings(f.clone(), direction, 20),
                 blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+                script_lang: None,
+                spans: Vec::new(),
             };
             Engine::new().layout(&doc, Mode::Preview { focus: None })
         };
@@ -1305,6 +1338,8 @@ fn heading_offset_and_subtitle_gap() {
                 counters: vec![],
                 settings: settings(f.clone(), direction, 20),
                 blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本")]))],
+                script_lang: None,
+                spans: Vec::new(),
             };
             Engine::new().layout(&doc, Mode::Preview { focus: None })
         };
@@ -1348,6 +1383,8 @@ fn run_in_heading() {
         counters: vec![],
         settings: s.clone(),
         blocks: vec![run_in("見出"), Block::Paragraph(para_of(vec![text("本文")])), run_in("末")],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let (mi, hon, sue) = (glyph_of(&l, "見"), glyph_of(&l, "本"), glyph_of(&l, "末"));
@@ -1373,6 +1410,8 @@ fn run_in_heading() {
         counters: vec![],
         settings: s,
         blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text("本"), note("乙")]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let all: String = l
@@ -1411,6 +1450,8 @@ fn cut_in_heading() {
             counters: vec![],
             settings: s.clone(),
             blocks: vec![head("見出しの文字列が長い"), Block::Paragraph(para_of(vec![text(&body)]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -1443,6 +1484,8 @@ fn cut_in_heading() {
             counters: vec![],
             settings: s.clone(),
             blocks: vec![Block::Heading(h), Block::Paragraph(para_of(vec![text(&body)]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         let pos = |t: &str| {
@@ -1473,6 +1516,8 @@ fn heading_punctuation() {
             counters: vec![],
             settings: settings(f.clone(), Direction::Yoko, 20),
             blocks: vec![Block::Heading(h)],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         let x = |t: &str| glyph_of(&l, t).1;
@@ -1497,7 +1542,13 @@ fn heading_lines() {
     let Some(f) = fonts() else { return };
     let pitch = 10 * 65536 * 7 / 4;
     let layout = |blocks| {
-        let doc = Document { counters: vec![], settings: settings(f.clone(), Direction::Yoko, 9), blocks };
+        let doc = Document {
+            counters: vec![],
+            settings: settings(f.clone(), Direction::Yoko, 9),
+            blocks,
+            script_lang: None,
+            spans: Vec::new(),
+        };
         Engine::new().layout(&doc, Mode::Preview { focus: None })
     };
     // 三行取り：見出しは 2 行目（0 始まりで 1）の位置、続く本文は 4 行目。
@@ -1570,8 +1621,10 @@ fn heading_at_page_end() {
             heading_of("見", lines, Scaled::ONE),
             Block::Paragraph(para_of(vec![text("後")])),
         ];
-        let l =
-            Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+        let l = Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        );
         glyph_of(&l, "見").0
     };
     for d in [Direction::Yoko, Direction::Tate] {
@@ -1603,7 +1656,10 @@ fn heading_at_page_end() {
         heading_of("中", 1, Scaled::ONE),
         Block::Paragraph(para_of(vec![text("後")])),
     ];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     assert_eq!((glyph_of(&l, "大").0, glyph_of(&l, "中").0), (1, 1));
 }
 
@@ -1640,7 +1696,10 @@ fn title_pages_and_no_folio() {
             Block::Paragraph(para_of(vec![text("後")])),
         ];
         blocks.extend(extra);
-        Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let l = layout(TitlePageKind::Full, vec![]);
     // 前 は 1 ページ目（奇数）、扉は改丁で 3 ページ目、裏は白ページ、後 は 5 ページ目。
@@ -1699,6 +1758,8 @@ fn scripts() {
                     ..Default::default()
                 })),
             ]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         let (m, two) = (glyph_of(&l, "m"), glyph_of(&l, "2"));
@@ -1746,6 +1807,8 @@ fn scripts_in_tatechuyoko() {
             inline(InlineKind::TateChuYoko(vec![TcyPart::Scripted(m2)])),
             text("積"),
         ]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let (men, m, two, seki) = (glyph_of(&l, "面"), glyph_of(&l, "m"), glyph_of(&l, "2"), glyph_of(&l, "積"));
@@ -1776,6 +1839,8 @@ fn stacked_and_prefixed_scripts() {
             counters: vec![],
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![text("あ"), inline(InlineKind::Scripted(s))]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         // 行の方向の位置（横組は x、縦組は y）。
@@ -1816,7 +1881,10 @@ fn page_sides_and_folios() {
             Block::BlankLines(3),
             Block::Paragraph(para_of(vec![text("乙")])),
         ];
-        Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let places = |l: &crate::Layout| l.pages.iter().map(|p| p.place.map(|p| (p.number, p.side))).collect::<Vec<_>>();
 
@@ -1852,7 +1920,10 @@ fn page_sides_and_folios() {
     let mut s = settings(f.clone(), Direction::Yoko, 9);
     s.page.mode = PageMode::Unpaged;
     let blocks = vec![Block::Paragraph(para_of(vec![text("甲")]))];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     assert_eq!((l.pages[0].place, l.pages[0].folio), (None, None));
 }
 
@@ -1894,7 +1965,10 @@ fn quotes() {
             ..crate::Quote::default()
         }));
         blocks.push(Block::Paragraph(para_of(vec![text("後")])));
-        Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let y = |l: &crate::Layout, t| glyph_of(l, t).2.0;
     let q = Scaled(65536 * 4 / 5);
@@ -1951,7 +2025,7 @@ fn folio_marks_and_decorations() {
             }),
             Block::Paragraph(para_of(vec![text("乙")])),
         ];
-        Document { counters: vec![], settings: s, blocks }
+        Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() }
     };
     // 字形の並びのうち、文字列が `t` のもの（ページ、最初の字形の位置、字の大きさ）。
     let runs = |l: &crate::Layout, t: &str| {
@@ -2055,7 +2129,10 @@ fn page_breaks() {
             },
             columns: crate::Columns::default(),
         };
-        Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
     let br = Block::PageBreak;
@@ -2114,7 +2191,10 @@ fn columns() {
             pagination: Pagination::for_direction(direction),
             columns: Columns { count: 2, gap: Length::Zw(Scaled(2 * 65536)), balance },
         };
-        Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let layout = |direction, lines, blocks| layout_with(direction, lines, true, blocks);
     let paras =
@@ -2225,8 +2305,13 @@ fn font_overrides() {
     assert!(first_override != FaceSel::JA && first_override != FaceSel::LATIN);
     assert!(para.problems.is_empty(), "{:?}", para.problems);
     // 結果には上書きのフォントも含まれる（重複は除く）。
-    let doc =
-        Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("あ12ab")]))] };
+    let doc = Document {
+        counters: vec![],
+        settings: s,
+        blocks: vec![Block::Paragraph(para_of(vec![text("あ12ab")]))],
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
     assert_eq!(layout.fonts.len(), 2);
     assert!(layout.diagnostics.is_empty());
@@ -2286,7 +2371,13 @@ fn focus_breaking() {
     let run = |breaking, focus| {
         let mut s = s.clone();
         s.focus_breaking = breaking;
-        let doc = Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(vec![text(src)]))] };
+        let doc = Document {
+            counters: vec![],
+            settings: s,
+            blocks: vec![Block::Paragraph(para_of(vec![text(src)]))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
         format!("{:?}", Engine::new().layout(&doc, Mode::Preview { focus }).pages)
     };
     let unfocused = run(LineBreaking::Greedy, None);
@@ -2336,7 +2427,7 @@ fn notes() {
         heading_of("見出", 1, Scaled::ONE),
         Block::Paragraph(para_of(vec![text("弐"), note("乙")])),
     ];
-    let doc = Document { counters: vec![], settings: s, blocks };
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
     let mut diagnostics = Vec::new();
     let prepared = crate::notes::prepare(&doc, Sp(200 * 65536), Sp(10 * 65536), |_| Sp::ZERO, &mut diagnostics);
     assert_eq!((prepared.numbers(0), prepared.numbers(1), prepared.numbers(2)), (&[1][..], &[][..], &[1][..]));
@@ -2372,7 +2463,10 @@ fn footnotes() {
         style: Default::default(),
     };
     let layout = |blocks| {
-        Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s.clone(), blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let rules = |l: &crate::Layout, page: usize| {
         l.pages[page].items.iter().filter(|i| matches!(i, DisplayItem::Rule(_))).count()
@@ -2452,7 +2546,10 @@ fn sidenotes() {
         fill(),
         Block::Paragraph(para_of(vec![text("参"), sidenote("乙")])),
     ];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
     let (p_mark, ..) = glyph_of(&l, "弐");
     let (p_note, x_note, ..) = glyph_of(&l, "甲");
@@ -2519,6 +2616,8 @@ fn parallel_notes() {
                 text("壱"),
                 note(NoteKind::Sidenote, "甲乙"),
             ]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         Engine::new().layout(&d, Mode::Preview { focus: None })
     };
@@ -2560,6 +2659,8 @@ fn parallel_notes() {
             text("弐"),
             note(NoteKind::Footnote, "乙"),
         ]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&d, Mode::Preview { focus: None });
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -2598,6 +2699,8 @@ fn interlinear_mark_at_line_start() {
                 counters: vec![],
                 settings: s.clone(),
                 blocks: vec![Block::Paragraph(para_of(vec![text(before), text("壱"), note, text("弐")]))],
+                script_lang: None,
+                spans: Vec::new(),
             };
             let l = Engine::new().layout(&d, Mode::Preview { focus: None });
             let pick = |x: Sp, y: Sp| if dir == Direction::Yoko { x } else { y };
@@ -2630,8 +2733,13 @@ fn western_brackets_with_japanese() {
     let Some(f) = fonts() else { return };
     let mut s = settings(f, Direction::Yoko, 40);
     s.rules.indent = Length::Abs(Sp::ZERO);
-    let doc =
-        Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("あ(い)う")]))] };
+    let doc = Document {
+        counters: vec![],
+        settings: s,
+        blocks: vec![Block::Paragraph(para_of(vec![text("あ(い)う")]))],
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let x = |t: &str| glyph_of(&l, t).1;
     let size = glyph_of(&l, "い").3;
@@ -2668,6 +2776,8 @@ fn text_lines() {
                 styled("消", strike),
                 styled("Ab", side(LineStyle::Solid)),
             ]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -2749,7 +2859,13 @@ fn inline_styles() {
         };
         let layout = |inlines| {
             Engine::new().layout(
-                &Document { counters: vec![], settings: s.clone(), blocks: vec![Block::Paragraph(para_of(inlines))] },
+                &Document {
+                    counters: vec![],
+                    settings: s.clone(),
+                    blocks: vec![Block::Paragraph(para_of(inlines))],
+                    script_lang: None,
+                    spans: Vec::new(),
+                },
                 Mode::Preview { focus: None },
             )
         };
@@ -2776,6 +2892,8 @@ fn inline_styles() {
                 counters: vec![],
                 settings: linked,
                 blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", sans.clone())]))],
+                script_lang: None,
+                spans: Vec::new(),
             },
             Mode::Preview { focus: None },
         );
@@ -2808,6 +2926,8 @@ fn inline_styles() {
             counters: vec![],
             settings: s.clone(),
             blocks: vec![Block::Paragraph(para_of(vec![styled("Ab", style)]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = engine.layout(&doc(Default::default()), Mode::Preview { focus: None });
         assert_ne!(run_of(&l, "Ab").font, alt.id());
@@ -2886,7 +3006,7 @@ fn regions_and_overlays() {
         overlay("top", Some("top"), Anchor::Region(Region::Column(0)), Plane::Over, &[]),
         Block::Paragraph(para_of(vec![text("二")])),
     ];
-    let doc = Document { counters: vec![], settings: s, blocks };
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
     // 飾り：ノンブルの枠に下に重ねる。紙の左上の隅を `corner` として公開する。
     let corner = Rect { x: Sp(0), y: Sp(0), width: Sp(5 * 65536), height: Sp(5 * 65536) };
     let deco = |page: &PageInfo<'_>, canvas: &mut Canvas<'_>| {
@@ -2926,7 +3046,7 @@ fn regions_and_overlays() {
         overlay("mark", None, Anchor::Object("corner".into()), Plane::Over, &[]),
         Block::Paragraph(para_of(vec![text("一")])),
     ];
-    let doc = Document { counters: vec![], settings: doc.settings, blocks };
+    let doc = Document { counters: vec![], settings: doc.settings, blocks, script_lang: None, spans: Vec::new() };
     let l = Engine::new().layout_with(&doc, Mode::Preview { focus: None }, &deco);
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
     let mark = l.pages[0].all_items().find_map(|i| match i {
@@ -2999,7 +3119,10 @@ fn block_objects() {
             folio: false,
         }),
     ];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
     let objects = |p: usize| -> Vec<PlacedObject> {
         l.pages[p]
@@ -3057,7 +3180,16 @@ fn keep_groups() {
     };
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
         let layout = |keep, rest| {
-            Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks(keep, rest) }, mode)
+            Engine::new().layout(
+                &Document {
+                    counters: vec![],
+                    settings: s.clone(),
+                    blocks: blocks(keep, rest),
+                    script_lang: None,
+                    spans: Vec::new(),
+                },
+                mode,
+            )
         };
         let l = layout(false, 29);
         assert_eq!(glyph_of(&l, "い").0, 0, "{mode:?}");
@@ -3103,8 +3235,16 @@ fn spread_floats() {
         let blocks =
             vec![para("あ".repeat(10 * before)), figure.clone(), para(format!("{}終", "い".repeat(10 * 15 + 5)))];
         for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-            let l =
-                Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+            let l = Engine::new().layout(
+                &Document {
+                    counters: vec![],
+                    settings: s.clone(),
+                    blocks: blocks.clone(),
+                    script_lang: None,
+                    spans: Vec::new(),
+                },
+                mode,
+            );
             assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
             let objs: Vec<(usize, crate::PlacedObject)> = l
                 .pages
@@ -3171,8 +3311,10 @@ fn float_window() {
             figure("c.png", window),
             Block::Paragraph(para_of(vec![text(&"い".repeat(10 * 9))])),
         ];
-        let l = Engine::new()
-            .layout(&Document { counters: vec![], settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        let l = Engine::new().layout(
+            &Document { counters: vec![], settings: s.clone(), blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        );
         assert_eq!(pages_of(&l, "い"), body, "window {window}");
     }
 }
@@ -3208,9 +3350,14 @@ fn block_object_by_length() {
     // 行送りが 0 でも panic しない。
     let mut zero = s.clone();
     zero.page.line_spacing = LineSpacing::Pitch(Length::Abs(Sp::ZERO));
-    let _ = Engine::new()
-        .layout(&Document { counters: vec![], settings: zero, blocks: blocks.clone() }, Mode::Preview { focus: None });
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let _ = Engine::new().layout(
+        &Document { counters: vec![], settings: zero, blocks: blocks.clone(), script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     let fig = l.pages[0]
         .all_items()
         .find_map(|i| match i {
@@ -3255,8 +3402,10 @@ fn inline_objects_expand_the_line() {
             Block::Paragraph(para_of(vec![text("あ"), object, text("い")])),
             Block::Paragraph(para_of(vec![text("後")])),
         ];
-        let l =
-            Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+        let l = Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        );
         let b = l.pages[0].region(Region::TextBlock).unwrap();
         let o = l.pages[0]
             .all_items()
@@ -3311,6 +3460,8 @@ fn inline_object_descent() {
             settings: settings(f.clone(), direction, 20),
             counters: vec![],
             blocks: vec![Block::Paragraph(para_of(inlines))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         let rect = |key: &str| {
@@ -3355,7 +3506,13 @@ fn discretionary_object() {
             inline(InlineKind::Discretionary { pre, post: Vec::new(), nobreak: "お".into(), penalty: None }),
             text("かきく"),
         ];
-        let doc = Document { settings: s, counters: vec![], blocks: vec![Block::Paragraph(para_of(inlines))] };
+        let doc = Document {
+            settings: s,
+            counters: vec![],
+            blocks: vec![Block::Paragraph(para_of(inlines))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
         Engine::new().layout(&doc, Mode::Preview { focus: None })
     };
     let op = || {
@@ -3421,8 +3578,10 @@ fn inline_objects_run_around() {
             }));
             let mut blocks: Vec<Block> = (0..before).map(|_| Block::Paragraph(para_of(vec![text("前")]))).collect();
             blocks.push(Block::Paragraph(para_of(vec![object, text(body)])));
-            let l = Engine::new()
-                .layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+            let l = Engine::new().layout(
+                &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+                Mode::Preview { focus: None },
+            );
             let (page, o) = l
                 .pages
                 .iter()
@@ -3514,7 +3673,10 @@ fn repeating_overlays_and_levels() {
         p("四"),
         p("五"),
     ];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     let keys: Vec<Vec<String>> = l
         .pages
         .iter()
@@ -3573,7 +3735,10 @@ fn overlay_placement_from_regions() {
         place(Placement { left: edge(Region::Column(3), Side::Left, 0), ..Placement::default() }),
         Block::Paragraph(para_of(vec![text("一")])),
     ];
-    let l = Engine::new().layout(&Document { counters: vec![], settings: s, blocks }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     let page = &l.pages[0];
     let b = page.region(Region::TextBlock).unwrap();
     let rects: Vec<crate::Rect> = page
@@ -3613,6 +3778,8 @@ fn layout_diff() {
         counters: vec![],
         settings: s.clone(),
         blocks: ["一", "二", last, "四"][..n].iter().map(|t| Block::Paragraph(para_of(vec![text(t)]))).collect(),
+        script_lang: None,
+        spans: Vec::new(),
     };
     let mut e = Engine::new();
     let a = e.layout(&doc("三", 4), Mode::Preview { focus: None });
@@ -3621,7 +3788,14 @@ fn layout_diff() {
     let d = b.diff(&a);
     assert_eq!((d.page_count, d.changed, d.new_fonts.len(), d.diagnostics_changed), (4, vec![2], 0, false));
     // 前の結果がなければ（空なら）、全ページとフォントが新しい。ページが減れば `page_count` で分かる。
-    let empty = crate::Layout { pages: vec![], fonts: vec![], diagnostics: vec![], anchors: vec![], colors: vec![] };
+    let empty = crate::Layout {
+        pages: vec![],
+        fonts: vec![],
+        diagnostics: vec![],
+        anchors: vec![],
+        colors: vec![],
+        specials: Vec::new(),
+    };
     let d = a.diff(&empty);
     assert_eq!((d.changed, d.new_fonts.len()), (vec![0, 1, 2, 3], a.fonts.len()));
     let c = e.layout(&doc("三", 2), Mode::Preview { focus: None });
@@ -3635,7 +3809,13 @@ fn serialize_pages() {
     let Some(f) = fonts() else { return };
     let s = settings(f.clone(), Direction::Yoko, 9);
     let l = Engine::new().layout(
-        &Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("一")]))] },
+        &Document {
+            counters: vec![],
+            settings: s,
+            blocks: vec![Block::Paragraph(para_of(vec![text("一")]))],
+            script_lang: None,
+            spans: Vec::new(),
+        },
         Mode::Preview { focus: None },
     );
     let page = serde_json::to_value(&l.pages[0]).unwrap();
@@ -3646,6 +3826,7 @@ fn serialize_pages() {
         diagnostics: vec![],
         anchors: vec![],
         colors: vec![],
+        specials: Vec::new(),
     }))
     .unwrap();
     assert!(diff["new_fonts"][0].as_str().is_some_and(|s| s.len() == 32));
@@ -3661,6 +3842,8 @@ fn engine_caches_do_not_change_results() {
         counters: vec![],
         settings: settings(f, Direction::Yoko, 9),
         blocks: vec![Block::Paragraph(para_of(vec![text("一二三")]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let mut e = Engine::new();
     let a = e.layout(&doc(f.clone()), Mode::Preview { focus: None });
@@ -3702,6 +3885,8 @@ fn furiwake() {
                     Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw)), text("後")])),
                     Block::Paragraph(para_of(vec![text("次")])),
                 ],
+                script_lang: None,
+                spans: Vec::new(),
             };
             Engine::new().layout(&doc, Mode::Preview { focus: None })
         };
@@ -3761,6 +3946,8 @@ fn furiwake_ruby() {
             counters: vec![],
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw))]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -3792,6 +3979,8 @@ fn furiwake_latin_bracket() {
             counters: vec![],
             settings: settings(f.clone(), direction, 20),
             blocks: vec![Block::Paragraph(para_of(vec![text("本"), inline(InlineKind::Furiwake(fw)), text("後")]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -3818,6 +4007,8 @@ fn no_break_inline() {
             counters: vec![],
             settings: settings(f.clone(), Direction::Yoko, 20),
             blocks: vec![Block::Paragraph(para_of(vec![text(&"あ".repeat(17)), kept, text("か")]))],
+            script_lang: None,
+            spans: Vec::new(),
         };
         Engine::new().layout(&doc, Mode::Preview { focus: None })
     };
@@ -3848,6 +4039,7 @@ fn tab_settings() {
         inlines,
         style: ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
         tabs,
+        spans: Vec::new(),
     };
     let doc = Document {
         counters: vec![],
@@ -3872,6 +4064,8 @@ fn tab_settings() {
                 ],
             )),
         ],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -3948,6 +4142,8 @@ fn list_labels() {
                 text("戊"),
             ])),
         ],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -4016,7 +4212,10 @@ fn compile_mode() {
             inlines: vec![text(body)],
             style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
             tabs: Vec::new(),
+            spans: Vec::new(),
         })],
+        script_lang: None,
+        spans: Vec::new(),
     };
     // 一ページに入る：段落最適化と同じ。
     let d = doc(8, &text50);
@@ -4069,7 +4268,16 @@ fn full_page_floats() {
         Block::Paragraph(para_of(vec![text("二")])),
     ];
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks.clone(),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            mode,
+        );
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         let page_of = |key: &str| {
             l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(o) if o.key == key)))
@@ -4119,7 +4327,16 @@ fn top_bottom_floats() {
         para(&format!("{}え", "お".repeat(40))),
     ];
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks.clone(),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            mode,
+        );
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         let rect_of = |key: &str| {
             l.pages.iter().enumerate().find_map(|(n, p)| {
@@ -4180,8 +4397,16 @@ fn wrapping_floats() {
             Block::Paragraph(para_of(vec![text(&"あ".repeat(120))])),
         ];
         for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-            let l =
-                Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+            let l = Engine::new().layout(
+                &Document {
+                    counters: vec![],
+                    settings: s.clone(),
+                    blocks: blocks.clone(),
+                    script_lang: None,
+                    spans: Vec::new(),
+                },
+                mode,
+            );
             assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
             let page = &l.pages[0];
             let o = page
@@ -4230,6 +4455,7 @@ fn figure_lines_penalty() {
             inlines: vec![text(t)],
             style: crate::ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
             tabs: Vec::new(),
+            spans: Vec::new(),
         })
     };
     let blocks = vec![
@@ -4245,8 +4471,16 @@ fn figure_lines_penalty() {
         para(&format!("い{}", "う".repeat(19))),
     ];
     let page_of_i = |s: &Settings| {
-        let l = Engine::new()
-            .layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, Mode::Compile);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks.clone(),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            Mode::Compile,
+        );
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         glyph_of(&l, "い").0
     };
@@ -4284,7 +4518,10 @@ fn float_barrier() {
             blocks.push(Block::FloatBarrier);
         }
         blocks.push(Block::Paragraph(para_of(vec![text("後")])));
-        Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks }, Mode::Preview { focus: None })
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s.clone(), blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
     };
     let fig_page = |l: &crate::Layout| {
         l.pages.iter().position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(_)))).expect("図版")
@@ -4333,7 +4570,7 @@ fn anchors_and_page_refs() {
     };
     let blocks = |target: &str| blocks_with(target, None);
     let l = Engine::new().layout(
-        &Document { counters: vec![], settings: s.clone(), blocks: blocks("x") },
+        &Document { counters: vec![], settings: s.clone(), blocks: blocks("x"), script_lang: None, spans: Vec::new() },
         Mode::Preview { focus: None },
     );
     assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -4348,12 +4585,20 @@ fn anchors_and_page_refs() {
     assert_eq!(x_page - x_ka, Sp(30 * 65536));
     // 書式：ノンブルの番号を漢数字で。
     let number = a.folio.expect("ノンブル").number;
-    let doc = Document { counters: vec![], settings: s.clone(), blocks: blocks_with("x", Some("一")) };
+    let doc = Document {
+        counters: vec![],
+        settings: s.clone(),
+        blocks: blocks_with("x", Some("一")),
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     glyph_of(&l, &crate::format_number("一", number).1);
     // 参照先がない。
-    let l = Engine::new()
-        .layout(&Document { counters: vec![], settings: s, blocks: blocks("y") }, Mode::Preview { focus: None });
+    let l = Engine::new().layout(
+        &Document { counters: vec![], settings: s, blocks: blocks("y"), script_lang: None, spans: Vec::new() },
+        Mode::Preview { focus: None },
+    );
     assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("`y`")), "{:?}", l.diagnostics);
     glyph_of(&l, "?");
 }
@@ -4386,7 +4631,16 @@ fn wrapping_float_skips_fixed_pieces() {
         Block::Paragraph(para_of(vec![text(&"あ".repeat(40))])),
     ];
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks.clone(),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            mode,
+        );
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         let r = l.pages[0]
             .all_items()
@@ -4433,7 +4687,16 @@ fn float_offset_bleeds() {
         Block::Paragraph(para_of(vec![text(&format!("{}{}{}え", "あ".repeat(14), "い".repeat(14), "う".repeat(20)))])),
     ];
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks.clone() }, mode);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks.clone(),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            mode,
+        );
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         let b = l.pages[0].region(crate::Region::TextBlock).unwrap();
         let r = l.pages[0]
@@ -4497,13 +4760,15 @@ fn place_refs() {
         (vec![front(), brk(), refer("fig"), brk(), figure()], "左"),
     ];
     for (blocks, head) in cases {
-        let l = Engine::new()
-            .layout(&Document { counters: vec![], settings: s.clone(), blocks }, Mode::Preview { focus: None });
+        let l = Engine::new().layout(
+            &Document { counters: vec![], settings: s.clone(), blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        );
         assert!(l.diagnostics.is_empty(), "{head}: {:?}", l.diagnostics);
         glyph_of(&l, head);
     }
     let l = Engine::new().layout(
-        &Document { counters: vec![], settings: s, blocks: vec![refer("none")] },
+        &Document { counters: vec![], settings: s, blocks: vec![refer("none")], script_lang: None, spans: Vec::new() },
         Mode::Preview { focus: None },
     );
     assert!(l.diagnostics.iter().any(|d| d.message.to_string().contains("`none`")), "{:?}", l.diagnostics);
@@ -4542,7 +4807,16 @@ fn reference_costs() {
         ]
     };
     let page = |side, mode| {
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: blocks(side) }, mode);
+        let l = Engine::new().layout(
+            &Document {
+                counters: vec![],
+                settings: s.clone(),
+                blocks: blocks(side),
+                script_lang: None,
+                spans: Vec::new(),
+            },
+            mode,
+        );
         l.anchors.iter().find(|a| a.name == "fig").unwrap().page
     };
     assert_eq!(page([0, 0], Mode::Compile), 0);
@@ -4555,7 +4829,10 @@ fn reference_costs() {
         if !refer {
             b[0] = Block::Paragraph(para_of(vec![text("本文参照")]));
         }
-        let l = Engine::new().layout(&Document { counters: vec![], settings: s.clone(), blocks: b }, Mode::Compile);
+        let l = Engine::new().layout(
+            &Document { counters: vec![], settings: s.clone(), blocks: b, script_lang: None, spans: Vec::new() },
+            Mode::Compile,
+        );
         l.anchors.iter().find(|a| a.name == "fig").unwrap().page
     };
     assert!(far(true) >= 4);
@@ -4600,7 +4877,7 @@ fn relayout_stops_on_cycle() {
             float: None,
         }),
     ];
-    let doc = Document { counters: vec![], settings: s, blocks };
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
     let messages = |stop_on_cycle| {
         let mut e = Engine::new();
         e.set_relayout(Relayout { passes: 3, stop_on_cycle });
@@ -4645,12 +4922,15 @@ fn tab_kinsoku() {
             inlines: vec![text(a), tab(), text(b)],
             style: ParagraphStyle { first_indent: Some(Length::Abs(Sp::ZERO)), ..Default::default() },
             tabs: vec![TabStop { position: Length::Zw(Scaled(65536)), align: TabAlign::Start, leader: None }],
+            spans: Vec::new(),
         })
     };
     let doc = Document {
         counters: vec![],
         settings: settings(f, Direction::Yoko, 30),
         blocks: vec![para("甲乙", "。丙"), para("丁「", "戊己」")],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let y = |t| glyph_of(&l, t).2;
@@ -4683,8 +4963,13 @@ fn apostrophe_and_hard_hyphen() {
     // 狭い行ではハイフンの後ろで改行し、ハイフンは足さない（字形は 10）。
     let mut s = settings(f, Direction::Yoko, 2);
     s.rules.indent = Length::Abs(Sp::ZERO);
-    let doc =
-        Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(vec![text("well-known")]))] };
+    let doc = Document {
+        counters: vec![],
+        settings: s,
+        blocks: vec![Block::Paragraph(para_of(vec![text("well-known")]))],
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     let glyphs: usize = l.pages[0]
         .items
@@ -4725,7 +5010,13 @@ fn discretionary() {
         let mut s = settings(f.clone(), Direction::Yoko, chars);
         s.rules.indent = Length::Abs(Sp::ZERO);
         s.rules.restore_iteration_mark = restore;
-        let doc = Document { counters: vec![], settings: s, blocks: vec![Block::Paragraph(para_of(inlines))] };
+        let doc = Document {
+            counters: vec![],
+            settings: s,
+            blocks: vec![Block::Paragraph(para_of(inlines))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         // 行ごとの字。
         let mut lines: Vec<(Sp, String)> = Vec::new();
@@ -4802,6 +5093,8 @@ fn counter_cache_after_heading_insert() {
         settings: settings(f, Direction::Yoko, 20),
         counters: vec![],
         blocks: vec![heading.clone(), Block::Paragraph(para_of(vec![number]))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let mode = Mode::Preview { focus: None };
     let mut engine = Engine::new();
@@ -4849,6 +5142,8 @@ fn caption_moves_with_float() {
                     }),
                     Block::Paragraph(para_of(vec![text("後")])),
                 ],
+                script_lang: None,
+                spans: Vec::new(),
             };
             let figure = |l: &crate::Layout| {
                 l.pages
@@ -4903,6 +5198,8 @@ fn title_caption_vertical_lines() {
                 content: vec![crate::TitleItem::Object(figure)],
                 ..Default::default()
             })],
+            script_lang: None,
+            spans: Vec::new(),
         };
         assert_eq!(doc.numbered_paragraphs().count(), 0);
         let layout = Engine::new().layout(&doc, Mode::Preview { focus: Some(0) });
@@ -4965,6 +5262,8 @@ fn caption_and_body_footnotes_share_column() {
             }),
             Block::Paragraph(para_of(vec![text("続き"), footnote("桜")])),
         ],
+        script_lang: None,
+        spans: Vec::new(),
     };
     for mode in [Mode::Preview { focus: None }, Mode::Compile] {
         let layout = Engine::new().layout(&doc, mode);
@@ -4998,7 +5297,13 @@ fn cache_round_trip() {
         Block::Paragraph(para_of(vec![text("あいうえおかきくけこ")])),
         Block::Paragraph(para_of(vec![text("さしすせそ Waritsuke")])),
     ];
-    let doc = Document { settings: settings(f, Direction::Yoko, 8), counters: vec![], blocks };
+    let doc = Document {
+        settings: settings(f, Direction::Yoko, 8),
+        counters: vec![],
+        blocks,
+        script_lang: None,
+        spans: Vec::new(),
+    };
     let mut first = Engine::new();
     let expected = first.layout(&doc, Mode::Preview { focus: None });
     let mut bytes = Vec::new();
@@ -5040,6 +5345,8 @@ fn colored_text() {
         settings: settings(f.clone(), Direction::Yoko, 20),
         counters: vec![],
         blocks: vec![Block::Paragraph(para_of(inlines))],
+        script_lang: None,
+        spans: Vec::new(),
     };
     let colored = doc(vec![
         styled("赤", Some(red.clone()), false, true),
@@ -5101,6 +5408,8 @@ fn unpaged_sections_per_block() {
                 Block::Paragraph(para_of(vec![text(&long)])),
                 Block::BlankLines(2),
             ],
+            script_lang: None,
+            spans: Vec::new(),
         };
         let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
@@ -5118,4 +5427,95 @@ fn unpaged_sections_per_block() {
             l.pages[4].all_items().any(|i| matches!(i, crate::DisplayItem::Glyphs(r) if r.text.contains('注')));
         assert!(note_page, "{direction:?}");
     }
+}
+
+#[test]
+fn special_spans() {
+    use crate::{BlockSpan, DisplayItem, InlineSpan, Special, SpecialRole};
+    let Some(f) = fonts() else { return };
+    let long = "長い文字列が行をまたいで続くので節の断片は行ごとに分かれるはずである";
+    let mut first = para_of(vec![text("前置き"), text(long), text("内側"), text("後")]);
+    let mut doc = Document {
+        settings: settings(f.clone(), Direction::Yoko, 20),
+        counters: vec![],
+        blocks: vec![
+            Block::Paragraph(first.clone()),
+            Block::Paragraph(para_of(vec![text("二つ目の段落")])),
+            Block::Paragraph(para_of(vec![text("三つ目の段落")])),
+        ],
+        script_lang: Some("javascript".into()),
+        spans: Vec::new(),
+    };
+    let plain = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    first.spans = vec![
+        InlineSpan { range: 2..4, special: Special::new(SpecialRole::Custom("x".into()), "交差") },
+        InlineSpan { range: 2..3, special: Special::new(SpecialRole::Mark, "内") },
+        InlineSpan { range: 1..3, special: Special::new(SpecialRole::Link, "外") },
+    ];
+    doc.blocks[0] = Block::Paragraph(first);
+    doc.spans = vec![
+        BlockSpan { range: 2..9, special: Special::new(SpecialRole::Formula, "範囲外") },
+        BlockSpan { range: 1..3, special: Special::new(SpecialRole::Script { lang: None }, "台本") },
+    ];
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    // 1. 字の位置とページは同じ。
+    let glyphs = |l: &crate::Layout| -> Vec<Vec<(u32, Sp, Sp)>> {
+        l.pages
+            .iter()
+            .map(|p| {
+                let mut v: Vec<_> = p
+                    .all_items()
+                    .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+                    .flat_map(|r| r.glyphs.iter().map(|g| (g.id, g.x, g.y)))
+                    .collect();
+                v.sort();
+                v
+            })
+            .collect()
+    };
+    assert!(glyphs(&plain).iter().any(|p| !p.is_empty()), "PROBE: 字がない");
+    assert_eq!(glyphs(&plain), glyphs(&l));
+    assert!(plain.specials.is_empty());
+    // 3. 入れ子と交差・範囲外。
+    let crossing = l.diagnostics.iter().filter(|d| matches!(d.message, crate::Message::SpecialCrossing { .. })).count();
+    let out = l.diagnostics.iter().filter(|d| matches!(d.message, crate::Message::SpecialOutOfRange { .. })).count();
+    assert_eq!((crossing, out), (1, 1), "{:?}", l.diagnostics);
+    let summary: Vec<(&SpecialRole, &str, Option<u32>)> =
+        l.specials.iter().map(|s| (&s.role, s.key.as_str(), s.parent)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            (&SpecialRole::Link, "外", None),
+            (&SpecialRole::Mark, "内", Some(0)),
+            (&SpecialRole::Script { lang: Some("javascript".into()) }, "台本", None),
+        ]
+    );
+    // 2. 行をまたぐ節は行ごとの断片になる。内の節の断片は外の節の断片に含まれる。
+    assert!(l.specials[0].fragments.len() >= 2, "{:?}", l.specials[0].fragments);
+    assert_eq!(l.specials[1].fragments.len(), 1);
+    let (pg, inner) = l.specials[1].fragments[0];
+    assert!(
+        l.specials[0]
+            .fragments
+            .iter()
+            .any(|&(p, r)| p == pg && r.x <= inner.x && r.x + r.width >= inner.x + inner.width && r.y == inner.y)
+    );
+    assert_eq!(l.specials[2].fragments.len(), 2);
+    // 4. 字形の並びは節の境で分かれ、一番内側の節を指す。
+    let runs: Vec<&crate::GlyphRun> = l
+        .pages
+        .iter()
+        .flat_map(|p| p.all_items())
+        .filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None })
+        .collect();
+    let special_of = |t: &str| runs.iter().find(|r| r.text.contains(t)).map(|r| r.special).unwrap();
+    assert_eq!(special_of("前置き"), None);
+    assert_eq!(special_of("内側"), Some(1));
+    assert_eq!(special_of("長い"), Some(0));
+    assert_eq!(special_of("後"), None);
+    assert_eq!(special_of("二つ目"), Some(2));
+    assert!(runs.iter().all(|r| !(r.text.contains("内側") && r.text.contains("後"))));
+    // 差分。
+    assert!(l.diff(&plain).specials_changed);
+    assert!(!l.diff(&l).specials_changed);
 }

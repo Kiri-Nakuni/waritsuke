@@ -1,0 +1,207 @@
+//! 構造の節（リンク・数式・印・スクリプトなど）：本文の範囲に役割と鍵を付け、組んだ結果でその範囲の矩形を返す。
+//!
+//! 節は組版の結果を変えない（付けても外しても、字の位置と行・ページの切れ目は同じ）。コアは鍵を比べもせず、
+//! 中身（URL・数式の SVG・スクリプトなど）は使う側が鍵で引く。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::display::{Diagnostic, DiagnosticKind, Rect};
+use crate::doc::{Block, Document, Paragraph, SourceSpan};
+
+/// 構造の節の役割。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
+pub enum SpecialRole {
+    /// リンク（鍵は URL や、アンカーの名前など）。
+    Link,
+    /// 数式（鍵で数式の中身を引く）。
+    Formula,
+    /// 印（索引・注釈など、範囲を指すだけのもの）。
+    Mark,
+    /// スクリプト（鍵がスクリプトを指す。SVG の `<script>`、PDF の JavaScript など）。`lang` は言語の名前
+    /// （Markdown のコードブロックの情報文字列と同じ流儀：`javascript`、`cpp` など）。コアは解釈しない。`None` なら
+    /// 文書の既定（[`Document::script_lang`]）。組んだ結果（[`SpecialItem`]）では既定を入れる。
+    Script { lang: Option<String> },
+    /// 使う側が決める役割（名前）。
+    Custom(String),
+}
+
+/// 構造の節：役割と、中身を引く鍵。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Special {
+    pub role: SpecialRole,
+    pub key: String,
+}
+
+impl Special {
+    pub fn new(role: SpecialRole, key: impl Into<String>) -> Special {
+        Special { role, key: key.into() }
+    }
+}
+
+/// 段落の中の節：インライン要素の番号の範囲（`inlines[range]`）。端はインライン要素の境にしか置けない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineSpan {
+    pub range: Range<usize>,
+    pub special: Special,
+}
+
+/// ブロックの並びの節：ブロックの番号の範囲（`blocks[range]`）。範囲の中の段落・見出し・引用の行が節になる。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockSpan {
+    pub range: Range<usize>,
+    pub special: Special,
+}
+
+/// 組んだ節（[`crate::Layout::specials`]）。並びは原稿の順（外の節が内の節より前）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+pub struct SpecialItem {
+    pub role: SpecialRole,
+    pub key: String,
+    /// 包む節（[`crate::Layout::specials`] の番号）。一番外なら `None`。PDF の構造の木を作るのに使う。
+    pub parent: Option<u32>,
+    /// 行で分かれた断片：ページの番号と、行ごとの矩形（行の中の範囲と、行の字の大きさの枠）。ページの順。
+    pub fragments: Vec<(u32, Rect)>,
+}
+
+/// 段落一つの節（[`SpecialPlan`]）。
+struct ParaSpecials {
+    /// 包むブロックの節で一番内側のもの。
+    base: Option<u32>,
+    /// インライン要素ごとの、一番内側の段落の中の節。
+    inline: Vec<Option<u32>>,
+}
+
+/// 文書の節を確かめて番号を振ったもの。組版の間、段落（文書の中の位置）から節を引き、行ごとの断片を集める。
+pub(crate) struct SpecialPlan {
+    items: Vec<SpecialItem>,
+    /// 段落の番地で引く（段落は組版の間、文書か、組版のエンジンが作った段落に借りられたまま動かない）。
+    by_para: HashMap<*const Paragraph, ParaSpecials>,
+    /// 行ごとの断片：節の番号、ページの番号、矩形。
+    fragments: RefCell<Vec<(u32, u32, Rect)>>,
+}
+
+impl SpecialPlan {
+    /// 文書の節を確かめる。範囲が空か外れている節と、前の節と交差する節は外し、診断を足す。
+    pub fn new(doc: &Document, diagnostics: &mut Vec<Diagnostic>) -> SpecialPlan {
+        let mut plan = SpecialPlan { items: Vec::new(), by_para: HashMap::new(), fragments: RefCell::new(Vec::new()) };
+        let invalid = |s: &Special, crossing: bool, diagnostics: &mut Vec<Diagnostic>| {
+            diagnostics.push(Diagnostic {
+                kind: DiagnosticKind::Input,
+                source: SourceSpan::default(),
+                message: if crossing {
+                    crate::Message::SpecialCrossing { key: s.key.clone() }
+                } else {
+                    crate::Message::SpecialOutOfRange { key: s.key.clone() }
+                },
+            })
+        };
+        let mut blocks: Vec<&BlockSpan> = doc.spans.iter().collect();
+        blocks.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+        let mut blocks = blocks.into_iter().peekable();
+        // 開いているブロックの節（番号と終わり）。
+        let mut open: Vec<(u32, usize)> = Vec::new();
+        for (bi, b) in doc.blocks.iter().enumerate() {
+            open.retain(|&(_, end)| end > bi);
+            while let Some(s) = blocks.next_if(|s| s.range.start <= bi) {
+                if s.range.start >= s.range.end || s.range.end > doc.blocks.len() {
+                    invalid(&s.special, false, diagnostics);
+                } else if open.last().is_some_and(|&(_, end)| end < s.range.end) {
+                    invalid(&s.special, true, diagnostics);
+                } else {
+                    let id = plan.push(&s.special, open.last().map(|o| o.0), doc);
+                    open.push((id, s.range.end));
+                }
+            }
+            let base = open.last().map(|o| o.0);
+            let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
+                Block::Paragraph(p) => Box::new(std::iter::once(p)),
+                Block::Heading(h) => Box::new(h.paragraphs()),
+                Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                Block::TitlePage(t) => Box::new(t.paragraphs()),
+                _ => Box::new(std::iter::empty()),
+            };
+            for p in paragraphs {
+                let mut spans: Vec<&InlineSpan> = p.spans.iter().collect();
+                spans.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+                let mut inline = vec![None; p.inlines.len()];
+                let mut inner: Vec<(u32, usize)> = Vec::new();
+                for s in spans {
+                    inner.retain(|&(_, end)| end > s.range.start);
+                    if s.range.start >= s.range.end || s.range.end > p.inlines.len() {
+                        invalid(&s.special, false, diagnostics);
+                    } else if inner.last().is_some_and(|&(_, end)| end < s.range.end) {
+                        invalid(&s.special, true, diagnostics);
+                    } else {
+                        let id = plan.push(&s.special, inner.last().map(|o| o.0).or(base), doc);
+                        inline[s.range.clone()].fill(Some(id));
+                        inner.push((id, s.range.end));
+                    }
+                }
+                plan.by_para.insert(p as *const Paragraph, ParaSpecials { base, inline });
+            }
+        }
+        plan
+    }
+
+    fn push(&mut self, s: &Special, parent: Option<u32>, doc: &Document) -> u32 {
+        let role = match &s.role {
+            SpecialRole::Script { lang: None } => SpecialRole::Script { lang: doc.script_lang.clone() },
+            r => r.clone(),
+        };
+        self.items.push(SpecialItem { role, key: s.key.clone(), parent, fragments: Vec::new() });
+        (self.items.len() - 1) as u32
+    }
+
+    /// 組版のエンジンが作った段落 `made`（同行見出しなど）の節を、元の段落の並び `from`（インライン要素を順に
+    /// つないだもの。`None` は元のない要素の数）から作る。
+    pub fn derive(&mut self, made: &Paragraph, from: &[Result<&Paragraph, usize>]) {
+        let mut inline = Vec::with_capacity(made.inlines.len());
+        let mut base = None;
+        for f in from {
+            match f {
+                Ok(p) => match self.by_para.get(&(*p as *const Paragraph)) {
+                    Some(s) => {
+                        base = base.or(s.base);
+                        inline.extend(s.inline.iter().map(|i| i.or(s.base)));
+                    }
+                    None => inline.extend(std::iter::repeat_n(None, p.inlines.len())),
+                },
+                Err(n) => inline.extend(std::iter::repeat_n(None, *n)),
+            }
+        }
+        inline.resize(made.inlines.len(), None);
+        self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline });
+    }
+
+    /// 段落 `p` のインライン要素 `inline` の一番内側の節。
+    pub fn of(&self, p: &Paragraph, inline: u32) -> Option<u32> {
+        let s = self.by_para.get(&(p as *const Paragraph))?;
+        s.inline.get(inline as usize).copied().flatten().or(s.base)
+    }
+
+    /// 節 `id` と、それを包む節。
+    pub fn with_ancestors(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors(Some(id), |&i| self.items[i as usize].parent)
+    }
+
+    /// 行の断片を足す。
+    pub fn add_fragment(&self, id: u32, page: usize, rect: Rect) {
+        self.fragments.borrow_mut().push((id, page as u32, rect));
+    }
+
+    /// 断片をページの順に節へ入れて、組んだ節の並びを返す。
+    pub fn finish(self) -> Vec<SpecialItem> {
+        let mut items = self.items;
+        let mut fragments = self.fragments.into_inner();
+        fragments.sort_by_key(|f| f.1);
+        for (id, page, rect) in fragments {
+            items[id as usize].fragments.push((page, rect));
+        }
+        items
+    }
+}
