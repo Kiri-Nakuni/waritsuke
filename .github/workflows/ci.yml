@@ -23,17 +23,22 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # 宣言した最低の Rust（Cargo.toml の rust-version）でビルドできるか。Qt の層は除く。
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo build -p waritsuke-core -p waritsuke-texlike -p waritsuke-svg --all-targets
+
   test:
     name: test (${{ matrix.os }}, Qt ${{ matrix.qt }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Qt 6 の最も古い保守中の LTS と最新の版（§4）。Windows・macOS は最新だけ。
-          - { os: ubuntu-latest, qt: "6.8.*" }
-          - { os: ubuntu-latest, qt: "6.10.*" }
-          - { os: windows-latest, qt: "6.10.*" }
-          - { os: macos-latest, qt: "6.10.*" }
+        # Qt 6 の最も古い保守中の LTS と最新の版（§4）。Windows・macOS は最新だけで、PR とタグのときだけ走らせる
+        # （ブランチへの push では Linux だけ）。
+        include: ${{ fromJSON((github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')) && '[{"os":"ubuntu-latest","qt":"6.8.*"},{"os":"ubuntu-latest","qt":"6.10.*"},{"os":"windows-latest","qt":"6.10.*"},{"os":"macos-latest","qt":"6.10.*"}]' || '[{"os":"ubuntu-latest","qt":"6.8.*"},{"os":"ubuntu-latest","qt":"6.10.*"}]') }}
     runs-on: ${{ matrix.os }}
     env:
       # macOS（arm64）の新しい clang では、Qt の qyieldcpu.h が __yield を宣言なしで使って失敗する。宣言のある
@@ -68,6 +73,8 @@ jobs:
           echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
       - run: cargo test --workspace
       - run: cargo test -p waritsuke-core --features serde
+      - run: cargo test -p waritsuke-core --features cache
+      - run: cargo test -p waritsuke-core --features serde,cache
 
   clippy:
     # コードに OS・Qt の版で分かれる所（cfg）がないので、一つの経路で足りる。

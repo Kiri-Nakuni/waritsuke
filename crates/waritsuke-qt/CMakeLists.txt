@@ -1,6 +1,6 @@
 # C++（Qt 6・CMake）から Waritsuke の Qt の層を使うための入口。
 #
-#   find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+#   find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Svg)
 #   add_subdirectory(<waritsuke>/crates/waritsuke-qt waritsuke)
 #   target_link_libraries(app PRIVATE Waritsuke::Qt)
 #
@@ -14,7 +14,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(NOT TARGET Qt6::Core)
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Svg)
 endif()
 
 find_package(CxxQt QUIET)
@@ -35,7 +35,7 @@ cxx_qt_import_crate(
     CRATES waritsuke-qt
     CRATE_TYPES staticlib
     CXX_QT_EXPORT_DIR "${_waritsuke_export}"
-    QT_MODULES Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets
+    QT_MODULES Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets Qt6::Svg
 )
 # CMake の側の名前は `waritsuke_qt`（ライブラリの名前）だが、cxx-qt-build はパッケージの名前（`waritsuke-qt`）で
 # 書き出すクレートを決め、`crates/waritsuke-qt/` に書き出す。cxx-qt-cmake が読む `crates/waritsuke_qt/` へ写す。

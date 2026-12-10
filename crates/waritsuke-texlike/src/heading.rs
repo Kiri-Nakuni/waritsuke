@@ -137,7 +137,7 @@ impl HeadingSpec {
                         None => (key, false),
                     };
                     let mut d = StyleDelta::default();
-                    if !d.read(face_key, value, StyleKeys::FaceOnly)? {
+                    if !d.read(face_key, value, StyleKeys::FaceOnly, &Default::default())? {
                         return Err(format!("見出しの知らないキー：`{key}`"));
                     }
                     let face = if sub { &mut self.subface } else { &mut self.face };
@@ -228,7 +228,11 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         size: Scaled(65536 * [14, 12, 10][k] / 9),
         lines: [5, 3, 2][k],
         span: HeadingSpan::Column,
-        style: ParagraphStyle { align, start_indent, ..ParagraphStyle::default() },
+        style: {
+            let mut s = ParagraphStyle::default();
+            (s.align, s.start_indent) = (align, start_indent);
+            s
+        },
         face: StyleDelta::default(),
         subsize: None,
         subindent: Length::Zw(Scaled(65536 * 2)),

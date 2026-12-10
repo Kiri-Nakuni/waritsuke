@@ -1,3 +1,4 @@
+#include <QtCore/QSaveFile>
 #include "waritsuke-qt/cpp/editor.h"
 
 #include <QtCore/QDir>
@@ -48,36 +49,6 @@ font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyre
 
 // 画像に描くときの解像度（dpi）。
 constexpr double IMAGE_DPI = 300.0;
-
-// 原稿の `line` 行目（0 始まり）が、本文の何番目の段落か。空行・フロントマターなら -1。
-// 段落は空行で区切る（テスト用の記法と同じ）。
-int paragraph_at(const QString& text, int line)
-{
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    int k = 0;
-    // フロントマター（先頭の `---` から次の `---` まで）を飛ばす。
-    if (!lines.isEmpty() && lines[0].trimmed() == QLatin1String("---")) {
-        k = 1;
-        while (k < lines.size() && lines[k].trimmed() != QLatin1String("---")) {
-            ++k;
-        }
-        ++k;
-    }
-    if (line < k) {
-        return -1;
-    }
-    int index = -1;
-    bool inside = false;
-    for (int i = k; i <= line && i < lines.size(); ++i) {
-        if (lines[i].trimmed().isEmpty()) {
-            inside = false;
-        } else if (!inside) {
-            ++index;
-            inside = true;
-        }
-    }
-    return inside ? index : -1;
-}
 
 class EditorWindow : public QMainWindow {
 public:
@@ -154,7 +125,7 @@ public:
         });
         QObject::connect(m_edit, &QPlainTextEdit::cursorPositionChanged, this, [this] {
             const int line = m_edit->textCursor().blockNumber();
-            const int block = paragraph_at(m_edit->toPlainText(), line);
+            const int block = m_document->paragraphAt(m_edit->toPlainText(), line);
             if (block != m_document->getFocusBlock()) {
                 m_document->setFocusBlock(block);
             }
@@ -237,12 +208,13 @@ private:
                 return false;
             }
         }
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        // 一時ファイルに書き、全部書けたときだけ置き換える（途中で失敗しても元の原稿を壊さない）。
+        QSaveFile file(path);
+        const QByteArray bytes = m_edit->toPlainText().toUtf8();
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text) || file.write(bytes) != bytes.size() || !file.commit()) {
             QMessageBox::warning(this, QStringLiteral("保存できない"), path + QStringLiteral("：") + file.errorString());
             return false;
         }
-        file.write(m_edit->toPlainText().toUtf8());
         setPath(path);
         setWindowModified(false);
         return true;

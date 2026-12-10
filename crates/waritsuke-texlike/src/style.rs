@@ -3,7 +3,11 @@
 //! 命令は、段落の既定の書体（本文なら主の書体、見出しなら階層の書体）からの差分（[`StyleDelta`]）を重ねて
 //! いき、段落の終わりに既定の書体に当てて組版の書体（[`InlineStyle`]）にする。
 
-use waritsuke_core::{FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp};
+use waritsuke_core::{
+    Color, Fill, FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp, Stroke,
+};
+
+use crate::color::ColorTable;
 
 use crate::dimen::{parse_length, parse_scaled};
 
@@ -21,6 +25,15 @@ pub(crate) struct StyleDelta {
     /// 傍線・打ち消し線（`Some(None)` は引かない）。
     side_line: Option<Option<LineStyle>>,
     strike: Option<Option<LineStyle>>,
+    /// 字の塗りの色と不透明度。
+    color: Option<Color>,
+    opacity: Option<Scaled>,
+    /// 字の輪郭の線の色・太さ・不透明度（`stroke=none` は `Some(None)`）。
+    stroke: Option<Option<Color>>,
+    stroke_width: Option<Length>,
+    stroke_opacity: Option<Scaled>,
+    /// 背景のベタ塗り（`background=none` は `Some(None)`）。
+    background: Option<Option<Color>>,
 }
 
 /// どのキーを読むか。見出しの引数では、大きさ（`size`）は見出しの字の大きさを表し、位置は動かせない。
@@ -35,13 +48,19 @@ impl StyleDelta {
     /// `weight`（`100`〜`900`、`regular`、`bold`）、`width`（`50`〜`200`。100 が普通の幅）、`shape`
     /// （`upright`・`italic`・`oblique`）、`size`（今の大きさに掛ける比）、`raise`（行と直角の方向に動かす量。
     /// 横組では上、縦組では右が正。今の量に足す）、`sideline`・`strike`（傍線・打ち消し線：`solid`・`wavy`・`none`）。
-    pub fn parse(arg: &str, keys: StyleKeys) -> Result<StyleDelta, String> {
+    ///
+    /// 色のキー：`color`・`stroke`・`background`（色の式。[`crate::color`]。コンマを含む値は `"rgb:1,0,0"` のように
+    /// 引用符で囲む。`stroke`・`background` は `none` で消す）、`opacity`・`strokeopacity`（0〜1）、`strokewidth`
+    /// （長さ。既定は 0.03em）。
+    pub fn parse(arg: &str, keys: StyleKeys, colors: &ColorTable) -> Result<StyleDelta, String> {
         let mut d = StyleDelta::default();
-        for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for item in split_items(arg) {
             let Some((key, value)) = item.split_once('=') else {
                 return Err(format!("`キー=値` の形でない：`{item}`"));
             };
-            if !d.read(key.trim(), value.trim(), keys)? {
+            let value = value.trim();
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            if !d.read(key.trim(), value, keys, colors)? {
                 return Err(format!("知らないキー：`{}`", key.trim()));
             }
         }
@@ -49,7 +68,16 @@ impl StyleDelta {
     }
 
     /// 書体のキー一つを読む。書体のキーでなければ `false`。
-    pub fn read(&mut self, key: &str, value: &str, keys: StyleKeys) -> Result<bool, String> {
+    pub fn read(&mut self, key: &str, value: &str, keys: StyleKeys, colors: &ColorTable) -> Result<bool, String> {
+        let opacity = || {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (0.0..=1.0).contains(v))
+                .map(|v| Scaled((v * 65536.0).round() as i32))
+                .ok_or_else(|| format!("`{key}` は 0〜1：`{value}`"))
+        };
+        let maybe_color = || if value == "none" { Ok(None) } else { colors.parse(value).map(Some) };
         let number = |lo: u16, hi: u16| {
             value
                 .parse::<u16>()
@@ -90,9 +118,25 @@ impl StyleDelta {
                     self.strike = Some(line);
                 }
             }
+            "color" if keys == StyleKeys::All => self.color = Some(colors.parse(value)?),
+            "opacity" if keys == StyleKeys::All => self.opacity = Some(opacity()?),
+            "stroke" if keys == StyleKeys::All => self.stroke = Some(maybe_color()?),
+            "strokewidth" if keys == StyleKeys::All => self.stroke_width = Some(parse_length(value)?),
+            "strokeopacity" if keys == StyleKeys::All => self.stroke_opacity = Some(opacity()?),
+            "background" if keys == StyleKeys::All => self.background = Some(maybe_color()?),
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// 字の塗りの色だけの差分（`\textcolor`）。
+    pub fn color(color: Color) -> StyleDelta {
+        StyleDelta { color: Some(color), ..StyleDelta::default() }
+    }
+
+    /// 背景のベタ塗りだけの差分（`\colorbox`）。
+    pub fn background(color: Color) -> StyleDelta {
+        StyleDelta { background: Some(Some(color)), ..StyleDelta::default() }
     }
 
     /// 略記の命令（`\textbf` など）の差分。略記でなければ `None`。`\textsf`・`\texttt`・`\textgt` はファミリー
@@ -136,6 +180,12 @@ impl StyleDelta {
             no_break: self.no_break || inner.no_break,
             side_line: inner.side_line.or(self.side_line),
             strike: inner.strike.or(self.strike),
+            color: inner.color.clone().or_else(|| self.color.clone()),
+            opacity: inner.opacity.or(self.opacity),
+            stroke: inner.stroke.clone().or_else(|| self.stroke.clone()),
+            stroke_width: inner.stroke_width.or(self.stroke_width),
+            stroke_opacity: inner.stroke_opacity.or(self.stroke_opacity),
+            background: inner.background.clone().or_else(|| self.background.clone()),
         })
     }
 
@@ -146,19 +196,65 @@ impl StyleDelta {
 
     /// 既定の書体 `base` に当てる。
     pub fn apply(&self, base: &InlineStyle) -> InlineStyle {
-        InlineStyle {
-            family: self.family.clone().unwrap_or_else(|| base.family.clone()),
-            weight: self.weight.unwrap_or(base.weight),
-            width: self.width.unwrap_or(base.width),
-            shape: self.shape.unwrap_or(base.shape),
-            size: self.size.map_or(base.size, |s| mul(base.size, s)),
-            // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
-            raise: self.raise.unwrap_or(base.raise),
-            no_break: self.no_break || base.no_break,
-            side_line: self.side_line.unwrap_or(base.side_line),
-            strike: self.strike.unwrap_or(base.strike),
+        let mut s = base.clone();
+        if let Some(family) = &self.family {
+            s.family = family.clone();
+        }
+        s.weight = self.weight.unwrap_or(base.weight);
+        s.width = self.width.unwrap_or(base.width);
+        s.shape = self.shape.unwrap_or(base.shape);
+        s.size = self.size.map_or(base.size, |k| mul(base.size, k));
+        // 段落の既定の書体は位置を動かさない（見出しの書体に `raise` はない）。
+        s.raise = self.raise.unwrap_or(base.raise);
+        s.no_break = self.no_break || base.no_break;
+        s.side_line = self.side_line.unwrap_or(base.side_line);
+        s.strike = self.strike.unwrap_or(base.strike);
+        if self.color.is_some() || self.opacity.is_some() {
+            let color = self.color.clone().or_else(|| base.fill.as_ref().map(|f| f.color.clone()));
+            let mut fill = Fill::new(color.unwrap_or(Color::BLACK));
+            fill.alpha = self.opacity.or(base.fill.as_ref().map(|f| f.alpha)).unwrap_or(Scaled::ONE);
+            s.fill = Some(fill);
+        }
+        match &self.stroke {
+            Some(None) => s.stroke = None,
+            Some(Some(c)) => {
+                let mut st = Stroke::new(c.clone(), self.stroke_width.unwrap_or(DEFAULT_STROKE_WIDTH));
+                st.alpha = self.stroke_opacity.unwrap_or(Scaled::ONE);
+                s.stroke = Some(st);
+            }
+            None => {
+                if let Some(st) = &mut s.stroke {
+                    st.width = self.stroke_width.unwrap_or(st.width);
+                    st.alpha = self.stroke_opacity.unwrap_or(st.alpha);
+                }
+            }
+        }
+        if let Some(b) = &self.background {
+            s.background = b.clone().map(Fill::new);
+        }
+        s
+    }
+}
+
+/// 輪郭の線の太さの既定（contour パッケージの `\\contourlength` の既定）。
+const DEFAULT_STROKE_WIDTH: Length = Length::Em(Scaled(65536 * 3 / 100));
+
+/// `キー=値` の列をコンマで分ける（引用符の中のコンマでは分けない）。
+fn split_items(arg: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (k, c) in arg.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                out.push(&arg[start..k]);
+                start = k + 1;
+            }
+            _ => {}
         }
     }
+    out.push(&arg[start..]);
+    out.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect()
 }
 
 fn mul(a: Scaled, b: Scaled) -> Scaled {

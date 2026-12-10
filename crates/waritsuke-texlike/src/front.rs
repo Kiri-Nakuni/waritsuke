@@ -6,10 +6,10 @@
 use crate::Lang;
 use waritsuke_core::{
     Align, Binding, BracketOverhang, Columns, Direction, FamilyLink, FolioMark, FolioOrder, FolioPosition, FolioStyle,
-    GroupRubySpacing, HeadingLineGap, HeadingRules, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing,
-    MarkPlacement, NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize,
-    ParallelArea, Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, RubyRules, Rules, Scaled, Script,
-    SidenoteSide, SourceSpan, Sp, TcyFit,
+    GroupRubySpacing, HeadingLineGap, JukugoMethod, KinsokuLevel, Length, LineBreaking, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, Pagination, PaperSize, ParallelArea,
+    Reduction, RubyLineEdge, RubyOverhang, RubyPosition, RubyReach, Rules, Scaled, Script, SidenoteSide, SourceSpan,
+    Sp, TcyFit,
 };
 
 use crate::ParseError;
@@ -38,6 +38,10 @@ pub(crate) struct FrontMatter {
     pub fallback: Vec<RuleSpec>,
     pub faces: Vec<FaceSpec>,
     pub links: Vec<FamilyLink>,
+    /// ページの地の色（`pagecolor`）。
+    pub page_color: Option<waritsuke_core::Color>,
+    /// スクリプトの節の既定の言語の名前（`scriptlang`）。
+    pub script_lang: Option<String>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -116,11 +120,17 @@ struct Raw {
     fallback: Option<Vec<RuleSpec>>,
     faces: Vec<FaceSpec>,
     links: Vec<FamilyLink>,
+    /// 定義した色（`color = 名前 値`。書いた順に、前の定義を使える）。
+    colors: crate::color::ColorTable,
+    page_color: Option<waritsuke_core::Color>,
+    script_lang: Option<String>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
     focus_breaking: Option<LineBreaking>,
     reduction: Option<Reduction>,
+    adjust: Option<waritsuke_core::LineAdjust>,
+    restore_iteration: Option<bool>,
     ruby_position: Option<RubyPosition>,
     ruby_katakana: Option<bool>,
     jukugo: Option<JukugoMethod>,
@@ -226,6 +236,39 @@ fn set_once<T>(slot: &mut Option<T>, v: T, dup: impl FnOnce() -> String) -> Resu
 }
 
 impl Raw {
+    /// 組版の規則。書いていないものは `Rules::default()` のまま。
+    fn rules(&self) -> Rules {
+        let mut r = Rules::default();
+        r.kinsoku = self.kinsoku.unwrap_or_default();
+        r.indent = self.indent.unwrap_or(r.indent);
+        r.hanging = self.hanging.unwrap_or(false);
+        r.reduction = self.reduction.unwrap_or_default();
+        r.adjust = self.adjust.unwrap_or_default();
+        r.restore_iteration_mark = self.restore_iteration.unwrap_or(false);
+        let ruby = &mut r.ruby;
+        ruby.position = self.ruby_position.unwrap_or_default();
+        ruby.overhang_katakana = self.ruby_katakana.unwrap_or(true);
+        ruby.jukugo = self.jukugo.unwrap_or_default();
+        ruby.overhang = self.ruby_overhang.unwrap_or_default();
+        ruby.opening_bracket = self.ruby_bracket.unwrap_or_default();
+        ruby.jukugo_reach = self.jukugo_reach.unwrap_or_default();
+        ruby.group = self.group_ruby.unwrap_or_default();
+        ruby.group_end_limit = self.group_ruby_ends.unwrap_or_default();
+        ruby.line_edge = self.ruby_line_edge.unwrap_or_default();
+        r.tatechuyoko = self.tcy.unwrap_or_default();
+        r.widow = self.widow.unwrap_or(0);
+        r.figure_lines = self
+            .figure_lines
+            .filter(|&n| n > 0)
+            .map(|lines| waritsuke_core::FigureLines { lines, penalty: self.figure_lines_penalty.unwrap_or(3000) });
+        r.hyphenate = self.hyphenate.unwrap_or(true);
+        r.warichu_gap = self.warichu_gap.flatten();
+        r.connect_dashes = self.connect_dashes.unwrap_or(r.connect_dashes);
+        r.heading.line_gap = self.heading_gap.unwrap_or_default();
+        r.heading.keep_at_even_page_end = self.heading_even_end.unwrap_or(r.heading.keep_at_even_page_end);
+        r
+    }
+
     fn read_line(&mut self, start: usize, line: &str) -> Result<(), ParseError> {
         let err = |msg: String| ParseError::new(start, start + line.len(), msg);
         let content = line.split_once('#').map_or(line, |(c, _)| c).trim();
@@ -260,8 +303,20 @@ impl Raw {
             "mode" => {
                 put(&mut self.paged, choose(key, value, &[("paged", true), ("unpaged", false)]).map_err(&err)?, dup)
             }
-            "fontsize" => put(&mut self.font_size, abs(value)?, dup),
-            "jafontscale" => put(&mut self.ja_font_scale, parse_scaled(value).map_err(&err)?, dup),
+            "fontsize" => {
+                let v = abs(value)?;
+                if v <= Sp::ZERO {
+                    return Err(err(format!("`fontsize` は正の長さ：`{value}`")));
+                }
+                put(&mut self.font_size, v, dup)
+            }
+            "jafontscale" => {
+                let v = parse_scaled(value).map_err(&err)?;
+                if v.0 <= 0 {
+                    return Err(err(format!("`jafontscale` は正の数：`{value}`")));
+                }
+                put(&mut self.ja_font_scale, v, dup)
+            }
             "jafontsize" => Err(err("`jafontsize` は参照のみ（`fontsize` × `jafontscale`）で、指定できない".into())),
             "paper" => {
                 let mut it = value.split_whitespace();
@@ -349,6 +404,19 @@ impl Raw {
                 put(&mut self.kinsoku, level, dup)
             }
             "indent" => put(&mut self.indent, parse_length(value).map_err(&err)?, dup),
+            "adjust" => put(
+                &mut self.adjust,
+                choose(
+                    key,
+                    value,
+                    &[
+                        ("pushin", waritsuke_core::LineAdjust::PushInFirst),
+                        ("pushout", waritsuke_core::LineAdjust::PushOutOnly),
+                    ],
+                )
+                .map_err(&err)?,
+                dup,
+            ),
             "reduction" => {
                 let m = match value {
                     "jlreq" => Reduction::Jlreq,
@@ -381,6 +449,11 @@ impl Raw {
             "hanging" => {
                 put(&mut self.hanging, choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?, dup)
             }
+            "restoreiteration" => put(
+                &mut self.restore_iteration,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
+                dup,
+            ),
             "rubyposition" => put(
                 &mut self.ruby_position,
                 choose(key, value, &[("naka", RubyPosition::Naka), ("kata", RubyPosition::Kata)]).map_err(&err)?,
@@ -497,6 +570,20 @@ impl Raw {
                 self.faces.push(parse_face(raw).map_err(&err)?);
                 Ok(())
             }
+            // 色の定義は一行に一つ：`color = 名前 値`（値は色の式か `色空間:値`）。
+            "color" => {
+                let (name, expr) = value
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| err(format!("`color` は `名前 値`：`{value}`")))?;
+                let color = self.colors.parse(expr).map_err(&err)?;
+                self.colors.define(name.trim(), color);
+                Ok(())
+            }
+            "pagecolor" => {
+                let color = self.colors.parse(value).map_err(&err)?;
+                put(&mut self.page_color, color, dup)
+            }
+            "scriptlang" => put(&mut self.script_lang, value.to_owned(), dup),
             "facelink" => {
                 let link = parse_link(raw).map_err(&err)?;
                 if self.links.iter().any(|l| l.family == link.family && l.script == link.script) {
@@ -521,6 +608,7 @@ impl Raw {
 
     /// 既定値を補う。必須の値がなければ `errors` に足し、その値には仮の値を入れる（戻り値は `errors` が空のときだけ使う）。
     fn finish(self, span: SourceSpan, errors: &mut Vec<ParseError>) -> FrontMatter {
+        let rules = self.rules();
         let mut report = |message: String| errors.push(ParseError { span, message });
         let chars_per_line = required(self.chars, "chars", &mut report);
         let mut font = |v: Option<FontSpec>, name: &str| {
@@ -546,32 +634,27 @@ impl Raw {
         let mode = if self.paged.unwrap_or(true) {
             let default = Pagination::for_direction(direction);
             let first_page = self.first_page.unwrap_or(default.first_page);
-            let folio = Numbering {
-                start: self.folio_start.unwrap_or(first_page),
-                style: self.folio_style.unwrap_or(default.folio.style),
-                order: self.folio_order.unwrap_or_default(),
-            };
+            let mut folio = Numbering::default();
+            folio.start = self.folio_start.unwrap_or(first_page);
+            folio.style = self.folio_style.unwrap_or(default.folio.style);
+            folio.order = self.folio_order.unwrap_or_default();
             // 逆ノンブル：書き方は同じで、増え方を逆にする。
-            let reverse = Numbering {
-                start: self.rev_folio_start.unwrap_or(0),
-                order: match folio.order {
-                    FolioOrder::Ascending => FolioOrder::Descending,
-                    FolioOrder::Descending => FolioOrder::Ascending,
-                },
-                ..folio
+            let mut reverse = folio;
+            reverse.start = self.rev_folio_start.unwrap_or(0);
+            reverse.order = match folio.order {
+                FolioOrder::Ascending => FolioOrder::Descending,
+                FolioOrder::Descending => FolioOrder::Ascending,
             };
             if self.rev_folio_positions.is_some() != self.rev_folio_start.is_some() {
                 report("`revfoliopos` と `revfoliostart` は両方を指定する".into());
             }
             let mark = |position, numbering| {
-                let d = FolioMark::new(position);
-                FolioMark {
-                    size: self.folio_size.unwrap_or(d.size),
-                    distance: self.folio_distance.or(d.distance),
-                    indent: self.folio_indent.unwrap_or(d.indent),
-                    numbering,
-                    ..d
-                }
+                let mut m = FolioMark::new(position);
+                m.size = self.folio_size.unwrap_or(m.size);
+                m.distance = self.folio_distance.or(m.distance);
+                m.indent = self.folio_indent.unwrap_or(m.indent);
+                m.numbering = numbering;
+                m
             };
             let folio_marks = (self.folio_positions.iter().flatten().map(|&p| mark(p, None)))
                 .chain(self.rev_folio_positions.iter().flatten().map(|&p| mark(p, Some(reverse))))
@@ -581,11 +664,11 @@ impl Raw {
                 lines_per_page: required(self.lines, "lines", &mut report),
                 head: required(self.head, "head", &mut report),
                 gutter: required(self.gutter, "gutter", &mut report),
-                pagination: Pagination {
-                    binding: self.binding.unwrap_or(default.binding),
-                    first_page,
-                    folio,
-                    folio_marks,
+                pagination: {
+                    let mut p = default;
+                    p.binding = self.binding.unwrap_or(p.binding);
+                    (p.first_page, p.folio, p.folio_marks) = (first_page, folio, folio_marks);
+                    p
                 },
                 columns: Columns {
                     count: self.columns.unwrap_or(1),
@@ -627,38 +710,7 @@ impl Raw {
             mode,
             chars_per_line,
             line_spacing,
-            rules: Rules {
-                kinsoku: self.kinsoku.unwrap_or_default(),
-                indent: self.indent.unwrap_or(Rules::default().indent),
-                hanging: self.hanging.unwrap_or(false),
-                reduction: self.reduction.unwrap_or_default(),
-                ruby: RubyRules {
-                    position: self.ruby_position.unwrap_or_default(),
-                    overhang_katakana: self.ruby_katakana.unwrap_or(true),
-                    jukugo: self.jukugo.unwrap_or_default(),
-                    overhang: self.ruby_overhang.unwrap_or_default(),
-                    opening_bracket: self.ruby_bracket.unwrap_or_default(),
-                    jukugo_reach: self.jukugo_reach.unwrap_or_default(),
-                    group: self.group_ruby.unwrap_or_default(),
-                    group_end_limit: self.group_ruby_ends.unwrap_or_default(),
-                    line_edge: self.ruby_line_edge.unwrap_or_default(),
-                },
-                tatechuyoko: self.tcy.unwrap_or_default(),
-                widow: self.widow.unwrap_or(0),
-                figure_lines: self.figure_lines.filter(|&n| n > 0).map(|lines| waritsuke_core::FigureLines {
-                    lines,
-                    penalty: self.figure_lines_penalty.unwrap_or(3000),
-                }),
-                hyphenate: self.hyphenate.unwrap_or(true),
-                warichu_gap: self.warichu_gap.flatten(),
-                connect_dashes: self.connect_dashes.unwrap_or(Rules::default().connect_dashes),
-                heading: HeadingRules {
-                    line_gap: self.heading_gap.unwrap_or_default(),
-                    keep_at_even_page_end: self
-                        .heading_even_end
-                        .unwrap_or(HeadingRules::default().keep_at_even_page_end),
-                },
-            },
+            rules,
             focus_breaking: self.focus_breaking.unwrap_or_default(),
             notes: {
                 let mut notes = NoteSettings::for_direction(direction);
@@ -689,7 +741,10 @@ impl Raw {
                 }
                 links
             },
+            page_color: self.page_color,
+            script_lang: self.script_lang,
             body: BodyDefaults {
+                colors: self.colors,
                 align: self.align.unwrap_or_default(),
                 headings: {
                     let mut levels = HeadingLevels::new(direction);

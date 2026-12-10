@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub struct FontId(u128);
 
 /// 32 桁の 16 進の文字列にする（JavaScript の数で 128 ビットを表せないため）。
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "cache"))]
 impl serde::Serialize for FontId {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&format!("{:032x}", self.0))

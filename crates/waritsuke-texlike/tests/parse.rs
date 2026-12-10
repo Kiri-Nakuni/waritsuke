@@ -1,9 +1,9 @@
 //! テスト用の記法の解析のテスト。
 
 use waritsuke_core::{
-    Binding, Block, Columns, Direction, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle, InlineKind, Length,
-    LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind, RubyPair, RubyPosition,
-    Scaled, Sp, TcyPart,
+    Binding, Block, Columns, Direction, DiscPart, Document, FolioMark, FolioOrder, FolioPosition, FolioStyle,
+    InlineKind, Length, LineBreaking, LineSpacing, Numbering, PageMode, Pagination, PaperSize, Ruby, RubyKind,
+    RubyPair, RubyPosition, Scaled, Sp, TcyPart,
 };
 use waritsuke_texlike::{FontSpec, Lang, ParseError, parse};
 
@@ -72,13 +72,20 @@ fn front_matter_full() {
             lines_per_page: 16,
             head: Sp(2797019),   // TeX: 15mm
             gutter: Sp(2237615), // TeX: 12mm
-            pagination: Pagination {
-                binding: Binding::Right,
-                first_page: 2,
-                folio: Numbering { start: 2, style: FolioStyle::Kanji, order: FolioOrder::Descending },
-                folio_marks: [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
-                    .map(|p| FolioMark { size: Scaled(52429), indent: Length::Zw(Scaled::ONE), ..FolioMark::new(p) })
-                    .to_vec(),
+            pagination: {
+                let mut p = Pagination::for_direction(waritsuke_core::Direction::Tate);
+                p.binding = Binding::Right;
+                p.first_page = 2;
+                p.folio = numbering(2, FolioStyle::Kanji, FolioOrder::Descending);
+                p.folio_marks = [FolioPosition::ForeEdgeSideBottom, FolioPosition::GutterBottom]
+                    .map(|p| {
+                        let mut m = FolioMark::new(p);
+                        m.size = Scaled(52429);
+                        m.indent = Length::Zw(Scaled::ONE);
+                        m
+                    })
+                    .to_vec();
+                p
             },
             columns: Columns { count: 2, gap: Length::Zw(Scaled(65536 * 3 / 2)), balance: true },
         }
@@ -309,6 +316,32 @@ fn v040_commands() {
         body(r"\jidori{5zw}{目次}"),
         vec![vec![InlineKind::Jidori { text: "目次".into(), width: Length::Zw(Scaled(5 * 65536)) }]]
     );
+    assert_eq!(
+        body(r"佐\disc{}{佐}{々}木"),
+        vec![vec![
+            t("佐"),
+            InlineKind::Discretionary {
+                pre: vec![],
+                post: DiscPart::from_text("佐"),
+                nobreak: "々".into(),
+                penalty: None
+            },
+            t("木"),
+        ]]
+    );
+    assert_eq!(
+        body(r"a\disc[penalty=200]{k-}{k}{ck}b"),
+        vec![vec![
+            t("a"),
+            InlineKind::Discretionary {
+                pre: DiscPart::from_text("k-"),
+                post: DiscPart::from_text("k"),
+                nobreak: "ck".into(),
+                penalty: Some(200)
+            },
+            t("b"),
+        ]]
+    );
     let d = doc(&format!("{FRONT}\\para{{align=center, start=2zw, first=-1zw}}見出し\n\n本文"));
     let styles: Vec<ParagraphStyle> = d.blocks.iter().filter_map(paragraph).map(|p| p.style).collect();
     assert_eq!(styles[0].align, Align::Center);
@@ -320,6 +353,10 @@ fn v040_commands() {
         r"\kenten[ab]{x}",
         r"\jidori{5}{x}",
         r"\jidori{5zw}{}",
+        r"\disc{a b}{}{}",
+        r"\disc{}{}",
+        r"\disc[penalty=-1]{}{}{}",
+        r"\disc[foo=1]{}{}{}",
         r"\para{align=left}",
         r"\para{foo=1}",
         r"\para{align}",
@@ -374,9 +411,12 @@ fn v04x_options() {
     assert_eq!(r.warichu_gap, Some(Length::Zw(Scaled(32768))));
     let src = FRONT.replace("---\nchars", "---\nwarichugap = none\nchars");
     assert_eq!(doc(&format!("{src}本文")).settings.rules.warichu_gap, None);
+    let src = FRONT.replace("---\nchars", "---\nrestoreiteration = true\nchars");
+    assert!(doc(&format!("{src}本文")).settings.rules.restore_iteration_mark);
     // 既定は JLReq の原則。
     let r = doc(&format!("{FRONT}本文")).settings.rules;
     assert_eq!(r.ruby, waritsuke_core::RubyRules::default());
+    assert!(!r.restore_iteration_mark);
 }
 
 /// 空き行：`\blankline`・`\blankline[n]`、段落のないところの `\par`（`\par\par` の二つ目）。続く空き行は一つにまとめる。
@@ -573,10 +613,7 @@ fn reverse_folio() {
     let PageMode::Paged { pagination, .. } = doc(front).settings.page.mode else { panic!() };
     assert_eq!(pagination.folio_marks.len(), 2);
     assert_eq!(pagination.folio_marks[0].numbering, None);
-    assert_eq!(
-        pagination.folio_marks[1].numbering,
-        Some(Numbering { start: 320, style: FolioStyle::Arabic, order: FolioOrder::Descending })
-    );
+    assert_eq!(pagination.folio_marks[1].numbering, Some(numbering(320, FolioStyle::Arabic, FolioOrder::Descending)));
     let only_pos = front.replace("revfoliostart = 320\n", "");
     assert!(parse(&only_pos).is_err());
 }
@@ -680,18 +717,22 @@ fn inline_styles() {
     let styles: Vec<(&InlineKind, &InlineStyle)> = p.inlines.iter().map(|i| (&i.kind, &i.style)).collect();
     assert_eq!(styles.len(), 5, "{styles:?}");
     assert_eq!(styles[0].1, &InlineStyle::default());
-    assert_eq!(styles[1], (&t("い"), &InlineStyle { weight: FontWeight::BOLD, ..Default::default() }));
-    assert_eq!(styles[2].1, &InlineStyle { weight: FontWeight::BOLD, shape: FontShape::Italic, ..Default::default() });
+    let style = |f: &dyn Fn(&mut InlineStyle)| {
+        let mut s = InlineStyle::default();
+        f(&mut s);
+        s
+    };
+    assert_eq!(styles[1], (&t("い"), &style(&|s| s.weight = FontWeight::BOLD)));
+    assert_eq!(styles[2].1, &style(&|s| (s.weight, s.shape) = (FontWeight::BOLD, FontShape::Italic)));
     assert_eq!(styles[3], (&t("う"), &InlineStyle::default()));
     assert!(matches!(styles[4].0, InlineKind::Ruby(_)));
     assert_eq!(
         styles[4].1,
-        &InlineStyle {
-            family: "sans".into(),
-            size: Scaled(65536 * 3 / 2),
-            raise: Length::Abs(Sp(65536)),
-            ..Default::default()
-        }
+        &style(&|s| {
+            s.family = "sans".into();
+            s.size = Scaled(65536 * 3 / 2);
+            s.raise = Length::Abs(Sp(65536));
+        })
     );
     let d = doc(&format!("{FRONT}\\textgt{{あ\\textmc{{い}}}}\\raise{{1pt}}{{\\raise{{1pt}}{{E}}}}"));
     let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
@@ -700,7 +741,7 @@ fn inline_styles() {
     assert_eq!(s[1], &InlineStyle::default());
     assert_eq!(s[2].raise, Length::Abs(Sp(2 * 65536)));
     assert!(!body_err("\\textstyle{shape=bold}{a}").is_empty());
-    assert!(!body_err("\\textstyle{color=red}{a}").is_empty());
+    assert!(!body_err("\\textstyle{color=nosuchcolor}{a}").is_empty());
 }
 
 #[test]
@@ -740,9 +781,12 @@ fn heading_levels_and_faces() {
     // 階層の既定の書体が、見出しの文字列の書体になる。中の命令はその上に重ねる。
     let h = heading("\\heading{}見出し\\textmc{本文体}");
     assert_eq!(h.lines, 4);
-    let gothic = InlineStyle { family: "gothic".into(), weight: FontWeight::BOLD, ..Default::default() };
+    let mut gothic = InlineStyle::default();
+    (gothic.family, gothic.weight) = ("gothic".into(), FontWeight::BOLD);
     assert_eq!(h.paragraph.inlines[0].style, gothic);
-    assert_eq!(h.paragraph.inlines[1].style, InlineStyle { family: String::new(), ..gothic.clone() });
+    let mut plain = gothic.clone();
+    plain.family = String::new();
+    assert_eq!(h.paragraph.inlines[1].style, plain);
     // `\heading` の引数で上書きする。
     let h = heading("\\heading{level=1, family=rm, lines=2}見出し");
     assert_eq!((h.lines, h.paragraph.inlines[0].style.family.as_str()), (2, ""));
@@ -1157,4 +1201,185 @@ fn placeref() {
     {
         assert!(parse(&format!("{FRONT}{bad}")).is_err(), "{bad}");
     }
+}
+
+/// エディタのカーソルの行から段落の番号（`Mode::Preview` の `focus`）を引く：副題のある見出しは二つ、ブロックの
+/// 外部オブジェクト・改ページは数えない。
+#[test]
+fn paragraph_of_line() {
+    let body = "\\heading{level=1}題\\subtitle{副題}\n\n一つ目の\n段落。\n\n\\blockobject[lines=2]{a.png}\n\n\\newpage\n\n二つ目。\n\n\\begin{quote}\n引用。\n\\end{quote}\n\n三つ目。\n";
+    let src = format!("{FRONT}{body}");
+    let d = doc(&src);
+    let skip = FRONT.split('\n').count() - 1;
+    let line = |n: usize| {
+        let start: usize = src.split('\n').take(skip + n).map(|l| l.len() + 1).sum();
+        let len = src.split('\n').nth(skip + n).unwrap().len();
+        d.paragraph_in(start as u32, (start + len) as u32)
+    };
+    let got: Vec<_> = (0..body.split('\n').count()).map(line).collect();
+    // 行: 見出し（副題で二つ）、空、段落 2 行、空、図、空、改ページ、空、段落、空、引用、空、段落、末尾。
+    #[rustfmt::skip]
+    let want = vec![
+        Some(0), None, Some(2), Some(2), None, None, None, None, None, Some(3), None,
+        None, Some(4), None, None, Some(5), None,
+    ];
+    assert_eq!(got, want);
+    assert_eq!(d.numbered_paragraphs().count(), 6);
+}
+
+/// 範囲外の値は panic せずに誤りにする（字の大きさが正でない、長さ・番号のあふれ）。
+#[test]
+fn out_of_range_values() {
+    let with = |key: &str| parse(&FRONT.replacen("---\n", &format!("---\n{key}\n"), 1));
+    assert!(with("fontsize = -12pt").is_err());
+    assert!(with("fontsize = 0pt").is_err());
+    assert!(with("jafontscale = -1").is_err());
+    assert!(with("fontsize = 140737488355327.99999999999999999pt").is_err());
+    let src = format!("{FRONT}\\begin{{enumerate}}[start=4294967295]\n\\item a\n\\item b\n\\end{{enumerate}}");
+    assert!(parse(&src).is_ok());
+}
+
+fn numbering(start: u32, style: FolioStyle, order: FolioOrder) -> Numbering {
+    let mut n = Numbering::default();
+    (n.start, n.style, n.order) = (start, style, order);
+    n
+}
+
+#[test]
+fn counters_in_caption() {
+    let src = format!(
+        r#"{FRONT}\counterref[format=第一章]{{fig:a}}{{chapter}}\newcounter{{fig}}[chapter]
+\blockobject[caption="\step[label=fig:a]{{fig}}\counter[format=図1]{{fig}}, 正面",captionside=before,captiongap=0.5zw]{{figure}}
+\newcounter{{chapter}}"#
+    );
+    let d = doc(&src);
+    assert_eq!(
+        d.counters,
+        [
+            waritsuke_core::CounterDef::new("fig", Some("chapter".into())),
+            waritsuke_core::CounterDef::new("chapter", None)
+        ]
+    );
+    let [Block::Paragraph(p), Block::Object(o)] = &d.blocks[..] else { panic!() };
+    assert!(
+        matches!(&p.inlines[0].kind,InlineKind::CounterRef(r) if r.label=="fig:a" && r.counter=="chapter" && r.format=="第一章")
+    );
+    let c = o.caption.as_ref().unwrap();
+    assert_eq!(c.side, waritsuke_core::CaptionSide::Before);
+    assert_eq!(c.gap, Length::Zw(Scaled(32768)));
+    let [step, number, ..] = &c.paragraph.inlines[..] else { panic!() };
+    assert!(
+        matches!(&step.kind, InlineKind::Step {counter,label} if counter=="fig" && label.as_deref()==Some("fig:a"))
+    );
+    assert!(matches!(&number.kind,InlineKind::Counter(r) if r.counter=="fig" && r.format=="図1" && r.text.is_none()));
+    assert_eq!(&src[step.source.start as usize..step.source.end as usize], r"\step[label=fig:a]{fig}");
+    assert!(matches!(&body(r"\counter{fig}")[0][0],InlineKind::Counter(r) if r.format=="1"));
+}
+
+#[test]
+fn bad_counter_commands() {
+    for cmd in [
+        r"\newcounter{}",
+        r"\newcounter{fig}[]",
+        r"\step[format=1]{fig}",
+        r"\counter[format=]{fig}",
+        r"\counterref[bad=x]{a}{fig}",
+        r"\blockobject[captionside=left]{a}",
+        r"\blockobject[captiongap=abc]{a}",
+    ] {
+        assert!(!body_err(cmd).is_empty(), "{cmd}");
+    }
+}
+
+/// 原稿の順（注・扉のキャプションを含む）はページを組む前に決まる。
+#[test]
+fn forward_reference_to_title_caption() {
+    let src = format!(
+        r#"{FRONT}\counterref[format=図1]{{front}}{{fig}}
+\endnote{{\step{{fig}}\newcounter{{fig}}}}
+
+\begin{{titlepage}}
+\blockobject[caption="\step[label=front]{{fig}}\counter{{fig}}"]{{front}}
+\end{{titlepage}}"#
+    );
+    let d = doc(&src);
+    assert_eq!(d.counters.len(), 1);
+    assert_eq!(d.numbered_paragraphs().count(), 1);
+    // この試験のフォントはダミー。組版前の解決で、参照先の診断が出ないことだけ調べる。
+    let l = waritsuke_core::Engine::new().layout(&d, waritsuke_core::Mode::Compile);
+    assert!(!l.diagnostics.iter().any(|d| d.message.to_string().contains("参照先")));
+}
+
+#[test]
+fn colors() {
+    use waritsuke_core::{Color, Fill};
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n\
+               color = brand HTML:336699\npagecolor = brand!20\n---\n\
+               \\textcolor{red}{a}\\textstyle{color=\"rgb:0,0,1\", opacity=0.5, stroke=brand}{b}\\colorbox[gray]{0.5}{c}\n\n\
+               \\pagecolor{ivory}\n\nd\n\n\\nopagecolor\n";
+    let d = doc(src);
+    let rgb = |r: i32, g: i32, b: i32| Color::Srgb { r: Scaled(r), g: Scaled(g), b: Scaled(b) };
+    let brand = rgb(13107, 26214, 39322); // HTML:336699
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    assert_eq!(p.inlines[0].style.fill, Some(Fill::new(rgb(65536, 0, 0))));
+    let b = &p.inlines[1].style;
+    assert_eq!(b.fill.as_ref().map(|f| (&f.color, f.alpha)), Some((&rgb(0, 0, 65536), Scaled(32768))));
+    let stroke = b.stroke.as_ref().unwrap();
+    assert_eq!((&stroke.color, stroke.width), (&brand, Length::Em(Scaled(65536 * 3 / 100))));
+    assert_eq!(p.inlines[2].style.background, Some(Fill::new(Color::Gray(Scaled(32768)))));
+    // フロントマターの地の色は定義した色を白と混ぜたもの。
+    assert!(matches!(d.settings.page.color.as_ref().map(|f| &f.color), Some(Color::Srgb { .. })));
+    assert!(matches!(d.blocks[1], Block::PageColor(Some(_))));
+    assert!(matches!(d.blocks.last(), Some(Block::PageColor(None))));
+}
+
+#[test]
+fn specials() {
+    use waritsuke_core::{Special, SpecialRole};
+    let front = FRONT.replacen("mode = unpaged\n", "mode = unpaged\nscriptlang = javascript\n", 1);
+    let d = doc(&format!(
+        "{front}前\\href{{https://example.com}}{{リンク\\mark[索引]{{内}}}}後\n\n\
+         \\begin{{special}}[role=script, lang=lua]{{s1}}\n一\n\n二\n\\end{{special}}\n\n\
+         \\special[role=x-note]{{k}}{{三}}"
+    ));
+    assert_eq!(d.script_lang.as_deref(), Some("javascript"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let spans: Vec<(std::ops::Range<usize>, &Special)> =
+        p.spans.iter().map(|s| (s.range.clone(), &s.special)).collect();
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!(spans[1].1, &Special::new(SpecialRole::Link, "https://example.com"));
+    assert_eq!(spans[0].1, &Special::new(SpecialRole::Mark, "索引"));
+    assert!(spans[1].0.start <= spans[0].0.start && spans[0].0.end <= spans[1].0.end);
+    assert_eq!(d.spans.len(), 1);
+    assert_eq!(d.spans[0].range, 1..3);
+    assert_eq!(d.spans[0].special.role, SpecialRole::Script { lang: Some("lua".into()) });
+    let Block::Paragraph(last) = d.blocks.last().unwrap() else { panic!() };
+    assert_eq!(last.spans[0].special.role, SpecialRole::Custom("x-note".into()));
+    // 段落をまたぐ中身と、閉じない環境は誤り。
+    assert!(!body_err("\\href{u}{a\n\nb}").is_empty());
+    assert!(!body_err("\\begin{special}[role=mark]{k}\na").is_empty());
+    assert!(!body_err("\\special[lang=js]{k}{a}").is_empty());
+    // 注の本文の中の節。
+    let d = doc(&format!("{FRONT}本文\\endnote{{注の\\href{{u}}{{リンク}}}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let note = p.inlines.iter().find_map(|i| match &i.kind {
+        waritsuke_core::InlineKind::Note(n) => Some(n),
+        _ => None,
+    });
+    assert_eq!(note.expect("注").body[0].spans[0].special, Special::new(SpecialRole::Link, "u"));
+}
+
+#[test]
+fn object_media_descent_and_disc_objects() {
+    let p = body(
+        "a\\object[media=svg, descent=0.3zw]{f.svg}b\\disc{\\object[length=1zw]{plus.svg}}{\\object{plus.svg}x}{}c",
+    );
+    let InlineKind::Object(o) = &p[0][1] else { panic!("{:?}", p[0]) };
+    assert_eq!(o.object.media.as_deref(), Some("svg"));
+    assert_eq!(o.descent, Some(Length::Zw(Scaled(19661))));
+    let InlineKind::Discretionary { pre, post, .. } = &p[0][3] else { panic!("{:?}", p[0]) };
+    assert!(matches!(pre.as_slice(), [DiscPart::Object(_)]));
+    assert!(matches!(post.as_slice(), [DiscPart::Object(_), DiscPart::Text(t)] if t == "x"));
+    assert!(!body_err("\\object[descent=1zw, wrap=around]{f}").is_empty());
+    assert!(!body_err("\\disc{\\textbf{a}}{}{}").is_empty());
 }

@@ -12,6 +12,73 @@ use crate::settings::Settings;
 pub struct Document {
     pub settings: Settings,
     pub blocks: Vec<Block>,
+    /// カウンタの宣言（順は問わない）。
+    pub counters: Vec<CounterDef>,
+    /// ブロックの並びの構造の節（[`crate::BlockSpan`]。順は問わない。入れ子にできるが、交差はできない）。
+    pub spans: Vec<crate::BlockSpan>,
+    /// スクリプトの節（[`crate::SpecialRole::Script`]）の既定の言語の名前。
+    pub script_lang: Option<String>,
+}
+
+/// カウンタの宣言。宣言のない名前は親のないカウンタとして使える。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CounterDef {
+    pub name: String,
+    /// 親の名前。親が進むと子・孫以下の値がすべて 0 に戻る。
+    /// `None` は親なし。宣言されていないカウンタも親なしで使える。
+    pub parent: Option<String>,
+}
+
+impl CounterDef {
+    pub fn new(name: impl Into<String>, parent: Option<String>) -> Self {
+        Self { name: name.into(), parent }
+    }
+}
+
+/// 現在のカウンタの値を組む書式。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CounterText {
+    pub counter: String,
+    pub format: String,
+    /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
+    pub text: Option<String>,
+}
+
+/// ラベルの位置でのカウンタの値を組む書式。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CounterRefText {
+    pub label: String,
+    pub counter: String,
+    pub format: String,
+    /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
+    pub text: Option<String>,
+}
+
+impl Document {
+    /// 段落の番号（[`crate::Mode::Preview`] の `focus`）の順に並べた段落。番号は並びの位置：ブロックの順に、段落、
+    /// 見出しの文字列と副題、引用の中の段落、扉の中の見出しと段落を一つずつ数える。後注・注の本文は数えない。
+    pub fn numbered_paragraphs(&self) -> impl Iterator<Item = &Paragraph> {
+        self.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+            match b {
+                Block::Paragraph(p) => Box::new(std::iter::once(p)),
+                Block::Heading(h) => Box::new(h.paragraphs()),
+                Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                Block::TitlePage(t) => Box::new(t.paragraphs()),
+                _ => Box::new(std::iter::empty()),
+            }
+        })
+    }
+
+    /// 原稿の範囲 `start..end`（[`SourceSpan`] と同じ単位）にかかる最初の段落の番号（[`Document::numbered_paragraphs`]）。
+    /// 段落の範囲は、段落の要素の原稿の範囲の最初から最後まで。エディタのカーソルの行から `focus` を決めるのに使う。
+    pub fn paragraph_in(&self, start: u32, end: u32) -> Option<usize> {
+        self.numbered_paragraphs().position(|p| {
+            let from = p.inlines.iter().map(|i| i.source.start).min();
+            let to = p.inlines.iter().map(|i| i.source.end).max();
+            matches!((from, to), (Some(a), Some(b)) if a <= end && start <= b)
+        })
+    }
 }
 
 /// ブロック。後の版で、見出し・引用・リスト等の種類を足す（PDF/UA の構造の役割もここから作る）。
@@ -43,6 +110,10 @@ pub enum Block {
     /// 次のブロックの最初の行が載るページに、組み込みのノンブルを置かない（JLReq §2.6.3：ノンブルを表示しなくても
     /// よいページ）。後ろにブロックがなければ、最後のページ。ページなしのモードでは意味がない。
     NoFolio,
+    /// 次のブロックの最初の行が載るページから、そのページと後ろのページの地の色を変える（`None` は塗らない）。
+    /// 同じページで何度も変えれば最後のもの。後ろにブロックがなければ、最後のページ。組版の結果（字の位置）は
+    /// 変えない。ページなしのモードでは区画ごと。
+    PageColor(Option<crate::Fill>),
     /// 浮動体の強制排出：ここまでに参照された浮動体（天地・回り込み・全面）を、後ろのブロックより前にすべて置く。
     /// 置き待ちの浮動体があれば、なくなるまで段・ページを進める（改ページそのものはしない）。
     FloatBarrier,
@@ -100,6 +171,8 @@ pub enum TitleItem {
 /// 外部オブジェクト（JLReq §3.7）：画像・数式など、コアが中身を知らないもの。コアは大きさと置き場所だけを
 /// 決め、表示リストに `key` を渡す（[`crate::DisplayItem::Object`]）。描くのは表示の層。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct Object {
     /// 表示の層が中身を引く鍵（画像のパス、数式の原稿など）。
     pub key: String,
@@ -110,6 +183,9 @@ pub struct Object {
     pub name: Option<String>,
     /// 原稿の範囲（診断に使う）。
     pub source: SourceSpan,
+    /// 中身の種類（MIME の型。`"image/png"`、`"application/mathml+xml"` など）。表示の層が、中身を描けるかを
+    /// 見分けるのに使う（[`crate::PlacedObject::media`]）。`None` は、表示の層が鍵から決める。コアは使わない。
+    pub media: Option<String>,
 }
 
 /// ブロックの外部オブジェクト（その場に置く図版・別行の数式、JLReq §3.7）：基本版面の行取り（`lines`）を
@@ -117,6 +193,8 @@ pub struct Object {
 /// （両端そろえ・均等割りは行頭）。行長より長ければ行長にする（診断を返す）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlockObject {
+    /// 図版と一緒に置くキャプション。
+    pub caption: Option<Caption>,
     pub object: Object,
     /// 行取り。
     pub lines: BlockLines,
@@ -124,6 +202,34 @@ pub struct BlockObject {
     pub align: Align,
     /// 浮動させる（JLReq §4.3）。`None` はその場に置く。浮動させるとき、このブロックを書いた位置が参照の位置。
     pub float: Option<Float>,
+}
+
+/// 図版と一緒に置く段落。本文の字の大きさで組み、図版の行取りと回り込みの範囲に含める。
+/// 行長は図版の [`BlockObject::length`]。省略時は段の行長を使い、回り込みではその半分、全面では段抜きの
+/// 行長、見開きでは左右の版面とノドを合わせた矩形の行方向の長さを使う。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Caption {
+    pub paragraph: Paragraph,
+    /// 図版の行送り方向の前（横組では上、縦組では右）か後。既定は [`CaptionSide::After`]。
+    pub side: CaptionSide,
+    /// 図版との間の行送り方向の空き。既定は 0。長さの `zw` は本文の和文の字の大きさ。
+    pub gap: Length,
+}
+
+impl Caption {
+    pub fn new(paragraph: Paragraph) -> Self {
+        Self { paragraph, side: CaptionSide::After, gap: Length::default() }
+    }
+}
+
+/// 行送り方向に見て図版のどちら側に置くか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum CaptionSide {
+    Before,
+    #[default]
+    After,
 }
 
 /// ブロックの外部オブジェクトの行取り。
@@ -524,6 +630,9 @@ pub struct Paragraph {
     /// タブ位置（JLReq §3.6）。段落の中のタブ記号（[`InlineKind::Tab`]）の直後の文字列を、行頭から順に対応させて
     /// そろえる。並びはタブ位置の順（位置の小さい順）にする。
     pub tabs: Vec<TabStop>,
+    /// 段落の中の構造の節（[`crate::InlineSpan`]。順は問わない。入れ子にできるが、交差はできない）。組版の結果は
+    /// 変えない。
+    pub spans: Vec<crate::InlineSpan>,
 }
 
 impl Paragraph {
@@ -664,6 +773,8 @@ pub struct TabStop {
 
 /// タブ種：タブ処理の対象の文字列のどこをタブ位置に合わせるか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum TabAlign {
     /// 左（上）そろえ：先頭を合わせる。
     #[default]
@@ -695,6 +806,7 @@ pub enum Leader {
 
 /// 段落の整形（JLReq §3.5）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub struct ParagraphStyle {
     /// そろえ（§3.5.3）。
     pub align: Align,
@@ -709,6 +821,8 @@ pub struct ParagraphStyle {
 
 /// そろえの処理（JLReq §3.5.3）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Align {
     /// 両端揃え（普通の段落）：行の調整で行長に揃え、最終行は行頭に揃える。
     #[default]
@@ -792,6 +906,7 @@ impl Inline {
 ///
 /// 大きさと位置を変えても、行送りと行取りは変えない（行が隣の行に掛かれば診断を返す）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct InlineStyle {
     /// ファミリーの名前。`""` は文書の主のフォント（[`crate::FontSet::ja`]・`latin`）のファミリー。
     pub family: String,
@@ -809,6 +924,15 @@ pub struct InlineStyle {
     pub side_line: Option<LineStyle>,
     /// 打ち消し線（字の中央を通す線）。続く要素が同じ線なら、間も続けて引く。
     pub strike: Option<LineStyle>,
+    /// 字の塗り（`None` は不透明の黒）。字に付く飾り（傍線・打ち消し線、続けたダッシュの間の罫、ルビ、圏点）も
+    /// この色で描く。
+    pub fill: Option<crate::Fill>,
+    /// 字の輪郭の線（`None` は引かない）。太さは本文の字の大きさで解決する。
+    pub stroke: Option<crate::Stroke>,
+    /// 背景のベタ塗り（`None` は塗らない）。行の中の範囲（字の送りの全体）を、行の和文の字の大きさの枠で、字の下に
+    /// 塗る。続く要素が同じ塗りなら一つの矩形にする。網や枠などの込み入った背景は、重ねて描くもの
+    /// （[`crate::Overlay`]）や表示の層に任せる。
+    pub background: Option<crate::Fill>,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -833,6 +957,9 @@ impl Default for InlineStyle {
             no_break: false,
             side_line: None,
             strike: None,
+            fill: None,
+            stroke: None,
+            background: None,
         }
     }
 }
@@ -847,6 +974,15 @@ pub enum InlineKind {
     /// アンカー：直後の字（なければ段落の最後の字）の位置に名前を付ける。組版では何も置かない。組んだ後、名前の
     /// ページは [`crate::Layout::anchors`] で分かる。
     Anchor(String),
+    /// カウンタを一つ進め、ラベルがあれば進めた直後の全系列の値を記録する。組版には何も置かない。
+    Step {
+        counter: String,
+        label: Option<String>,
+    },
+    /// 現在の値（初期値は 0）を [`crate::format_number`] の書式で組む。
+    Counter(CounterText),
+    /// ラベルの位置の値を指定の書式で組む。前方参照もできる。参照先がなければ診断を返し、「??」を組む。
+    CounterRef(CounterRefText),
     /// ページ参照（[`PageRef`]）。
     PageRef(PageRef),
     /// 位置に依存する文言（[`PlaceRef`]）。
@@ -882,6 +1018,21 @@ pub enum InlineKind {
         text: String,
         width: Length,
     },
+    /// 任意の改行位置（TeX の `\discretionary`）。ここで改行しなければ `nobreak` を組み、改行すれば、前の行の
+    /// 末尾に `pre`、次の行の先頭に `post` を組む。行頭の「々」を元の漢字に戻す（`nobreak` が `々`、`post` が
+    /// 元の漢字）、字の増えるハイフネーション（`Zu` ＋ `ck`／`k-`／`k` ＋ `er`）に使う。
+    ///
+    /// ここでは禁則によらず改行してよく、直前（`nobreak` の前）では改行しない。各文字列は一つの箱にまとめて組む
+    /// （中の字間の空きは数えない。空白を含めない）。`nobreak` の前後の字間は、`nobreak` の最初・最後の字で決める
+    /// （空なら前の字で決める）。タブ記号のある段落では、改行しても `pre`・`post` の幅を数えない。
+    Discretionary {
+        pre: Vec<DiscPart>,
+        post: Vec<DiscPart>,
+        nobreak: String,
+        /// 改行の罰（行の費用に二乗して足す。TeX の `\penalty` と同じ尺度）。`None` は、`pre` が空でなければ
+        /// ハイフンで終わる行の罰（50）、空なら 0。[`InlineKind::FORBID_BREAK`] 以上なら改行しない。
+        penalty: Option<u32>,
+    },
     /// 強制改行（段落の中で行を終える）。前の行は、両端そろえの段落の最終行と同じに組む（空けない）。段落の
     /// 先頭・末尾の強制改行と、続けて書いた強制改行の二つ目以降は無視する（空の行は作らない）。
     LineBreak,
@@ -895,6 +1046,11 @@ pub enum InlineKind {
     Object(InlineObject),
     /// 振分け（JLReq §3.7.2、[`Furiwake`]）。
     Furiwake(Furiwake),
+}
+
+impl InlineKind {
+    /// 任意の改行位置（[`InlineKind::Discretionary`]）の罰がこの値以上なら、そこでは改行しない（TeX の 10000）。
+    pub const FORBID_BREAK: u32 = 10_000;
 }
 
 /// 振分け（JLReq §3.7.2）：項目（振分け行）を行送りの方向に重ねて、一つの箱にする。字間は漢字等（cl-19）と
@@ -956,6 +1112,25 @@ pub enum BracketKind {
     Object(Object),
 }
 
+/// 任意の改行位置（[`InlineKind::Discretionary`]）の `pre`・`post` の部分。部分ごとに組んで順に並べ、部分の
+/// 間の字間の空きは数えない。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DiscPart {
+    /// 文字列（一つの箱にまとめて組む。空白を含めない）。
+    Text(String),
+    /// インラインの外部オブジェクト（改行したところで演算子を繰り返す数式など）。`lines` は行送りを決めるのに
+    /// 数え、[`ObjectWrap::RunAround`] は `Expand` と同じに扱う。
+    Object(InlineObject),
+}
+
+impl DiscPart {
+    /// 文字列だけの `pre`・`post`（空なら部分なし）。
+    pub fn from_text(text: &str) -> Vec<DiscPart> {
+        if text.is_empty() { Vec::new() } else { vec![DiscPart::Text(text.to_owned())] }
+    }
+}
+
 /// インラインの外部オブジェクト（インラインの数式・画像、JLReq §3.7）：行の方向に `length`、行送り方向に基本
 /// 版面の `lines` 行分（行取り）の大きさを取る箱。箱の行送り方向の後ろの端（横組は下、縦組は左）を、置いた行の
 /// 字の枠の後ろの端に揃え、前の行の側へ広げる。字間は漢字等（cl-19）と同じに扱い、中で改行しない。
@@ -966,6 +1141,11 @@ pub struct InlineObject {
     /// 行送り方向に取る行数（0 は 1）。
     pub lines: u32,
     pub wrap: ObjectWrap,
+    /// 基準線より後ろに出す長さ（数式の深さ）。`Some` なら、箱の後ろの端を字の枠の後ろの端ではなく、基準線から
+    /// この長さだけ後ろに置く。基準線は、横組は和文のフォントの基準線、縦組は行の中心線。箱の大きさと行送りは
+    /// `None` と同じに `lines` で決まり、字の枠の後ろの端より後ろに出た分は、後ろの行の側にはみ出す。
+    /// [`ObjectWrap::RunAround`] では使わない。
+    pub descent: Option<Length>,
 }
 
 /// 2 行以上のインラインの外部オブジェクトの、行送り方向の扱い。
@@ -991,7 +1171,8 @@ pub struct Note {
 
 /// 注の種類（JLReq §4.2.1）。置き場所は組方向で決まる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum NoteKind {
     /// 脚注：横組はページ（段）の地側（§4.2.5）、縦組は版面の地側の注の領域（§4.2.7）。
     Footnote,
@@ -1089,8 +1270,9 @@ pub struct RubyPair {
 /// 原稿の範囲。コアは中身を解釈しない。
 ///
 /// 単位（バイトか文字か）と原点は入力の層が決める。コアはそのまま表示リストと診断へ引き継ぐ。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct SourceSpan {
     pub start: u32,
     pub end: u32,

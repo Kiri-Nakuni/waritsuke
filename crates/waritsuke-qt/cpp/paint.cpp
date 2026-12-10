@@ -8,9 +8,13 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QFont>
 #include <QtGui/QImage>
+#include <QtCore/QtMath>
+#include <algorithm>
+#include <cmath>
 #include <QtGui/QPen>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
+#include <QtSvg/QSvgRenderer>
 
 namespace waritsuke {
 
@@ -55,8 +59,9 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data)
 
 void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs)
 {
-    painter->setPen(Qt::black);
     for (const PaintRun& r : runs) {
+        const QColor fill = QColor::fromRgba(r.fill);
+        painter->setPen(fill);
         QRawFont raw = sized(r.font, r.size);
         if (!raw.isValid()) {
             continue;
@@ -84,32 +89,61 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
             }
             painter->scale(r.x_scale, r.y_scale);
         }
-        painter->drawGlyphRun(QPointF(0, 0), run);
+        // 大きい字（装置の上で 48px を超える）は、Qt が字形のキャッシュを使わずに描く経路で字が消えることがある
+        // （300dpi の画像の大きい見出しなど）。字の輪郭をパスにして塗る。
+        const QTransform& t = painter->deviceTransform();
+        const double device = r.size * qSqrt(qAbs(t.determinant()));
+        if (device > 48.0) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            for (qsizetype k = 0; k < ids.size(); ++k) {
+                painter->fillPath(raw.pathForGlyph(ids[k]).translated(positions[k]), fill);
+            }
+            painter->restore();
+        } else {
+            painter->drawGlyphRun(QPointF(0, 0), run);
+        }
+        // 字の輪郭の線（太さは伸縮する前の座標系の px）。
+        if (r.stroke_width > 0.0) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            const double grow = std::max(std::abs(r.x_scale), std::abs(r.y_scale));
+            painter->setPen(QPen(QColor::fromRgba(r.stroke), r.stroke_width / (grow > 0.0 ? grow : 1.0)));
+            painter->setBrush(Qt::NoBrush);
+            for (qsizetype k = 0; k < ids.size(); ++k) {
+                painter->drawPath(raw.pathForGlyph(ids[k]).translated(positions[k]));
+            }
+            painter->restore();
+        }
         if (transformed) {
             painter->restore();
         }
     }
 }
 
-void paint_paper(QPainter* painter, double x, double y, double width, double height)
+void paint_paper(QPainter* painter, double x, double y, double width, double height, std::uint32_t color)
 {
+    // 白い紙に、地の色（不透明度つき）を重ねる。
     painter->fillRect(QRectF(x, y, width, height), Qt::white);
+    painter->fillRect(QRectF(x, y, width, height), QColor::fromRgba(static_cast<QRgb>(color)));
 }
 
 void paint_rules(QPainter* painter, rust::Slice<const double> rects)
 {
-    for (std::size_t i = 0; i + 3 < rects.size(); i += 4) {
-        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), Qt::black);
+    for (std::size_t i = 0; i + 4 < rects.size(); i += 5) {
+        const QColor color = QColor::fromRgba(static_cast<QRgb>(rects[i + 4]));
+        painter->fillRect(QRectF(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]), color);
     }
 }
 
 void paint_waves(QPainter* painter, rust::Slice<const double> lines)
 {
     painter->save();
-    for (std::size_t i = 0; i + 1 < lines.size();) {
-        const double width = lines[i];
-        const auto n = static_cast<std::size_t>(lines[i + 1]);
-        i += 2;
+    for (std::size_t i = 0; i + 2 < lines.size();) {
+        const QColor color = QColor::fromRgba(static_cast<QRgb>(lines[i]));
+        const double width = lines[i + 1];
+        const auto n = static_cast<std::size_t>(lines[i + 2]);
+        i += 3;
         if (i + 2 * n > lines.size()) {
             break;
         }
@@ -123,7 +157,7 @@ void paint_waves(QPainter* painter, rust::Slice<const double> lines)
             }
         }
         i += 2 * n;
-        painter->setPen(QPen(Qt::black, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter->setPen(QPen(color, width, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(path);
     }
@@ -170,6 +204,18 @@ void paint_objects(QPainter* painter, rust::Slice<const PaintObject> objects, bo
         painter->drawRect(rect);
     }
     painter->restore();
+}
+
+void paint_svgs(QPainter* painter, rust::Slice<const PaintSvg> svgs)
+{
+    for (const auto& s : svgs) {
+        QSvgRenderer renderer(QByteArray(s.svg.data(), static_cast<qsizetype>(s.svg.size())));
+        if (!renderer.isValid()) {
+            continue;
+        }
+        renderer.setAspectRatioMode(Qt::IgnoreAspectRatio);
+        renderer.render(painter, QRectF(s.x, s.y, s.width, s.height));
+    }
 }
 
 void paint_regions(QPainter* painter, rust::Slice<const PaintRegion> regions)

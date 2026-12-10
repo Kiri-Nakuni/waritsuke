@@ -42,6 +42,8 @@ impl HeadingMark {
         for i in &p.inlines {
             match &i.kind {
                 InlineKind::Text(s) => t.push_str(s),
+                InlineKind::Counter(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
+                InlineKind::CounterRef(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
                 InlineKind::Ruby(r) => push_base(&mut t, &r.kind),
                 InlineKind::Space => t.push(' '),
                 InlineKind::TateChuYoko(parts) => {
@@ -54,6 +56,7 @@ impl HeadingMark {
                     }
                 }
                 InlineKind::Emphasis { text, .. } | InlineKind::Jidori { text, .. } => t.push_str(text),
+                InlineKind::Discretionary { nobreak, .. } => t.push_str(nobreak),
                 InlineKind::Furiwake(f) => t.extend(f.items.iter().flatten().flatten().map(|p| p.text())),
                 InlineKind::Scripted(s) => t.push_str(&s.text()),
                 _ => {}
@@ -255,9 +258,11 @@ impl<'a> Canvas<'a> {
         self.items.push(DisplayItem::Object(crate::PlacedObject {
             key: object.key.clone(),
             alt: object.alt.clone(),
+            media: object.media.clone(),
             rect,
             depth: 0,
             clip: None,
+            special: None,
         }));
     }
 
@@ -269,7 +274,7 @@ impl<'a> Canvas<'a> {
     /// 塗りつぶした矩形（罫・下線など）を足す。
     pub fn rule(&mut self, rect: Rect) {
         let Rect { x, y, width, height } = rect;
-        self.items.push(DisplayItem::Rule(Rect { x, y, width, height }));
+        self.items.push(DisplayItem::Rule(crate::RuleItem::new(Rect { x, y, width, height }, None, None)));
     }
 
     /// 長さを、本文の字の大きさで解決する（`zw` は基本版面の和文の字の大きさ）。
@@ -298,6 +303,7 @@ impl<'a> Canvas<'a> {
                 style: Default::default(),
             }],
             tabs: Vec::new(),
+            spans: Vec::new(),
             style: ParagraphStyle {
                 align: Align::Start,
                 first_indent: Some(Length::Abs(Sp::ZERO)),
@@ -327,8 +333,10 @@ impl<'a> Canvas<'a> {
             connect_dashes: self.s.rules.connect_dashes,
             fonts: self.fonts,
             pitch: text.ja_size,
+            colors: None,
+            specials: None,
         };
-        emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, self.items);
+        emit.line(&text.para, &text.source, &set, (origin, center), text.ja_size, (0, &mut *self.items));
     }
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描き、それぞれの字の枠を返す。`hidden` なら描かない。

@@ -5,6 +5,7 @@ fn main() {
         .qt_module("Gui")
         .qt_module("Quick")
         .qt_module("Widgets")
+        .qt_module("Svg")
         .files(["src/view.rs", "src/document.rs", "src/paint.rs", "src/editor.rs"])
         .cpp_file("cpp/paint.cpp")
         .cpp_file("cpp/widget.cpp")

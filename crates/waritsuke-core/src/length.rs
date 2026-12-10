@@ -10,8 +10,9 @@ use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 ///
 /// TeX の 32 bit と違って 64 bit なので、桁あふれは実用上起きない（上限は約 1.4 × 10¹⁴ pt）。
 /// そのため算術は検査なしの整数演算にし、debug ビルドの桁あふれの検査に任せる。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct Sp(pub i64);
 
 impl Sp {
@@ -91,8 +92,9 @@ impl Sum for Sp {
 /// 16.16 の固定小数点の数（TeX の scaled と同じ）。比や、相対単位の係数に使う。
 ///
 /// 値は `self.0 / 65536`。整数部分は ±32767 まで。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct Scaled(pub i32);
 
 impl Scaled {

@@ -11,6 +11,7 @@ use crate::jlreq::{KinsokuLevel, Reduction};
 use crate::length::{Length, Scaled, Sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Settings {
     pub direction: Direction,
     pub fonts: FontSet,
@@ -29,6 +30,7 @@ pub struct Settings {
 
 /// 注の種類ごとの設定。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct NoteSettings {
     pub footnote: NoteStyle,
     pub endnote: NoteStyle,
@@ -210,12 +212,18 @@ pub enum LineBreaking {
 
 /// 組版の規則の選択（docs/jlreq-rules.md §6）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Rules {
     pub kinsoku: KinsokuLevel,
     /// 段落の先頭行の字下げ。
     pub indent: Length,
     /// 行の調整で詰める処理の方法（附属書 D の表3〜5）。
     pub reduction: Reduction,
+    /// 行の調整の方針（JLReq §3.8.2）。既定は追い込み優先。
+    pub adjust: LineAdjust,
+    /// 行頭に来た「々」を、前の漢字に戻す（`佐々木` を `佐`／`佐木` と分ける。[`crate::InlineKind::Discretionary`]
+    /// と同じ）。漢字の直後の「々」だけを戻す（「々々」は戻さない）。「々」の前で改行してよいことになる。既定は戻さない。
+    pub restore_iteration_mark: bool,
     /// ぶら下げ組（JLReq §2.5.1）。句点・読点が行頭に来るとき、前の行の末尾の版面の外に出す。既定は使わない。
     pub hanging: bool,
     pub ruby: RubyRules,
@@ -241,8 +249,21 @@ pub struct Rules {
     pub heading: HeadingRules,
 }
 
+/// 行の調整の方針（JLReq §3.8.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum LineAdjust {
+    /// 追い込み優先：字間を詰めて（[`Rules::reduction`]）収まれば詰め、収まらなければ空ける（追い出し）。
+    #[default]
+    PushInFirst,
+    /// 追い出し限定：字間は詰めず（欧文間隔も詰めない）、空けて行長に揃える。ぶら下げ組（[`Rules::hanging`]）は
+    /// 使える。
+    PushOutOnly,
+}
+
 /// 見出しの組み方の選択（docs/jlreq-rules.md §6 の O-14・O-15）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct HeadingRules {
     /// 見出しを折り返したときの行間（JLReq §4.1.6：見出しの字の大きさの三分アキ又は二分アキ）。
     pub line_gap: HeadingLineGap,
@@ -281,6 +302,7 @@ pub enum TcyFit {
 
 /// ルビの組み方の選択（docs/jlreq-rules.md §6 の O-4〜O-6）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct RubyRules {
     /// モノルビ・熟語ルビの既定の位置（O-4）。個々のルビの [`Ruby::position`](crate::Ruby::position) が優先する。
     pub position: RubyPosition,
@@ -402,6 +424,8 @@ impl Default for Rules {
             kinsoku: KinsokuLevel::default(),
             indent: Length::Zw(Scaled::ONE),
             reduction: Reduction::default(),
+            adjust: LineAdjust::default(),
+            restore_iteration_mark: false,
             hanging: false,
             ruby: RubyRules::default(),
             tatechuyoko: TcyFit::default(),
@@ -416,9 +440,6 @@ impl Default for Rules {
 }
 
 impl Settings {
-    /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
-    ///
-    /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
     /// 既定の設定。既定のない値（フォント、書字方向、字詰めと行の間隔・ページのモード）だけを受け取る。ほかは：
     /// 欧文の字の大きさ 10 pt、和文の比 1、規則は [`Rules::default`]、プレビューの方式は
     /// [`LineBreaking::default`]、注は [`NoteSettings::for_direction`]。
@@ -435,6 +456,9 @@ impl Settings {
         }
     }
 
+    /// 和文の字の大きさ（`font_size × ja_font_scale`）。`zw`・`zh` の基準。
+    ///
+    /// 参照のみの値なので、フィールドに持たずに毎回ここで求める。
     pub fn ja_font_size(&self) -> Sp {
         self.font_size.scale(self.ja_font_scale)
     }
@@ -497,6 +521,8 @@ pub struct StyledFont {
 
 /// 書体のウェイト（OpenType の `usWeightClass`：400 が標準、700 が太字）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct FontWeight(pub u16);
 
 impl FontWeight {
@@ -512,6 +538,8 @@ impl Default for FontWeight {
 
 /// 書体の幅（標準に対する百分率。OpenType の `usWidthClass` の 5 が 100）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct FontWidth(pub u16);
 
 impl FontWidth {
@@ -526,6 +554,8 @@ impl Default for FontWidth {
 
 /// 書体のシェイプ。和文の部分では使わない（和文の書体にイタリックはない）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum FontShape {
     #[default]
     Upright,
@@ -536,6 +566,8 @@ pub enum FontShape {
 
 /// 字の部分：和文か欧文か。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Script {
     Ja,
     Latin,
@@ -575,6 +607,8 @@ pub struct PageSpec {
     /// 字詰め（和文の字の大きさの何字分か）。行長はこれから決まる。
     pub chars_per_line: u32,
     pub line_spacing: LineSpacing,
+    /// ページの地の色（`None` は塗らない：白い紙）。[`crate::Block::PageColor`] でページごとに変えられる。
+    pub color: Option<crate::Fill>,
 }
 
 /// ページのモード。
@@ -594,7 +628,8 @@ pub enum PageMode {
         /// 段組（JLReq §2.2.4）。`lines_per_page` は一段の行数、`PageSpec::chars_per_line` は一段の字詰め。
         columns: Columns,
     },
-    /// 行を途切れなく並べる（スクロール表示）。
+    /// 行を途切れなく並べる（スクロール表示）。出力はブロックごとの区画（[`crate::Page`]）。改ページ・改段の
+    /// 指定は区画を改めるだけ。
     Unpaged,
 }
 
@@ -626,6 +661,7 @@ impl Default for Columns {
 /// 綴じ方で決まる）で、もう一つはノンブル（ページに印刷する番号）。ノンブルは物理的な位置とは別に数える
 /// （別ノンブル、逆ノンブル、ノンブルを付けないページなどのため）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Pagination {
     pub binding: Binding,
     /// 最初のページの、本の中の物理的な位置（1 は最初の紙葉の表）。奇数なら表（おもて）のページ。
@@ -652,6 +688,7 @@ impl Pagination {
 
 /// ノンブルの数え方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Numbering {
     /// 文書の最初のページの番号。
     pub start: u32,
@@ -694,6 +731,7 @@ pub enum FolioOrder {
 /// 末尾を揃える。小口の余白に置くもの（`ForeEdgeSide*`）は縦組にする。版面と左右方向に `distance` だけ
 /// 空け、版面の天・地の端から `indent` だけ内側に先頭・末尾を揃える。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct FolioMark {
     pub position: FolioPosition,
     /// 字の大きさ（本文の和文の字の大きさに対する比）。
@@ -757,7 +795,7 @@ pub enum Binding {
 }
 
 /// ノンブルの数字の書き方（JLReq §2.6.2）。
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FolioStyle {
@@ -794,6 +832,7 @@ pub struct FigureLines {
 /// ページ参照・位置に依存する文言の組み直し（[`crate::Engine::layout_with`]）の打ち切り方。組み直しは文書の
 /// 設定によらないので、エンジンに持たせる（[`crate::Engine::set_relayout`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Relayout {
     /// 組み直す回数の上限（最初の組版を除く）。既定は 3。
     pub passes: u8,
@@ -812,6 +851,7 @@ impl Default for Relayout {
 /// 文書の設定からは変えない。値は行の費用（段落最適化の demerits：調整のない行で 100、悪い行で 1 万程度）と同じ
 /// 尺度。既定は [`CompileStyle::Loose`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CompilePenalties {
     /// 段落の最初の行だけが段の末尾に残るとき。
     pub lone_first: u32,

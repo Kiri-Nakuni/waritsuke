@@ -95,7 +95,7 @@ mod tests {
             return None;
         }
         let src = format!(
-            "---\ndirection = tate\nmode = unpaged\nchars = 12\nbaselineskip = 18pt\nindent = 0zw\n\
+            "---\ndirection = tate\nchars = 12\nbaselineskip = 18pt\nindent = 0zw\n\
              jafont = {ja}\nfont = {latin}\n---\n{body}\n"
         );
         let doc = waritsuke_texlike::parse(&src)

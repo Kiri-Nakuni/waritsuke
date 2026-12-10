@@ -9,6 +9,7 @@ use crate::settings::FolioStyle;
 
 /// 組版の結果。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Layout {
     pub pages: Vec<Page>,
     /// 文書の設定のフォント（[`crate::FontSet`] の全部。表示リストで使ったかによらず、重複は除く）。表示リストが
@@ -18,11 +19,16 @@ pub struct Layout {
     /// アンカー（[`crate::InlineKind::Anchor`]）と名前の付いた外部オブジェクトの、置かれたページ（文書の順。同じ名前は
     /// 最初のもの）。
     pub anchors: Vec<AnchorPlace>,
+    /// 色の表（[`crate::Paint::color`] の番号で引く）。文書の中で最初に使った順。色を使わない文書では空。
+    pub colors: Vec<crate::ColorEntry>,
+    /// 構造の節（[`crate::Paragraph::spans`]・[`crate::Document::spans`]）。原稿の順（外の節が内の節より前）。
+    /// 字形の並びは [`GlyphRun::special`] でこの番号を指す。
+    pub specials: Vec<crate::SpecialItem>,
 }
 
 /// アンカーの置かれたページ。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct AnchorPlace {
     pub name: String,
     /// ページの番号（0 始まり）と、そのページのノンブル（ページなしのモードでは `None`）。
@@ -55,13 +61,15 @@ impl Layout {
             changed,
             new_fonts,
             diagnostics_changed: self.diagnostics != previous.diagnostics,
+            colors_changed: self.colors != previous.colors,
+            specials_changed: self.specials != previous.specials,
         }
     }
 }
 
 /// 組版の結果の差分（[`Layout::diff`]）。組版と表示が別のプロセスにあるとき、変わったものだけを送るのに使う。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct LayoutDiff {
     /// 新しいページの数。これより後ろの前のページは消えた。
     pub page_count: usize,
@@ -71,11 +79,18 @@ pub struct LayoutDiff {
     pub new_fonts: Vec<FontId>,
     /// 診断が変わったか。
     pub diagnostics_changed: bool,
+    /// 色の表（[`Layout::colors`]）が変わったか。変われば、番号の指す色が変わるので全ページを描き直す。
+    pub colors_changed: bool,
+    /// 構造の節（[`Layout::specials`]）が変わったか。節の番号が変わったページは [`LayoutDiff::changed`] にも入る。
+    pub specials_changed: bool,
 }
 
-/// ページ。ページなしのモードでは、一定の行数ごとの区画（区画の間に空きはない）。
+/// ページ。ページなしのモードでは、ブロック一つずつの区画（区画の間に空きはない）。区画の大きさは中身に合わせ、
+/// 横組は高さ、縦組は幅が変わる（縦組の字の位置は区画の右端から測る）。文書の末尾にまとめる後注・脚注も一つの
+/// 区画。区画を並べる・隠すのは使う側に任せる（隠しても組み直さずに済む）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Page {
     pub width: Sp,
     pub height: Sp,
@@ -91,6 +106,9 @@ pub struct Page {
     /// ページの領域の矩形（ページの座標）。重ねて描くものの置き場所（[`crate::Anchor::Region`]）と、飾りの
     /// 置き場所に使う。ページなしのモードでは、版面と段だけ（区画の中の位置）。
     pub regions: Vec<(Region, Rect)>,
+    /// ページの地の色（[`crate::PageSpec::color`]・[`crate::Block::PageColor`]）。`None` は塗らない。描く側は、
+    /// ほかのすべて（本文の下に重ねるものも）より下に、紙の全体を塗る。
+    pub color: Option<crate::Paint>,
 }
 
 impl Page {
@@ -102,11 +120,11 @@ impl Page {
     /// 1. `(width, height, place, folio)`
     /// 2. `regions`
     /// 3. `items`、`decorations` の要素を順に。字形の並びはフォント、大きさ、回転、横の倍率、字形、文字列、
-    ///    役割、原稿の位置の順。罫と外部オブジェクトはそのもの。
+    ///    役割、原稿の位置、塗り、線、構造の節の順。罫と外部オブジェクトはそのもの。
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = xxhash_rust::xxh3::Xxh3::new();
-        (self.width, self.height, self.place, self.folio).hash(&mut h);
+        (self.width, self.height, self.place, self.folio, self.color).hash(&mut h);
         self.regions.hash(&mut h);
         for item in self.items.iter().chain(&self.decorations) {
             match item {
@@ -120,6 +138,9 @@ impl Page {
                     r.text.hash(&mut h);
                     r.role.hash(&mut h);
                     r.source.hash(&mut h);
+                    r.fill.hash(&mut h);
+                    r.stroke.hash(&mut h);
+                    r.special.hash(&mut h);
                 }
                 DisplayItem::Rule(r) => r.hash(&mut h),
                 DisplayItem::Wave(w) => w.hash(&mut h),
@@ -148,8 +169,9 @@ impl Page {
 
 /// ページの領域。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Region {
     /// 紙の全体。
     Paper,
@@ -171,7 +193,7 @@ pub enum Region {
 
 /// ページの本の中の位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct PagePlace {
     /// 本の中の物理的な位置（1 は最初の紙葉の表。[`crate::Pagination::first_page`] から数える）。
     pub number: u32,
@@ -188,7 +210,7 @@ impl PagePlace {
 
 /// 見開きの左右。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub enum PageSide {
     Left,
     Right,
@@ -196,7 +218,7 @@ pub enum PageSide {
 
 /// ノンブル（ページに印刷する番号）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct Folio {
     pub number: u32,
     pub style: FolioStyle,
@@ -245,13 +267,13 @@ impl Folio {
 
 /// 表示の要素。後の版で、罫、パス、画像を足す。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum DisplayItem {
     Glyphs(GlyphRun),
     /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
     /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
-    Rule(Rect),
+    Rule(RuleItem),
     /// 外部オブジェクト（[`crate::Object`]）。
     Object(PlacedObject),
     /// 波線（傍線・打ち消し線、[`crate::LineStyle::Wavy`]）。
@@ -261,11 +283,16 @@ pub enum DisplayItem {
 /// 波線：矩形 `rect` の長い方の辺に沿って、`rect` の中に収まる正弦波を、太さ `thickness` の線で引く。波の
 /// 一周期の長さは `wavelength`。波の振幅は、短い方の辺から太さを引いた長さの半分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Wave {
     pub rect: Rect,
     pub thickness: Sp,
     pub wavelength: Sp,
+    /// 線の色（`None` は不透明の黒）。
+    pub stroke: Option<crate::Paint>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
 }
 
 impl Wave {
@@ -290,20 +317,25 @@ impl Wave {
 
 /// 置いた外部オブジェクト。中身を `rect` に収めて描くのは表示の層。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PlacedObject {
     pub key: String,
     pub alt: String,
+    /// 中身の種類（[`crate::Object::media`]）。
+    pub media: Option<String>,
     pub rect: Rect,
     /// 重なりの順（[`Page::all_items`]）。本文の層は 0、本文の下に重ねるものは負、上に重ねるものは正。
     pub depth: i32,
     /// 描く範囲を、この矩形の中に限る（途中で断つリーダーの画像、[`crate::Leader::Image`]）。`None` は `rect` の全体。
     pub clip: Option<Rect>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
 }
 
 /// 矩形。位置はページの左上からの左上の角。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct Rect {
     pub x: Sp,
     pub y: Sp,
@@ -313,7 +345,8 @@ pub struct Rect {
 
 /// 同じフォント・大きさ・向きの字形の並び。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct GlyphRun {
     pub font: FontId,
     /// 字の大きさ（em の大きさ）。
@@ -330,6 +363,30 @@ pub struct GlyphRun {
     pub role: RunRole,
     /// この字形の並びを作った原稿の範囲。
     pub source: SourceSpan,
+    /// 字の塗り（`None` は不透明の黒）。
+    pub fill: Option<crate::Paint>,
+    /// 字の輪郭の線と太さ（`None` は引かない）。
+    pub stroke: Option<(crate::Paint, Sp)>,
+    /// この字形の並びを包む一番内側の構造の節（[`Layout::specials`] の番号）。節の境で並びを分ける。
+    pub special: Option<u32>,
+}
+
+/// 塗りつぶした矩形（罫、[`DisplayItem::Rule`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct RuleItem {
+    pub rect: Rect,
+    /// 塗り（`None` は不透明の黒）。
+    pub fill: Option<crate::Paint>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
+}
+
+impl RuleItem {
+    pub(crate) fn new(rect: Rect, fill: Option<crate::Paint>, special: Option<u32>) -> RuleItem {
+        RuleItem { rect, fill, special }
+    }
 }
 
 impl GlyphRun {
@@ -355,8 +412,9 @@ impl GlyphRun {
 
 /// 字形の並びの役割。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum RunRole {
     /// 本文の字（割注・縦中横・ルビの親文字・字取りを含む）。
     Text,
@@ -374,7 +432,7 @@ pub enum RunRole {
 
 /// 字形の向き。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub enum Rotation {
     /// そのまま。
     Upright,
@@ -384,7 +442,8 @@ pub enum Rotation {
 
 /// 字形とその原点（基準線上の水平の原点）の、ページの中の位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct PositionedGlyph {
     pub id: u32,
     pub x: Sp,
@@ -396,15 +455,15 @@ pub struct PositionedGlyph {
 
 /// 組版の診断（警告と誤り）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub source: SourceSpan,
-    pub message: String,
+    pub message: crate::Message,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum DiagnosticKind {
     /// 設定の誤り（フォントを読めない、版面がページに収まらない など）。フォントを読めないときだけは組版を

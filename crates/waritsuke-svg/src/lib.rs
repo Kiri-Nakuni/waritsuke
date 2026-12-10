@@ -42,15 +42,39 @@ fn pt(sp: waritsuke_core::Sp) -> f64 {
 
 /// ページを SVG にする。単位は pt。
 pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String {
+    page_svg_with(layout, page, outlines, &|key| key.to_string())
+}
+
+/// [`page_svg`] と同じで、外部オブジェクトの画像の参照を `href`（鍵から参照へ）で決める。原稿と別のフォルダに
+/// 書き出すとき、相対パスの鍵を書き出し先から見たパスに直すのに使う。
+pub fn page_svg_with(layout: &Layout, page: &Page, outlines: &mut Outlines, href: &dyn Fn(&str) -> String) -> String {
+    page_svg_special(layout, page, outlines, href, &|_| None)
+}
+
+/// [`page_svg_with`] と同じで、構造の節（[`Layout::specials`]）の中身の SVG を、節の断片の矩形にそのまま描く
+/// （本文の上）。`content` は節から中身の SVG（`<svg viewBox="…">…</svg>` など、そのまま入れられる SVG の断片）を
+/// 引く。`None` の節は描かない。断片は入れ子の `svg` の枠（矩形の大きさ）に入るので、中身の `svg` に幅と高さを
+/// 書かなければ枠いっぱいに伸びる。
+pub fn page_svg_special(
+    layout: &Layout,
+    page: &Page,
+    outlines: &mut Outlines,
+    href: &dyn Fn(&str) -> String,
+    content: &dyn Fn(&waritsuke_core::SpecialItem) -> Option<String>,
+) -> String {
     let (w, h) = (pt(page.width), pt(page.height));
     let mut s = String::new();
     writeln!(s, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#)
         .unwrap();
-    writeln!(s, r#"<rect width="{w}" height="{h}" fill="white" stroke="gray" stroke-width="0.5"/>"#).unwrap();
+    // 紙（地の色があれば塗る）。
+    let paper = paint_attr(layout, "fill", page.color, Some("white"));
+    writeln!(s, r#"<rect width="{w}" height="{h}"{paper} stroke="gray" stroke-width="0.5"/>"#).unwrap();
     for item in page.all_items() {
-        if let DisplayItem::Rule(r) = item {
+        if let DisplayItem::Rule(rule) = item {
+            let r = rule.rect;
             let (x, y, rw, rh) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));
-            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"/>"#).unwrap();
+            let fill = paint_attr(layout, "fill", rule.fill, None);
+            writeln!(s, r#"<rect x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}"{fill}/>"#).unwrap();
             continue;
         }
         if let DisplayItem::Wave(w) = item {
@@ -58,8 +82,9 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
                 w.centerline().iter().map(|&(x, y)| format!("{:.3},{:.3}", pt(x), pt(y))).collect();
             writeln!(
                 s,
-                r#"<polyline points="{}" fill="none" stroke="black" stroke-width="{:.3}"/>"#,
+                r#"<polyline points="{}" fill="none"{} stroke-width="{:.3}"/>"#,
                 points.join(" "),
+                paint_attr(layout, "stroke", w.stroke, Some("black")),
                 pt(w.thickness)
             )
             .unwrap();
@@ -68,7 +93,7 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
         if let DisplayItem::Object(o) = item {
             // 外部オブジェクト：鍵を画像の参照にし、箱の枠を破線で描く（画像がなくても場所が分かるように）。
             let (x, y, rw, rh) = (pt(o.rect.x), pt(o.rect.y), pt(o.rect.width), pt(o.rect.height));
-            let (key, alt) = (escape(&o.key), escape(&o.alt));
+            let (key, alt) = (escape(&href(&o.key)), escape(&o.alt));
             let image = |x: f64, y: f64| {
                 format!(
                     r#"<image x="{x:.3}" y="{y:.3}" width="{rw:.3}" height="{rh:.3}" href="{key}" preserveAspectRatio="xMidYMid meet"><title>{alt}</title></image>"#
@@ -97,6 +122,20 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             continue;
         }
         let DisplayItem::Glyphs(run) = item else { continue };
+        // 字の塗りと輪郭の線は、並びごとに一つの `g` に付ける（線の太さは字形の座標系に掛かる前の pt）。
+        let fill = paint_attr(layout, "fill", run.fill, None);
+        let stroke = run.stroke.map_or(String::new(), |(p, w)| {
+            format!(
+                r#"{} stroke-width="{:.3}" vector-effect="non-scaling-stroke""#,
+                paint_attr(layout, "stroke", Some(p), None),
+                pt(w)
+            )
+        });
+        // 色のない並び（既定の黒）は、これまでどおり `g` で包まない。
+        let group = !fill.is_empty() || !stroke.is_empty();
+        if group {
+            writeln!(s, "<g{fill}{stroke}>").unwrap();
+        }
         for g in &run.glyphs {
             let (path, upem) = outlines.path(layout, run.font, g.id);
             if path.is_empty() {
@@ -114,9 +153,46 @@ pub fn page_svg(layout: &Layout, page: &Page, outlines: &mut Outlines) -> String
             let (e, f) = (pt(g.x), pt(g.y));
             writeln!(s, r#"<path transform="matrix({a:.6} {b:.6} {c:.6} {d:.6} {e:.3} {f:.3})" d="{path}"/>"#).unwrap();
         }
+        if group {
+            s.push_str("</g>\n");
+        }
+    }
+    let index = layout.pages.iter().position(|p| std::ptr::eq(p, page)).map(|i| i as u32);
+    for special in &layout.specials {
+        let frags: Vec<_> = special.fragments.iter().filter(|f| Some(f.0) == index).map(|f| f.1).collect();
+        if frags.is_empty() {
+            continue;
+        }
+        let Some(svg) = content(special) else { continue };
+        for r in frags {
+            writeln!(
+                s,
+                r#"<svg x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" overflow="visible">{svg}</svg>"#,
+                pt(r.x),
+                pt(r.y),
+                pt(r.width),
+                pt(r.height)
+            )
+            .unwrap();
+        }
     }
     s.push_str("</svg>\n");
     s
+}
+
+/// 塗り・線の属性（外典の sRGB と不透明度）。`None` なら `default` の色（`None` なら属性を書かない。SVG の既定の
+/// 塗りは黒）。
+fn paint_attr(layout: &Layout, attr: &str, paint: Option<waritsuke_core::Paint>, default: Option<&str>) -> String {
+    let Some(p) = paint else {
+        return default.map_or(String::new(), |c| format!(r#" {attr}="{c}""#));
+    };
+    let byte = |v: i32| i64::from(v).clamp(0, 65536) * 255 / 65536;
+    let [r, g, b] = layout.colors.get(p.color.0 as usize).map_or([0; 3], |c| c.apocrypha.srgb.map(|v| v.0));
+    let mut out = format!(r##" {attr}="#{:02x}{:02x}{:02x}""##, byte(r), byte(g), byte(b));
+    if p.alpha.0 < 65536 {
+        write!(out, r#" {attr}-opacity="{:.4}""#, f64::from(p.alpha.0.max(0)) / 65536.0).unwrap();
+    }
+    out
 }
 
 /// XML の属性値・文字データの特殊文字を参照にする。

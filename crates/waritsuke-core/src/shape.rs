@@ -155,6 +155,8 @@ impl Face {
 
 /// 字形のフォント：[`Fonts`] の中の番号。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub(crate) struct FaceSel(u16);
 
 impl FaceSel {
@@ -194,7 +196,7 @@ impl<'a> Fonts<'a> {
     /// なければファミリー `""` から選ぶ（ファミリーがどちらの部分にも
     /// なければ、その旨を返す）。候補のうち、シェイプが合うもの（和文では
     /// 問わない）、ウェイトが近いもの、幅が近いものの順に選ぶ（NFSS の代わりの書体の選び方に倣う）。
-    pub fn select(&self, style: &InlineStyle) -> (FaceSel, FaceSel, Vec<String>) {
+    pub fn select(&self, style: &InlineStyle) -> (FaceSel, FaceSel, Vec<crate::Message>) {
         let base = 2 + self.set.overrides.len() + self.set.fallback.len();
         let mut notes = Vec::new();
         // ファミリーが和文・欧文の片方にだけあるなら、もう片方は黙って主のファミリーで組む。
@@ -204,7 +206,7 @@ impl<'a> Fonts<'a> {
             || has_faces(&style.family)
             || self.set.links.iter().any(|l| l.family == style.family && has_faces(&l.to));
         if !known {
-            notes.push(format!("書体のファミリー「{}」がない（文書の主のファミリーで組む）", style.family));
+            notes.push(crate::Message::FamilyMissing { family: style.family.clone() });
         }
         let mut pick = |script: Script, main: FaceSel| -> FaceSel {
             let faces = self.set.faces.iter().enumerate().filter(|(_, f)| f.script == script);
@@ -231,12 +233,10 @@ impl<'a> Fonts<'a> {
                 .into_iter()
                 .min_by_key(|f| (shape_cost(f.4), f.2.0.abs_diff(style.weight.0), f.3.0.abs_diff(style.width.0)))
                 .expect("主のフォントは常に候補");
-            let part = if script == Script::Ja { "和文" } else { "欧文" };
             if family_ok && (shape_cost(best.4) > 0 || best.2 != style.weight || best.3 != style.width) {
-                notes.push(format!(
-                    "{part}の書体（ウェイト {}、幅 {}、{:?}）がない（ウェイト {}、幅 {}、{:?} で組む）",
-                    style.weight.0, style.width.0, style.shape, best.2.0, best.3.0, best.4
-                ));
+                let wanted = crate::FaceRequest { weight: style.weight, width: style.width, shape: style.shape };
+                let used = crate::FaceRequest { weight: best.2, width: best.3, shape: best.4 };
+                notes.push(crate::Message::FaceMissing { script, wanted, used });
             }
             best.0
         };

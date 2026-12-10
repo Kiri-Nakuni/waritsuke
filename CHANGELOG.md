@@ -5,6 +5,117 @@
 
 ## 未公開
 
+## 0.12.0（2026-12-11）
+
+### 追加
+
+- 字の色：`InlineStyle::fill`・`stroke`（`Fill`・`Stroke`、不透明度は塗り・線の側に持つ）。色は指定のまま
+  （正典）と、組版が作る正規の形（外典 `Apocrypha`：灰・sRGB・CMYK・XYZ(D50)）の組で、`Layout::colors` の色の表に
+  一つずつ置き、表示リストの字形の並び・罫・波線は `Paint` で表の番号を指す。傍線・取り消し線・波線とダッシュの
+  間の罫は字の塗りで引く。色を使わない文書の結果は変わらない。`LayoutDiff::colors_changed`。
+- 背景のベタ塗り `InlineStyle::background`：行の中の範囲を行の和文の字の大きさの枠で塗り、字の下に罫
+  （`DisplayItem::Rule`）として置く。続く要素の同じ塗りは一つにまとめる。網・枠などは重ねて描くものに任せる。
+- ページの地の色：`PageSpec::color` と、ページごとに変える `Block::PageColor`（次のブロックの最初の行が載る
+  ページから）。`Page::color` に入り、SVG と Qt は紙の全体を塗る（本文の下に重ねるものより下）。字の位置は変えない。
+- テスト用の記法：色（CSS の名前付きの色・xcolor の色空間と混ぜる式、フロントマターの `color`・`pagecolor`、
+  `\textcolor`・`\colorbox`・`\pagecolor`・`\nopagecolor`、`\textstyle` の `color`・`opacity`・`stroke`・
+  `strokewidth`・`strokeopacity`・`background`）、構造の節（`\special`・`\href`・`\mark`・`\begin{special}`、
+  フロントマターの `scriptlang`）、外部オブジェクトの `media`・`descent`、`\disc` の `pre`・`post` の中の `\object`。
+- 独自の色空間 `Color::Custom` の言い換え `Engine::set_custom_colors`。代わりの色は入れ子でもたどり、どこでも
+  作れなければ黒にして `Message::ColorUnresolved` で知らせる。
+- SVG と Qt の描画が字・罫・波線の色と不透明度、字の輪郭の線を描く。
+- 構造の節：`Paragraph::spans`（`InlineSpan`）・`Document::spans`（`BlockSpan`）に、範囲と `Special`（役割
+  `SpecialRole`：`Link`・`Formula`・`Mark`・`Script { lang }`・`Custom` と鍵）を書く。入れ子にでき、交差・空・範囲外の
+  節は外して `Message::SpecialCrossing`・`SpecialOutOfRange` で知らせる。組んだ節は `Layout::specials`
+  （`SpecialItem`：包む節と、行ごとの断片の矩形）に返り、`GlyphRun::special` が一番内側の節を指す。字形の並びは
+  節の境で分かれるが、字の位置と行・ページの切れ目は変わらない（節のない文書の結果は前と同じ）。
+  `Document::script_lang` はスクリプトの既定の言語の名前。`LayoutDiff::specials_changed`。注の本文の中の節も扱う（親は、
+  合印を包む一番内側の節）。
+- 罫・波線・外部オブジェクトの `special`（`RuleItem::special`・`Wave::special`・`PlacedObject::special`）：包む一番内側の
+  節。傍線・取り消し線・背景の塗りは節の境で分かれる。ブロックの外部オブジェクトの矩形は、包むブロックの節の断片に
+  なる。
+- SVG の `page_svg_special` と Qt の `page_specials`・`paint_svgs`：節の中身の SVG を節の矩形にそのまま描く。Qt の層は
+  Qt Svg を使うようになった（CMake の `find_package` に `Svg` が要る）。
+
+### 変更（互換を壊す）
+
+- ページなしのモードの出力の区画（`Page`）を、一定の行数（20 行）ごとから、ブロック一つずつに変えた。区画の
+  大きさは中身に合わせる（横組は高さ、縦組は幅）。文書の末尾にまとめる後注・脚注も一つの区画になる。ブロックを
+  またぐ行の位置は、区画を続けて並べれば前と同じ。
+- `Mode::Compile` を非推奨にした（文書の上だけ。外すのは後の版）。
+
+- `Paragraph`・`Document` にフィールド（`spans`、`script_lang`）を足したので、構造体リテラルで作っている
+  コードは互換を壊す。
+
+- `InlineStyle`・`ParagraphStyle` と、表示リストの `Layout`・`Page`・`GlyphRun`・`PositionedGlyph`・
+  `PlacedObject`・`Wave` を `non_exhaustive` にした。`DisplayItem::Rule` は `RuleItem`（矩形と塗り）を持つ。
+
+- 原稿順のカウンタ、親を進めたときの従属カウンタのリセット、ラベルによる番号の前方・後方参照。
+- ブロックの外部オブジェクトに段落のキャプションを付けられる。浮動体と一緒に移動し、回り込みの行取りにも含める。キャプションの脚注は本文の脚注と同じ注領域に置く。
+  ページなしのモードでもブロックの外部オブジェクトの行方向の揃えを反映する。
+
+- 任意の改行位置 `InlineKind::Discretionary { pre, post, nobreak }`（TeX の `\discretionary`）。改行しなければ
+  `nobreak`、改行すれば前の行の末尾に `pre`、次の行の先頭に `post` を組む。行頭の「々」を元の漢字に戻す、字の増える
+  ハイフネーションに使う。改行の罰 `penalty` も書ける（`InlineKind::FORBID_BREAK` 以上は改行しない）。テスト用の
+  記法の `\disc[penalty=…]{pre}{post}{nobreak}`。
+- 行頭に来た「々」を前の漢字に戻す規則 `Rules::restore_iteration_mark`（既定は戻さない）。テスト用の記法の
+  `restoreiteration = true`。`Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
+- 行の調整の方針 `Rules::adjust`（`LineAdjust`：追い込み優先（既定、これまでと同じ）・追い出し限定。JLReq §3.8.2）。
+  追い出し限定は字間を詰めず（欧文間隔も詰めない）、空けて揃える。テスト用の記法の `adjust = pushin|pushout`。
+  `Rules` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
+- 基準線に置くインラインの外部オブジェクト `InlineObject::descent`（数式の深さ）。`Some` なら、箱の後ろの端を基準線
+  （横組は和文の基準線、縦組は行の中心線）から深さだけ後ろに置く。`None` はこれまでと同じ。
+- 外部オブジェクトの中身の種類 `Object::media`（MIME の型。表示リストの `PlacedObject::media` に渡す。コアは使わない）。
+- 任意の改行位置の `pre`・`post` に外部オブジェクトを置ける（`DiscPart`）。改行した行に置き、`lines` で行送りを広げる。
+- キャッシュのファイルへの保存（`cache` feature）：`Engine::save_cache`・`Engine::load_cache`。段落の中間表現と行分割を
+  書き出し、開き直した文書でも変わった段落だけを組み直せる。ヘッダー（形式の番号とクレートの版）が合わなければ読まない。
+- `Document::numbered_paragraphs`（段落の番号の順の段落）と `Document::paragraph_in`（原稿の範囲にかかる段落の番号）。
+
+### 変更（互換を壊す）
+
+- 診断の文を型にした：`Diagnostic::message` を `String` から `Message`（文ごとの変種と、文に埋める値）にした。
+  `Display` は既定の ja-JP の文（これまでと同じ文）。ほかの言語にするには `Localize` を実装して `Message::text` に
+  渡す（`None` を返した文は ja-JP になる）。`serde` では、文ではなく変種と値を書き出す。
+- `InlineKind::Discretionary` の `pre`・`post` を `Vec<DiscPart>` にした（文字列は `DiscPart::from_text`）。
+  `InlineObject`・`Object`・`PlacedObject` にフィールドを足したので、構造体リテラルで作っているコードは互換を壊す。
+- 構造体リテラルに `Document::counters` と `BlockObject::caption` が必要になる。省略していた文書ではそれぞれ `vec![]` と `None` を指定する。
+- `Settings`・`NoteSettings`・`Pagination`・`FolioMark` を `#[non_exhaustive]` にした。`Settings::new`・
+  `NoteSettings::for_direction`・`Pagination::for_direction`・`FolioMark::new` で作ってフィールドを書き換える。
+- `Rules`・`HeadingRules`・`RubyRules`・`Numbering`・`Relayout`・`CompilePenalties` を `#[non_exhaustive]` にした。
+  これからはフィールドを足しても互換を壊さない。クレートの外では構造体リテラル（`..Default::default()` を含む）で
+  作れないので、`Default::default()` から作ってフィールドを書き換える。
+
+### 修正
+
+- panic を直した：語の最後の英字が ASCII でない語のハイフネーション（`A café.`）、行送りが 0 のときの長さで指定した
+  外部オブジェクトの行数。テスト用の記法は、正でない `fontsize`・`jafontscale` と、あふれる長さを誤りにし、
+  箇条書きの番号のあふれでは止まる。
+- Qt のエディタの保存：一時ファイルに書き、全部書けたときだけ置き換える（`QSaveFile`）。書けなければ保存済みにしない。
+- Qt の描画：ページを中央に置いたとき、図版の描く範囲を限る矩形（見開きの図版など）がずれていた。
+- SVG の書き出し（`waritsuke-render`）：原稿と別のフォルダに書き出すと相対パスの画像が見えなかった。書き出し先から
+  見たパスにする（`page_svg_with`）。
+- 文書全体最適化：段落の行数と行長を削られた行の数が違う状態を一つにまとめていたので、段落の変種の制限
+  （`looseness`）の枝刈りが、残った状態によって変わり、最適でない組み方を選ぶことがあった。別の状態にする（浮動体の
+  見本で時間は約 2 倍。見本の組み上がりは変わらない）。
+- 最低の Rust の版を、実際に使っている構文（let-chains）に合わせて 1.88 にし、CI で確かめる。
+- Qt のエディタ：カーソルの行から決める段落の番号（`focus`）が、副題のある見出し・ブロックの外部オブジェクト・改ページ
+  などの後ろでコアの数え方とずれ、カーソルの前の段落を `focusbreak` の方式で組んでいた。原稿を読んで、コアの段落の
+  番号で決める（`TypesetDocument::paragraphAt`）。
+- Qt の描画：装置の上で 48px を超える字（300dpi の画像に書き出した大きい見出しなど）が描かれないことがあった。
+  大きい字は字の輪郭をパスにして塗る。
+- タブ：タブの前で改行するとき禁則を見ず、行頭に「。」を、行末に「「」を置いていた。タブを挟む字で改行できるかを
+  決め、できなければ行の中の改行できる最後の字間まで戻して次の行へ送る。
+- 欧文：結合文字（`Cafe` ＋ U+0301）を前の字から分け、和文として組んでいた。書記素で分ける。
+- 欧文：語の中のアポストロフィ（`don’t` の U+2019）を閉じ括弧として扱い、語を分けていた。欧文の字に挟まれたものは
+  語の一部にする。
+- 欧文：語の中のハイフン（`well-known`）の後ろで改行できなかった。ハイフンを足さずに改行してよい位置にする。
+- 字取り：欧文の語の中（ハイフネーションの位置）も空けていた。語の中は空けない。
+- 欧文：合字（`ffi` など）の中のハイフネーションの位置で改行できず、任意のハイフン（`of\-fice`）があっても行から
+  あふれていた。合字を任意の改行位置にし、改行したら前の部分とハイフン、後ろの部分を組み直して置く。
+- 欧文：書式の境目（傍線・取消線を引いた要素の始まりなど）で、続く字の間のカーニングがなくなっていた（`A` と
+  傍線の `V` で 1.5pt ほど広い）。同じフォント・大きさの本文の字が続くときは、その二字のカーニングを入れる。
+- ハイフン類（cl-03）：全角の字形の ‐（U+2010）を四分、゠（U+30A0）・–（U+2013）を二分の箱にする（横組）。
+
 ## 0.11.1（2026-12-06）
 
 ### 追加

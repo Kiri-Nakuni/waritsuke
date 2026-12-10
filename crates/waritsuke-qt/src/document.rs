@@ -93,6 +93,11 @@ pub mod qobject {
             zoom: f64,
         ) -> i32;
 
+        /// 原稿 `text` の `line` 行目（0 始まり）にかかる段落の番号（`focus_block` に使う。コアの段落の番号と同じ
+        /// 数え方）。段落にかからない行は -1。原稿を読めなければ今の `focus_block`。
+        #[qinvokable]
+        fn paragraph_at(self: &TypesetDocument, text: &QString, line: i32) -> i32;
+
         /// `page` 番目のページの本文の字の数（`glyph_at` の番号の上限）。
         #[qinvokable]
         fn text_glyph_count(self: &TypesetDocument, page: i32) -> i32;
@@ -182,7 +187,8 @@ impl qobject::TypesetDocument {
             let _ = thread.queue(move |mut doc| match result {
                 Ok(layout) => {
                     register_fonts(&layout);
-                    let message = layout.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("\n");
+                    let message =
+                        layout.diagnostics.iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n");
                     let pages = layout.pages.len() as i32;
                     doc.as_mut().rust_mut().preview.layout = Some(layout);
                     doc.as_mut().set_page_count(pages);
@@ -226,9 +232,10 @@ impl qobject::TypesetDocument {
         regions: bool,
     ) {
         let Some(page) = self.page(page) else { return };
+        let colors = self.preview.layout.as_ref().map_or(&[][..], |l| &l.colors[..]);
         let mode = ScaleMode::parse(&String::from(scale_mode));
         let base = crate::preview::object_base(&String::from(&self.file), &String::from(&self.base_dir));
-        let painted = page_paint(page, mode, zoom, (width, height), &base, regions);
+        let painted = page_paint(page, colors, mode, zoom, (width, height), &base, regions);
         // SAFETY: 呼び出し側の約束（描画中の有効な QPainter）。
         unsafe {
             painted.paint(painter);
@@ -239,6 +246,28 @@ impl qobject::TypesetDocument {
         let Some(page) = self.page(page) else { return -1 };
         let view = View { mode: ScaleMode::parse(&String::from(scale_mode)), zoom, width, height };
         glyph_at(page, view, x, y).map_or(-1, |k| k as i32)
+    }
+
+    fn paragraph_at(&self, text: &QString, line: i32) -> i32 {
+        let text = String::from(text);
+        let Some((start, line_text)) = usize::try_from(line).ok().and_then(|l| {
+            let mut at = 0;
+            text.split('\n').enumerate().find_map(|(i, s)| {
+                let found = (i == l).then_some((at, s));
+                at += s.len() + 1;
+                found
+            })
+        }) else {
+            return -1;
+        };
+        let Ok(doc) = waritsuke_texlike::parse(&text)
+            .map_err(|_| ())
+            .and_then(|m| m.into_document(|_| Ok::<_, ()>(waritsuke_core::FontData::new(Vec::new()))))
+        else {
+            return self.focus_block;
+        };
+        let end = start + line_text.len();
+        doc.paragraph_in(start as u32, end as u32).map_or(-1, |k| k as i32)
     }
 
     fn text_glyph_count(&self, page: i32) -> i32 {

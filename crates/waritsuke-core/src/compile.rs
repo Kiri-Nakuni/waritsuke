@@ -26,7 +26,7 @@ use crate::para::Para;
 pub(crate) enum Elem<'a> {
     /// 場所だけを決める要素（見出し、空き行、ブロック、行分割を決めてある段落の行など）と、合印のある脚注、参照の
     /// 端。
-    Fixed { piece: Piece, notes: &'a [usize], marks: Vec<Mark> },
+    Fixed { index: usize, piece: Piece, marks: Vec<Mark> },
     /// 行分割も決める段落。
     Para(ParaElem<'a>),
 }
@@ -96,7 +96,9 @@ struct Node {
 /// 同じ進み具合（要素の番号、行の始まりの箱）の状態の表。並びは見つけた順。
 #[derive(Default)]
 struct Bucket {
-    index: HashMap<(usize, u8, PageKey), usize>,
+    /// 状態を一つにまとめる鍵：前の行の状態、段落の中の行（孤立行の罰）、段落の行数と行長を削られた行の数（段落の
+    /// 変種の制限の枝刈りに使うので、違えば別の状態）、ページの状態。
+    index: HashMap<(usize, u8, u16, u16, PageKey), usize>,
     order: Vec<usize>,
 }
 
@@ -161,7 +163,13 @@ pub(crate) fn solve(
                 continue;
             };
             let mut push_node = |nodes: &mut Vec<Node>, to: (usize, usize), node: Node| {
-                let key = (node.prev, node.line_no, node.state.as_ref().expect("新しい状態").key(cx));
+                let key = (
+                    node.prev,
+                    node.line_no,
+                    node.para_lines,
+                    node.cut_lines,
+                    node.state.as_ref().expect("新しい状態").key(cx),
+                );
                 let bucket = buckets.entry(to).or_default();
                 match bucket.index.get(&key) {
                     Some(&old) if nodes[old].cost <= node.cost => {}
@@ -182,16 +190,23 @@ pub(crate) fn solve(
                 }
             };
             match elem {
-                Elem::Fixed { piece, notes, marks } => {
+                Elem::Fixed { index, piece, marks } => {
                     // 天地の浮動体は、今の段の地に置くか、次の段の天へ送るかを選ぶ。
                     let pushes: &[bool] =
                         if piece.float.is_some() && choices == Choices::All { &[false, true] } else { &[false] };
                     for &push in pushes {
                         let mut st = state.clone();
                         let piece = Piece { push, ..*piece };
-                        let Some(extra) =
-                            step(cx, &mut st, &piece, notes, marks, follow(true), (false, false), penalties)
-                        else {
+                        let Some(extra) = step(
+                            cx,
+                            &mut st,
+                            (*index, &cx.foot.of_piece[*index]),
+                            &piece,
+                            marks,
+                            follow(true),
+                            (false, false),
+                            penalties,
+                        ) else {
                             continue;
                         };
                         let node = Node {
@@ -271,7 +286,7 @@ pub(crate) fn solve(
                             let piece = Piece { push, ..piece };
                             let tail = (line_no >= 1 && final_line, line_no == 1);
                             let Some(extra) =
-                                step(cx, &mut st, &piece, &notes, &marks, follow(final_line), tail, penalties)
+                                step(cx, &mut st, (0, &notes), &piece, &marks, follow(final_line), tail, penalties)
                             else {
                                 continue;
                             };
@@ -335,8 +350,8 @@ struct Penalties {
 fn step(
     cx: &FlowCtx<'_>,
     st: &mut PageState,
+    (index, notes): (usize, &[usize]),
     piece: &Piece,
-    notes: &[usize],
     marks: &[Mark],
     follow: Follow<'_>,
     (last_line, second_line): (bool, bool),
@@ -344,7 +359,7 @@ fn step(
 ) -> Option<u64> {
     let before = st.spot();
     let room = st.room(cx);
-    st.place_marked(cx, piece, notes, marks, follow);
+    st.place_marked(cx, index, piece, notes, marks, follow);
     st.forget(cx);
     let away = st.take_ref_cost()?
         + u64::from(st.take_float_distance()) * u64::from(penalties.fixed.float_away)

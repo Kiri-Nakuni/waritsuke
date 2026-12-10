@@ -8,6 +8,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 
 1. 文字クラス・空き量・禁則・行の調整は、JLReq の附属書の表をそのままデータとして使う。
 2. 行分割は、現状では追い込み優先の貪欲法と、段落全体の費用を最小にする方法（Knuth–Plass の変形）の二つ。
+  文書全体最適化（`Mode::Compile`）は、時間と空間の計算量を保証できないので非推奨にした。
 3. 差分組版：段落ごとの結果をキャッシュし、編集された段落だけを組み直す。結果は全体を組み直したときと
   一致する（性質テストで確かめている）。
 4. コアは Qt にも原稿の記法にも依存しない。原稿の記法の解析は別のクレートにする。
@@ -23,7 +24,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 | `waritsuke-core` | Waritsukeの本体。構造化された文書（`Document`）を受け取り、表示リスト（`Layout`）を返す |
 | `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
 | `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
-| `waritsuke-svg` | 確認用：表示リストを SVG に描く（`waritsuke-render`） |
+| `waritsuke-svg` | 表示リストを SVG に描く（確認用の `waritsuke-render` も） |
 
 ## 使い方（Rust）
 
@@ -41,6 +42,13 @@ for d in &layout.diagnostics { eprintln!("{:?}: {}", d.kind, d.message); }
 
 `Document` は記法を通さずに直接組み立ててもよい（`Block::Paragraph`、`InlineKind::Text`・`Ruby`・
 `TateChuYoko`・`Warichu`・`Emphasis`・`Jidori`・`Kern`・`Space`・`LineBreak`、段落の設定は `Paragraph::style`）。
+字の色は `InlineStyle::fill`・`stroke` で付け、`layout.colors` の色の表を番号で引く。
+
+リンク・数式・印・スクリプトなどの構造の節は、段落の中は `Paragraph::spans`、ブロックの並びは `Document::spans`
+に、範囲と役割・鍵で書く。節は組版の結果を変えない。組んだ節は `layout.specials` に、行ごとの矩形と包む節
+（`parent`）の付いた形で返り、字形の並びは `GlyphRun::special` で一番内側の節を指す。中身（URL・数式の SVG・
+スクリプト）は使う側が鍵で引く。SVG（`waritsuke_svg::page_svg_special`）と Qt（`waritsuke_qt::page_specials` と
+`paint_svgs`）は、中身の SVG を節の矩形にそのまま描く。
 
 ## 使い方（C++、Qt 6・CMake）
 
@@ -49,7 +57,7 @@ Qt の層の `TypesetView`（QML）・`TypesetDocument`・`waritsuke::TypesetWid
 チェーンが要る。詳しくは [crates/waritsuke-qt/README.md](crates/waritsuke-qt/README.md)）。
 
 ```cmake
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Svg)
 add_subdirectory(waritsuke/crates/waritsuke-qt waritsuke)
 target_link_libraries(app PRIVATE Waritsuke::Qt)
 ```
@@ -90,10 +98,11 @@ cargo test --release  # 速い
 | v0.9.0 | 行組版の残り（見出しの残り：副題・同行見出し・扉、添え字の残り、書体、段落のそろえの既定、ノンブルを置かないページ）。上書き・代替のフォントと名前でのフォントの指定は先に入れた | 済 |
 | v0.10.0 | 外部オブジェクト（何行かを持つインラインの箱、ブロック、重ねて描くもの、ページの領域の公開）、振分け、窓見出し | 済 |
 | v0.11.0 | 文書全体最適化（行分割とページの同時決定）と浮動体、見開きの制約、位置に依存する文言、タブ | 済 |
-| v0.12.0 | マクロ用のコールバック | 予定 |
-| v0.13.0 | 描画機能 | 予定 |
+| v0.12.0 | 組んだ結果から決まる文言の残り（カウンタ、見出し・浮動体の番号とその参照、浮動体のキャプション）、字の色、構造の節（リンク・数式・印・スクリプト）、ページなしのモードのブロックごとの区画、`Mode::Compile` の非推奨 | 済 |
+| v0.13.0 | 表（JLReq §4.4） | 予定 |
+| v0.13.0 の後 | Markdown の入力の層（版の番号は未定） | 予定 |
 | v0.14.0 | PDF/UA-1 の出力 | 予定 |
-| v0.15.x | JLReq の残り（表など） | 予定 |
+| v0.15.x | JLReq の残り | 予定 |
 | v1.0.0 | コードのリファクタ、API と文書の整備、漢文など用の拡張ができるかの検査 | 予定 |
 
 版ごとの中身と順の理由は [要件定義 §1.1](https://github.com/Kiri-Nakuni/waritsuke/wiki/Requirements)（Wiki） にある。

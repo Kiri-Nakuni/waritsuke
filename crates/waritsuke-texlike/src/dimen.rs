@@ -120,7 +120,9 @@ fn absolute(n: &Number, unit: &str, whole: &str) -> Result<Sp, String> {
                 int += frac / 65536;
                 frac %= 65536;
             }
-            int.checked_mul(65536).ok_or_else(|| format!("長さが大きすぎる：`{whole}`"))? + frac
+            int.checked_mul(65536)
+                .and_then(|v| v.checked_add(frac))
+                .ok_or_else(|| format!("長さが大きすぎる：`{whole}`"))?
         }
     };
     Ok(Sp(if n.negative { -v } else { v }))
