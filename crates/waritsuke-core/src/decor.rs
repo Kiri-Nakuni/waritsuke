@@ -262,6 +262,7 @@ impl<'a> Canvas<'a> {
             rect,
             depth: 0,
             clip: None,
+            special: None,
         }));
     }
 
@@ -273,7 +274,7 @@ impl<'a> Canvas<'a> {
     /// 塗りつぶした矩形（罫・下線など）を足す。
     pub fn rule(&mut self, rect: Rect) {
         let Rect { x, y, width, height } = rect;
-        self.items.push(DisplayItem::Rule(crate::RuleItem::new(Rect { x, y, width, height }, None)));
+        self.items.push(DisplayItem::Rule(crate::RuleItem::new(Rect { x, y, width, height }, None, None)));
     }
 
     /// 長さを、本文の字の大きさで解決する（`zw` は基本版面の和文の字の大きさ）。

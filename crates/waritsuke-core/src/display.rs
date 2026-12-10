@@ -291,6 +291,8 @@ pub struct Wave {
     pub wavelength: Sp,
     /// 線の色（`None` は不透明の黒）。
     pub stroke: Option<crate::Paint>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
 }
 
 impl Wave {
@@ -327,6 +329,8 @@ pub struct PlacedObject {
     pub depth: i32,
     /// 描く範囲を、この矩形の中に限る（途中で断つリーダーの画像、[`crate::Leader::Image`]）。`None` は `rect` の全体。
     pub clip: Option<Rect>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
 }
 
 /// 矩形。位置はページの左上からの左上の角。
@@ -375,11 +379,13 @@ pub struct RuleItem {
     pub rect: Rect,
     /// 塗り（`None` は不透明の黒）。
     pub fill: Option<crate::Paint>,
+    /// 包む一番内側の構造の節（[`Layout::specials`] の番号）。
+    pub special: Option<u32>,
 }
 
 impl RuleItem {
-    pub(crate) fn new(rect: Rect, fill: Option<crate::Paint>) -> RuleItem {
-        RuleItem { rect, fill }
+    pub(crate) fn new(rect: Rect, fill: Option<crate::Paint>, special: Option<u32>) -> RuleItem {
+        RuleItem { rect, fill, special }
     }
 }
 

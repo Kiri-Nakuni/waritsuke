@@ -7,13 +7,15 @@
 //! 注の本文は、別行の引用（[`Quote`]）にして組む：後注は [`Block::Endnotes`] ごとにまとめ、脚注は一つずつ
 //! （ページ組版が脚注の領域に行を割り付ける）。
 
+use std::collections::HashMap;
+
 use crate::display::{Diagnostic, DiagnosticKind};
 use crate::doc::{Block, Document, Inline, InlineKind, Note, NoteKind, Paragraph, ParagraphStyle, Quote};
 use crate::length::{Length, Scaled, Sp};
 use crate::settings::{NoteReset, NoteStyle, PageMode};
 
 /// 組版の前に決めた注の情報。
-pub(crate) struct Prepared {
+pub(crate) struct Prepared<'a> {
     /// focus の段落番号を保つため、キャプションの注情報は本文の後に並べる。
     pub caption_start: usize,
     /// 文書の段落ごと（[`prepare`] の順）の、その段落の注の番号と、脚注の領域に置く脚注ならその番号
@@ -27,9 +29,12 @@ pub(crate) struct Prepared {
     footnotes: Vec<(NoteKind, Quote)>,
     /// ページなしのモードの、注の領域に置く種類の注：文書の末尾に、後注の後ろにまとめて置く。
     trailing_footnotes: Option<Quote>,
+    /// 注の本文から作った段落（番地で引く）の元：注の本文の段落と、インライン要素ごとのその中の番号（番号の字
+    /// など、元のない要素は `None`）。構造の節を引き継ぐのに使う。
+    origins: HashMap<*const Paragraph, (&'a Paragraph, Vec<Option<usize>>)>,
 }
 
-impl Prepared {
+impl<'a> Prepared<'a> {
     /// `k` 番目の段落の注の番号。
     pub fn numbers(&self, k: usize) -> &[u32] {
         self.numbers.get(k).map_or(&[], Vec::as_slice)
@@ -61,6 +66,16 @@ impl Prepared {
         self.trailing_footnotes.as_ref()
     }
 
+    /// 注の本文から作った段落と、その元（[`Prepared::origins`] の欄）。
+    pub fn origins(&self) -> impl Iterator<Item = (&Paragraph, &'a Paragraph, &[Option<usize>])> {
+        let quotes =
+            self.endnotes.iter().flatten().chain(self.footnotes.iter().map(|f| &f.1)).chain(&self.trailing_footnotes);
+        quotes.flat_map(|q| &q.paragraphs).filter_map(|p| {
+            let (body, map) = self.origins.get(&(p as *const Paragraph))?;
+            Some((p, *body, map.as_slice()))
+        })
+    }
+
     /// `k` 番目の `Endnotes` に置く後注（`k` が `Endnotes` の数なら、文書の末尾の分）。
     pub fn endnotes(&self, k: usize) -> Option<&Quote> {
         self.endnotes.get(k).and_then(Option::as_ref)
@@ -70,22 +85,23 @@ impl Prepared {
 /// 番号を振り、後注のブロックを作る。段落は組む順（ブロックの順。見出しの文字列、引用の段落を含み、後注の本文は
 /// 含まない）に数える。`measure` は基本版面の行長、`ja_size` は本文の和文の字の大きさ、`resolve` は本文の字の
 /// 大きさで長さを解決する。
-pub(crate) fn prepare(
-    doc: &Document,
+pub(crate) fn prepare<'a>(
+    doc: &'a Document,
     measure: Sp,
     ja_size: Sp,
     resolve: impl Fn(Length) -> Sp,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Prepared {
+) -> Prepared<'a> {
     let notes = &doc.settings.notes;
     // 注の領域に置くのは、横組の脚注（§4.2.5）と縦組の傍注（§4.2.6）。縦組の脚注・横組の傍注（§4.2.7）は
     // v0.8.0 の作業中。
     let paged = matches!(doc.settings.page.mode, PageMode::Paged { .. });
     let dir = doc.settings.direction;
     let parallel_chars = notes.parallel.chars;
-    let block = |kind: NoteKind, items: &mut Vec<(u32, &Inline, &Note)>| {
+    let mut origins = HashMap::new();
+    let mut block = |kind: NoteKind, items: &mut Vec<(u32, &'a Inline, &'a Note)>| {
         let chars = (placement(dir, kind) == Some(Placement::Parallel)).then_some(parallel_chars);
-        note_block(doc, notes.style(kind), chars, items, measure, ja_size, &resolve)
+        note_block(doc, notes.style(kind), chars, items, measure, ja_size, &resolve, &mut origins)
     };
     let mut st = State::default();
     let mut endnotes = Vec::new();
@@ -166,7 +182,15 @@ pub(crate) fn prepare(
     let caption_start = st.numbers.len();
     st.numbers.extend(caption_numbers);
     st.ids.extend(caption_ids);
-    Prepared { caption_start, numbers: st.numbers, footnote_ids: st.ids, endnotes, footnotes, trailing_footnotes }
+    Prepared {
+        caption_start,
+        numbers: st.numbers,
+        footnote_ids: st.ids,
+        endnotes,
+        footnotes,
+        trailing_footnotes,
+        origins,
+    }
 }
 
 /// [`prepare`] の途中の状態。
@@ -246,14 +270,16 @@ const KINDS: [NoteKind; 4] = [NoteKind::Footnote, NoteKind::Endnote, NoteKind::S
 ///
 /// 行長は注の字の大きさの整数倍にし、行末を版面の端に接するように、字下げ（`indent`）を少し増やす。番号の
 /// 後ろは注の字の大きさの全角アキ、2 行目以下はさらに全角下げる。
-fn note_block(
+#[allow(clippy::too_many_arguments)]
+fn note_block<'a>(
     doc: &Document,
     style: &NoteStyle,
     parallel: Option<u32>,
-    pending: &mut Vec<(u32, &Inline, &Note)>,
+    pending: &mut Vec<(u32, &'a Inline, &'a Note)>,
     measure: Sp,
     ja_size: Sp,
     resolve: &impl Fn(Length) -> Sp,
+    origins: &mut HashMap<*const Paragraph, (&'a Paragraph, Vec<Option<usize>>)>,
 ) -> Option<Quote> {
     if pending.is_empty() {
         return None;
@@ -272,6 +298,7 @@ fn note_block(
         }
     };
     let mut paragraphs = Vec::new();
+    let mut maps = Vec::new();
     for (n, mark, note) in pending.drain(..) {
         for (k, body) in note.body.iter().enumerate() {
             let mut inlines = Vec::with_capacity(body.inlines.len() + 2);
@@ -297,7 +324,12 @@ fn note_block(
                     style: Default::default(),
                 });
             }
-            inlines.extend(body.inlines.iter().filter(|i| !matches!(i.kind, InlineKind::Note(_))).cloned());
+            let mut map = vec![None; inlines.len()];
+            for (i, x) in body.inlines.iter().enumerate().filter(|(_, x)| !matches!(x.kind, InlineKind::Note(_))) {
+                inlines.push(x.clone());
+                map.push(Some(i));
+            }
+            maps.push((body, map));
             let first_indent = match parallel {
                 Some(_) if k == 0 => indent,
                 None if k == 0 => -hang,
@@ -315,6 +347,9 @@ fn note_block(
                 },
             });
         }
+    }
+    for (p, origin) in paragraphs.iter().zip(maps) {
+        origins.insert(p as *const Paragraph, origin);
     }
     Some(Quote {
         paragraphs,

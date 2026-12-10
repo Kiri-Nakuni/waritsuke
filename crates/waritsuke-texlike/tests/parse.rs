@@ -1359,6 +1359,14 @@ fn specials() {
     assert!(!body_err("\\href{u}{a\n\nb}").is_empty());
     assert!(!body_err("\\begin{special}[role=mark]{k}\na").is_empty());
     assert!(!body_err("\\special[lang=js]{k}{a}").is_empty());
+    // 注の本文の中の節。
+    let d = doc(&format!("{FRONT}本文\\endnote{{注の\\href{{u}}{{リンク}}}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let note = p.inlines.iter().find_map(|i| match &i.kind {
+        waritsuke_core::InlineKind::Note(n) => Some(n),
+        _ => None,
+    });
+    assert_eq!(note.expect("注").body[0].spans[0].special, Special::new(SpecialRole::Link, "u"));
 }
 
 #[test]

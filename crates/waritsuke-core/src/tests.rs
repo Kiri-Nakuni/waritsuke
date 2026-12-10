@@ -5607,3 +5607,64 @@ fn page_color() {
         l.pages.iter().map(|p| &p.items).collect::<Vec<_>>()
     );
 }
+
+/// 注の本文の中の節と、罫・波線・外部オブジェクトの節（[`crate::RuleItem::special`] など）。
+#[test]
+fn special_in_notes_and_items() {
+    use crate::{
+        DisplayItem, InlineObject, InlineSpan, InlineStyle, LineStyle, Note, NoteKind, Object, ObjectWrap, Special,
+        SpecialRole,
+    };
+    let Some(f) = fonts() else { return };
+    let mut body = para_of(vec![text("注の"), text("リンク"), text("本文")]);
+    body.spans = vec![InlineSpan { range: 1..2, special: Special::new(SpecialRole::Link, "注") }];
+    let note = Inline {
+        kind: InlineKind::Note(Note { kind: NoteKind::Endnote, body: vec![body] }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let mut struck = text("線");
+    struck.style = InlineStyle { strike: Some(LineStyle::Solid), ..Default::default() };
+    let mut wavy = text("波");
+    wavy.style = InlineStyle { side_line: Some(LineStyle::Wavy), ..Default::default() };
+    let object = Inline {
+        kind: InlineKind::Object(InlineObject {
+            object: Object { key: "eq".into(), ..Object::default() },
+            length: Length::Zw(Scaled(65536)),
+            lines: 1,
+            wrap: ObjectWrap::Expand,
+            descent: None,
+        }),
+        source: SourceSpan::default(),
+        style: Default::default(),
+    };
+    let mut p = para_of(vec![text("前"), struck, wavy, object, text("後"), note]);
+    p.spans = vec![InlineSpan { range: 1..4, special: Special::new(SpecialRole::Mark, "印") }];
+    let doc = Document {
+        settings: settings(f.clone(), Direction::Yoko, 20),
+        counters: vec![],
+        blocks: vec![Block::Paragraph(p), Block::Endnotes],
+        script_lang: None,
+        spans: Vec::new(),
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let keys: Vec<&str> = l.specials.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["印", "注"]);
+    // 注の本文の節：合印の外なので親はない。後注の行の断片を持ち、字形の並びが指す。
+    assert_eq!(l.specials[1].parent, None);
+    assert_eq!(l.specials[1].fragments.len(), 1);
+    let items: Vec<&DisplayItem> = l.pages.iter().flat_map(|p| p.all_items()).collect();
+    let run = items
+        .iter()
+        .find_map(|i| if let DisplayItem::Glyphs(r) = i { r.text.contains("リンク").then_some(r) } else { None })
+        .expect("注の本文がない");
+    assert_eq!(run.special, Some(1));
+    // 罫・波線・外部オブジェクトは包む節を指す。
+    let rules: Vec<Option<u32>> =
+        items.iter().filter_map(|i| if let DisplayItem::Rule(r) = i { Some(r.special) } else { None }).collect();
+    let waves: Vec<Option<u32>> =
+        items.iter().filter_map(|i| if let DisplayItem::Wave(w) = i { Some(w.special) } else { None }).collect();
+    let objects: Vec<Option<u32>> =
+        items.iter().filter_map(|i| if let DisplayItem::Object(o) = i { Some(o.special) } else { None }).collect();
+    assert_eq!((rules, waves, objects), (vec![Some(0)], vec![Some(0)], vec![Some(0)]));
+}

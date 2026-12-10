@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::display::{Diagnostic, DiagnosticKind, Rect};
-use crate::doc::{Block, Document, Paragraph, SourceSpan};
+use crate::doc::{Block, BlockObject, Document, InlineKind, Paragraph, SourceSpan, TitleItem};
 
 /// 構造の節の役割。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -81,6 +81,8 @@ pub(crate) struct SpecialPlan {
     items: Vec<SpecialItem>,
     /// 段落の番地で引く（段落は組版の間、文書か、組版のエンジンが作った段落に借りられたまま動かない）。
     by_para: HashMap<*const Paragraph, ParaSpecials>,
+    /// ブロックの外部オブジェクトを包む一番内側の節（オブジェクトの番地で引く）。
+    by_object: HashMap<*const BlockObject, Option<u32>>,
     /// 行ごとの断片：節の番号、ページの番号、矩形。
     fragments: RefCell<Vec<(u32, u32, Rect)>>,
 }
@@ -88,17 +90,11 @@ pub(crate) struct SpecialPlan {
 impl SpecialPlan {
     /// 文書の節を確かめる。範囲が空か外れている節と、前の節と交差する節は外し、診断を足す。
     pub fn new(doc: &Document, diagnostics: &mut Vec<Diagnostic>) -> SpecialPlan {
-        let mut plan = SpecialPlan { items: Vec::new(), by_para: HashMap::new(), fragments: RefCell::new(Vec::new()) };
-        let invalid = |s: &Special, crossing: bool, diagnostics: &mut Vec<Diagnostic>| {
-            diagnostics.push(Diagnostic {
-                kind: DiagnosticKind::Input,
-                source: SourceSpan::default(),
-                message: if crossing {
-                    crate::Message::SpecialCrossing { key: s.key.clone() }
-                } else {
-                    crate::Message::SpecialOutOfRange { key: s.key.clone() }
-                },
-            })
+        let mut plan = SpecialPlan {
+            items: Vec::new(),
+            by_para: HashMap::new(),
+            by_object: HashMap::new(),
+            fragments: RefCell::new(Vec::new()),
         };
         let mut blocks: Vec<&BlockSpan> = doc.spans.iter().collect();
         blocks.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
@@ -126,26 +122,52 @@ impl SpecialPlan {
                 _ => Box::new(std::iter::empty()),
             };
             for p in paragraphs {
-                let mut spans: Vec<&InlineSpan> = p.spans.iter().collect();
-                spans.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
-                let mut inline = vec![None; p.inlines.len()];
-                let mut inner: Vec<(u32, usize)> = Vec::new();
-                for s in spans {
-                    inner.retain(|&(_, end)| end > s.range.start);
-                    if s.range.start >= s.range.end || s.range.end > p.inlines.len() {
-                        invalid(&s.special, false, diagnostics);
-                    } else if inner.last().is_some_and(|&(_, end)| end < s.range.end) {
-                        invalid(&s.special, true, diagnostics);
-                    } else {
-                        let id = plan.push(&s.special, inner.last().map(|o| o.0).or(base), doc);
-                        inline[s.range.clone()].fill(Some(id));
-                        inner.push((id, s.range.end));
-                    }
+                plan.paragraph(p, base, doc, diagnostics);
+            }
+            let objects: Box<dyn Iterator<Item = &BlockObject>> = match b {
+                Block::Object(o) => Box::new(std::iter::once(o)),
+                Block::TitlePage(t) => Box::new(t.content.iter().filter_map(|i| match i {
+                    TitleItem::Object(o) => Some(o),
+                    _ => None,
+                })),
+                _ => Box::new(std::iter::empty()),
+            };
+            for o in objects {
+                plan.by_object.insert(o as *const BlockObject, base);
+                if let Some(c) = &o.caption {
+                    plan.paragraph(&c.paragraph, base, doc, diagnostics);
                 }
-                plan.by_para.insert(p as *const Paragraph, ParaSpecials { base, inline });
             }
         }
         plan
+    }
+
+    /// 段落 `p` の節を確かめて番号を振る。注の本文の段落は、合印の節（なければ `base`）の中に置く。
+    fn paragraph(&mut self, p: &Paragraph, base: Option<u32>, doc: &Document, diagnostics: &mut Vec<Diagnostic>) {
+        let mut spans: Vec<&InlineSpan> = p.spans.iter().collect();
+        spans.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+        let mut inline = vec![None; p.inlines.len()];
+        let mut inner: Vec<(u32, usize)> = Vec::new();
+        for s in spans {
+            inner.retain(|&(_, end)| end > s.range.start);
+            if s.range.start >= s.range.end || s.range.end > p.inlines.len() {
+                invalid(&s.special, false, diagnostics);
+            } else if inner.last().is_some_and(|&(_, end)| end < s.range.end) {
+                invalid(&s.special, true, diagnostics);
+            } else {
+                let id = self.push(&s.special, inner.last().map(|o| o.0).or(base), doc);
+                inline[s.range.clone()].fill(Some(id));
+                inner.push((id, s.range.end));
+            }
+        }
+        for (i, x) in p.inlines.iter().enumerate() {
+            if let InlineKind::Note(note) = &x.kind {
+                for body in &note.body {
+                    self.paragraph(body, inline[i].or(base), doc, diagnostics);
+                }
+            }
+        }
+        self.by_para.insert(p as *const Paragraph, ParaSpecials { base, inline });
     }
 
     fn push(&mut self, s: &Special, parent: Option<u32>, doc: &Document) -> u32 {
@@ -157,31 +179,40 @@ impl SpecialPlan {
         (self.items.len() - 1) as u32
     }
 
-    /// 組版のエンジンが作った段落 `made`（同行見出しなど）の節を、元の段落の並び `from`（インライン要素を順に
-    /// つないだもの。`None` は元のない要素の数）から作る。
-    pub fn derive(&mut self, made: &Paragraph, from: &[Result<&Paragraph, usize>]) {
+    /// 組版のエンジンが作った段落 `made`（同行見出し・注の本文など）の節を、インライン要素ごとの元（元の段落と
+    /// その中の番号。`None` は元のない要素）から作る。
+    pub fn derive<'p>(&mut self, made: &Paragraph, from: impl IntoIterator<Item = Option<(&'p Paragraph, usize)>>) {
         let mut inline = Vec::with_capacity(made.inlines.len());
         let mut base = None;
         for f in from {
-            match f {
-                Ok(p) => match self.by_para.get(&(*p as *const Paragraph)) {
-                    Some(s) => {
-                        base = base.or(s.base);
-                        inline.extend(s.inline.iter().map(|i| i.or(s.base)));
-                    }
-                    None => inline.extend(std::iter::repeat_n(None, p.inlines.len())),
-                },
-                Err(n) => inline.extend(std::iter::repeat_n(None, *n)),
+            let s = f.and_then(|(p, i)| Some((self.by_para.get(&(p as *const Paragraph))?, i)));
+            if let Some((s, _)) = s {
+                base = base.or(s.base);
             }
+            inline.push(s.and_then(|(s, i)| s.inline.get(i).copied().flatten().or(s.base)));
         }
         inline.resize(made.inlines.len(), None);
         self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline });
+    }
+
+    /// ブロックの外部オブジェクト `o` を包む一番内側の節。
+    pub fn of_object(&self, o: &BlockObject) -> Option<u32> {
+        self.by_object.get(&(o as *const BlockObject)).copied().flatten()
     }
 
     /// 段落 `p` のインライン要素 `inline` の一番内側の節。
     pub fn of(&self, p: &Paragraph, inline: u32) -> Option<u32> {
         let s = self.by_para.get(&(p as *const Paragraph))?;
         s.inline.get(inline as usize).copied().flatten().or(s.base)
+    }
+
+    /// ブロックの外部オブジェクト `o` の矩形を、それを包む節の断片に足す。
+    pub fn object_fragment(&self, o: &BlockObject, page: usize, rect: Rect) {
+        if let Some(id) = self.of_object(o) {
+            for a in self.with_ancestors(id) {
+                self.add_fragment(a, page, rect);
+            }
+        }
     }
 
     /// 節 `id` と、それを包む節。
@@ -204,4 +235,17 @@ impl SpecialPlan {
         }
         items
     }
+}
+
+/// 範囲が空か外れている節（`crossing` なら前の節と交差する節）の診断を足す。
+fn invalid(s: &Special, crossing: bool, diagnostics: &mut Vec<Diagnostic>) {
+    diagnostics.push(Diagnostic {
+        kind: DiagnosticKind::Input,
+        source: SourceSpan::default(),
+        message: if crossing {
+            crate::Message::SpecialCrossing { key: s.key.clone() }
+        } else {
+            crate::Message::SpecialOutOfRange { key: s.key.clone() }
+        },
+    })
 }

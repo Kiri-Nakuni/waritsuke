@@ -23,6 +23,16 @@ use crate::para::{self, Ctx, Para};
 use crate::settings::{Direction, HeadingLineGap, LineBreaking, Rules, Settings};
 use crate::shape::{Face, Fonts};
 
+/// 段落の並び `from`（インライン要素を順につないだもの。`Err` は元のない要素の数）の、要素ごとの元。
+fn origins<'p>(from: &[Result<&'p Paragraph, usize>]) -> Vec<Option<(&'p Paragraph, usize)>> {
+    from.iter()
+        .flat_map(|f| match f {
+            Ok(p) => (0..p.inlines.len()).map(|i| Some((*p, i))).collect::<Vec<_>>(),
+            Err(n) => vec![None; *n],
+        })
+        .collect()
+}
+
 /// 組み方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -344,12 +354,15 @@ impl Engine {
             } else {
                 std::iter::once(Ok(&h.paragraph)).chain(next.map(|n| [Err(1), n]).into_iter().flatten()).collect()
             };
-            specials.derive(p, &from);
+            specials.derive(p, origins(&from));
         }
         for (bi, c) in &cut_ins {
             if let Block::Heading(h) = &doc.blocks[*bi] {
-                specials.derive(&c.paragraph, &[Ok(&h.paragraph)]);
+                specials.derive(&c.paragraph, origins(&[Ok(&h.paragraph)]));
             }
+        }
+        for (made, body, map) in notes.origins() {
+            specials.derive(made, map.iter().map(|m| m.map(|i| (body, i))));
         }
         let specials = specials;
         {
@@ -1263,7 +1276,9 @@ impl Engine {
                                 rect: Rect { x: rect.x - shift, ..rect },
                                 depth: 0,
                                 clip: Some(paper),
+                                special: specials.of_object(o),
                             }));
+                            specials.object_fragment(o, p, Rect { x: rect.x - shift, ..rect });
                             if let (Some(c), Some((origin, center))) = (cap, caption_origin) {
                                 let (origin, center) = match s.direction {
                                     Direction::Yoko => (origin - shift, center),
@@ -1339,7 +1354,9 @@ impl Engine {
                         rect,
                         depth: 0,
                         clip: None,
+                        special: specials.of_object(o),
                     }));
+                    specials.object_fragment(o, page_no, rect);
                 }
                 Row::Line(pi, _) | Row::Lines(pi, _) => {
                     // 字の行の中心の、要素の先頭からの位置。一行の要素は最後の行（前は、何行かを取る外部
@@ -1450,7 +1467,7 @@ impl Engine {
                 Direction::Yoko => Rect { x, y, width: len, height: thick },
                 Direction::Tate => Rect { x: y - thick, y: x, width: thick, height: len },
             };
-            items_of[page].push(DisplayItem::Rule(crate::RuleItem::new(rect, None)));
+            items_of[page].push(DisplayItem::Rule(crate::RuleItem::new(rect, None, None)));
         }
         for l in &paginated.foot_lines {
             let (pi, set) = match &foot_tight[l.note] {
@@ -1596,6 +1613,7 @@ impl Engine {
                     rect,
                     depth: 0,
                     clip: None,
+                    special: None,
                 }));
             }
             // 重なりの順：文書のもの、飾りのものの順に並べて深さを決める。
@@ -1942,7 +1960,7 @@ struct CompileInput<'a, 'd> {
     keys: &'a [(u128, u128)],
     shapes: &'a [(Sp, Sp)],
     fixed_paras: &'a [usize],
-    notes: &'a crate::notes::Prepared,
+    notes: &'a crate::notes::Prepared<'a>,
     body: Piece,
     choices: crate::compile::Choices,
     figure_lines: Option<crate::FigureLines>,
@@ -2293,6 +2311,8 @@ struct LineSpan {
     fill: Option<crate::Paint>,
     /// 縦組で回した欧文の傍線（字の下、つまり行の左に引く）。
     rotated: bool,
+    /// 包む一番内側の構造の節。節の境で線を分ける。
+    special: Option<u32>,
 }
 
 /// 行の字形を表示リストに足すのに要るもの。
@@ -2373,23 +2393,24 @@ impl Emit<'_> {
         items: &mut Vec<DisplayItem>,
     ) {
         let Some(c) = &self.colors else { return };
-        let mut spans: Vec<(crate::Paint, Sp, Sp)> = Vec::new();
+        let mut spans: Vec<(crate::Paint, Option<u32>, Sp, Sp)> = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
             let Some(bg) = &p.inlines[u.inline as usize].style.background else { continue };
             let paint = c.palette.borrow_mut().fill(bg, c.custom);
+            let special = self.specials.and_then(|s| s.of(p, u.inline));
             let (from, to) = (set.positions[n], set.positions[n] + u.width);
             match spans.last_mut() {
-                Some(l) if l.0 == paint && l.2 >= from => l.2 = l.2.max(to),
-                _ => spans.push((paint, from, to)),
+                Some(l) if l.0 == paint && l.1 == special && l.3 >= from => l.3 = l.3.max(to),
+                _ => spans.push((paint, special, from, to)),
             }
         }
-        for (paint, from, to) in spans {
+        for (paint, special, from, to) in spans {
             let (a, len) = (origin + from, to - from);
             let rect = match self.direction {
                 Direction::Yoko => Rect { x: a, y: center - size.half(), width: len, height: size },
                 Direction::Tate => Rect { x: center - size.half(), y: a, width: size, height: len },
             };
-            items.push(DisplayItem::Rule(crate::RuleItem::new(rect, Some(paint))));
+            items.push(DisplayItem::Rule(crate::RuleItem::new(rect, Some(paint), special)));
         }
     }
 
@@ -2413,9 +2434,14 @@ impl Emit<'_> {
                 let rotated = u.glyphs.clone().next().is_some_and(|gi| para.glyphs[gi as usize].rotated);
                 let inline_style = &p.inlines[u.inline as usize].style;
                 let fill = self.paints(inline_style).0;
+                let special = self.specials.and_then(|s| s.of(p, u.inline));
                 match (pick(inline_style), &mut open) {
-                    (Some(style), Some(o)) if o.style == style && o.rotated == rotated && o.fill == fill => o.to = to,
-                    (Some(style), _) => out.extend(open.replace(LineSpan { from, to, style, fill, rotated })),
+                    (Some(style), Some(o))
+                        if o.style == style && o.rotated == rotated && o.fill == fill && o.special == special =>
+                    {
+                        o.to = to
+                    }
+                    (Some(style), _) => out.extend(open.replace(LineSpan { from, to, style, fill, rotated, special })),
                     (None, _) => out.extend(open.take()),
                 }
             }
@@ -2444,8 +2470,9 @@ impl Emit<'_> {
                         thickness: thick,
                         wavelength: Sp(size.0 / 4),
                         stroke: l.fill,
+                        special: l.special,
                     }),
-                    _ => DisplayItem::Rule(crate::RuleItem::new(rect, l.fill)),
+                    _ => DisplayItem::Rule(crate::RuleItem::new(rect, l.fill, l.special)),
                 });
             }
         }
@@ -2525,6 +2552,7 @@ impl Emit<'_> {
                             rect: rect(from, unit),
                             depth: 0,
                             clip: clip.map(|c| rect(from, c)),
+                            special: None,
                         }))
                     };
                     while k + unit <= fill.to {
@@ -2676,7 +2704,7 @@ impl Emit<'_> {
                             }
                         });
                     if let (Some(prev), Some(cur)) = (dash, ink) {
-                        rules.extend(dash_join(prev, cur, self.direction, g.size).map(|r| (r, fill)));
+                        rules.extend(dash_join(prev, cur, self.direction, g.size).map(|r| (r, fill, special)));
                     }
                     dash = ink;
                 }
@@ -2690,7 +2718,9 @@ impl Emit<'_> {
             }
         }
         items.extend(open.into_iter().map(DisplayItem::Glyphs));
-        items.extend(rules.into_iter().map(|(r, fill)| DisplayItem::Rule(crate::RuleItem::new(r, fill))));
+        items.extend(
+            rules.into_iter().map(|(r, fill, special)| DisplayItem::Rule(crate::RuleItem::new(r, fill, special))),
+        );
         self.text_lines(para, p, set, (origin, center), ja_size, items);
         self.leaders(para, p, set, (origin, center), ja_size, items);
         // インラインの外部オブジェクト：行の字の枠に揃え、`lines` 行分。行送りを広げるものは前の行の側へ、
@@ -2709,7 +2739,7 @@ impl Emit<'_> {
                 }
             }
         };
-        let placed_object = |object: &crate::Object, rect| {
+        let placed_object = |object: &crate::Object, rect, inline: u32| {
             DisplayItem::Object(crate::PlacedObject {
                 key: object.key.clone(),
                 alt: object.alt.clone(),
@@ -2717,6 +2747,7 @@ impl Emit<'_> {
                 rect,
                 depth: 0,
                 clip: None,
+                special: self.specials.and_then(|s| s.of(p, inline)),
             })
         };
         let mut placed = Vec::new();
@@ -2730,7 +2761,7 @@ impl Emit<'_> {
             };
             let descent = para.descents.iter().find(|d| d.0 == u.inline).map(|d| d.1);
             let rect = rect_of(origin + set.positions[n], u.width, lines, later, descent);
-            items.push(placed_object(object, rect));
+            items.push(placed_object(object, rect, u.inline));
             placed.push((u.inline, rect));
         }
         // 任意の改行位置の `pre`・`post` の外部オブジェクト：行頭の `post` は最初の箱の前、行末の `pre` は最後の
@@ -2741,7 +2772,7 @@ impl Emit<'_> {
             for o in &side.objects {
                 let crate::DiscPart::Object(obj) = &parts[o.part] else { continue };
                 let rect = rect_of(origin + start + o.offset, o.width, obj.lines, false, o.descent);
-                items.push(placed_object(&obj.object, rect));
+                items.push(placed_object(&obj.object, rect, inline));
                 placed.push((inline, rect));
             }
         }
@@ -2762,6 +2793,7 @@ impl Emit<'_> {
                     rect,
                     depth: 0,
                     clip: None,
+                    special: self.specials.and_then(|s| s.of(p, u.inline)),
                 }));
             }
         }
