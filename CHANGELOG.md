@@ -13,6 +13,12 @@
   間の罫は字の塗りで引く。色を使わない文書の結果は変わらない。`LayoutDiff::colors_changed`。
 - 背景のベタ塗り `InlineStyle::background`：行の中の範囲を行の和文の字の大きさの枠で塗り、字の下に罫
   （`DisplayItem::Rule`）として置く。続く要素の同じ塗りは一つにまとめる。網・枠などは重ねて描くものに任せる。
+- ページの地の色：`PageSpec::color` と、ページごとに変える `Block::PageColor`（次のブロックの最初の行が載る
+  ページから）。`Page::color` に入り、SVG と Qt は紙の全体を塗る（本文の下に重ねるものより下）。字の位置は変えない。
+- テスト用の記法：色（CSS の名前付きの色・xcolor の色空間と混ぜる式、フロントマターの `color`・`pagecolor`、
+  `\textcolor`・`\colorbox`・`\pagecolor`・`\nopagecolor`、`\textstyle` の `color`・`opacity`・`stroke`・
+  `strokewidth`・`strokeopacity`・`background`）、構造の節（`\special`・`\href`・`\mark`・`\begin{special}`、
+  フロントマターの `scriptlang`）、外部オブジェクトの `media`・`descent`、`\disc` の `pre`・`post` の中の `\object`。
 - 独自の色空間 `Color::Custom` の言い換え `Engine::set_custom_colors`。代わりの色は入れ子でもたどり、どこでも
   作れなければ黒にして `Message::ColorUnresolved` で知らせる。
 - SVG と Qt の描画が字・罫・波線の色と不透明度、字の輪郭の線を描く。

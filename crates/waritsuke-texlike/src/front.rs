@@ -38,6 +38,10 @@ pub(crate) struct FrontMatter {
     pub fallback: Vec<RuleSpec>,
     pub faces: Vec<FaceSpec>,
     pub links: Vec<FamilyLink>,
+    /// ページの地の色（`pagecolor`）。
+    pub page_color: Option<waritsuke_core::Color>,
+    /// スクリプトの節の既定の言語の名前（`scriptlang`）。
+    pub script_lang: Option<String>,
 }
 
 /// 原稿を、フロントマターと本文に分けて読む。戻り値の `usize` は本文の始まりのバイト位置。
@@ -116,6 +120,10 @@ struct Raw {
     fallback: Option<Vec<RuleSpec>>,
     faces: Vec<FaceSpec>,
     links: Vec<FamilyLink>,
+    /// 定義した色（`color = 名前 値`。書いた順に、前の定義を使える）。
+    colors: crate::color::ColorTable,
+    page_color: Option<waritsuke_core::Color>,
+    script_lang: Option<String>,
     kinsoku: Option<KinsokuLevel>,
     indent: Option<Length>,
     hanging: Option<bool>,
@@ -562,6 +570,20 @@ impl Raw {
                 self.faces.push(parse_face(raw).map_err(&err)?);
                 Ok(())
             }
+            // 色の定義は一行に一つ：`color = 名前 値`（値は色の式か `色空間:値`）。
+            "color" => {
+                let (name, expr) = value
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| err(format!("`color` は `名前 値`：`{value}`")))?;
+                let color = self.colors.parse(expr).map_err(&err)?;
+                self.colors.define(name.trim(), color);
+                Ok(())
+            }
+            "pagecolor" => {
+                let color = self.colors.parse(value).map_err(&err)?;
+                put(&mut self.page_color, color, dup)
+            }
+            "scriptlang" => put(&mut self.script_lang, value.to_owned(), dup),
             "facelink" => {
                 let link = parse_link(raw).map_err(&err)?;
                 if self.links.iter().any(|l| l.family == link.family && l.script == link.script) {
@@ -719,7 +741,10 @@ impl Raw {
                 }
                 links
             },
+            page_color: self.page_color,
+            script_lang: self.script_lang,
             body: BodyDefaults {
+                colors: self.colors,
                 align: self.align.unwrap_or_default(),
                 headings: {
                     let mut levels = HeadingLevels::new(direction);

@@ -66,7 +66,9 @@ pub fn page_svg_special(
     let mut s = String::new();
     writeln!(s, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#)
         .unwrap();
-    writeln!(s, r#"<rect width="{w}" height="{h}" fill="white" stroke="gray" stroke-width="0.5"/>"#).unwrap();
+    // 紙（地の色があれば塗る）。
+    let paper = paint_attr(layout, "fill", page.color, Some("white"));
+    writeln!(s, r#"<rect width="{w}" height="{h}"{paper} stroke="gray" stroke-width="0.5"/>"#).unwrap();
     for item in page.all_items() {
         if let DisplayItem::Rule(rule) = item {
             let r = rule.rect;

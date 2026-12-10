@@ -155,6 +155,7 @@ mod tests {
             mode: PageMode::Unpaged,
             chars_per_line: 20,
             line_spacing: LineSpacing::Pitch(Length::default()),
+            color: None,
         };
         let settings = Settings::new(FontSet::new(font.clone(), font), Direction::Yoko, page);
         let inlines = kinds.into_iter().map(|k| Inline::new(k, SourceSpan::default())).collect();

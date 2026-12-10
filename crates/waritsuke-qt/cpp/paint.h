@@ -17,7 +17,7 @@ void register_font(std::uint64_t key, rust::Slice<const std::uint8_t> data);
 void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice<const PaintGlyph> glyphs);
 
 // ページの地（白い矩形）を描く。
-void paint_paper(QPainter* painter, double x, double y, double width, double height);
+void paint_paper(QPainter* painter, double x, double y, double width, double height, std::uint32_t color);
 
 // 罫（塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ, 色（0xAARRGGBB）を続けた列。
 void paint_rules(QPainter* painter, rust::Slice<const double> rects);

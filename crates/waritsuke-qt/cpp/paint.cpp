@@ -121,9 +121,11 @@ void paint_runs(QPainter* painter, rust::Slice<const PaintRun> runs, rust::Slice
     }
 }
 
-void paint_paper(QPainter* painter, double x, double y, double width, double height)
+void paint_paper(QPainter* painter, double x, double y, double width, double height, std::uint32_t color)
 {
+    // 白い紙に、地の色（不透明度つき）を重ねる。
     painter->fillRect(QRectF(x, y, width, height), Qt::white);
+    painter->fillRect(QRectF(x, y, width, height), QColor::fromRgba(static_cast<QRgb>(color)));
 }
 
 void paint_rules(QPainter* painter, rust::Slice<const double> rects)

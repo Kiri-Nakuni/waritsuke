@@ -37,6 +37,7 @@ fn settings(fonts: FontSet, direction: Direction, chars: u32) -> Settings {
             mode: PageMode::Unpaged,
             chars_per_line: chars,
             line_spacing: LineSpacing::Pitch(Length::Zw(Scaled(65536 * 7 / 4))),
+            color: None,
         },
         rules: Rules::default(),
         focus_breaking: Default::default(),
@@ -5567,4 +5568,42 @@ fn background_fill() {
     assert!(r.rect.x > xs[0] && r.rect.x <= xs[1]);
     assert!(r.rect.x + r.rect.width <= *xs.last().unwrap());
     assert_eq!(l.colors.len(), 1);
+}
+
+#[test]
+fn page_color() {
+    use crate::{Color, Fill};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f.clone(), Direction::Yoko, 20);
+    s.page.color = Some(Fill::new(Color::Gray(Scaled(32768))));
+    let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    let red = Color::Srgb { r: Scaled::ONE, g: Scaled(0), b: Scaled(0) };
+    let doc = Document {
+        settings: s,
+        counters: vec![],
+        blocks: vec![
+            p("一"),
+            Block::PageColor(Some(Fill::new(red.clone()))),
+            p("二"),
+            p("三"),
+            Block::PageColor(None),
+            p("四"),
+        ],
+        script_lang: None,
+        spans: Vec::new(),
+    };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert_eq!(l.pages.len(), 4, "PROBE: ページなしのモードの区画はブロックごと");
+    let colors: Vec<Option<&Color>> =
+        l.pages.iter().map(|pg| pg.color.map(|c| &l.colors[c.color.0 as usize].canon)).collect();
+    assert_eq!(colors, vec![Some(&Color::Gray(Scaled(32768))), Some(&red), Some(&red), None]);
+    // 地の色は字の位置を変えない。
+    let mut plain = doc.clone();
+    plain.blocks.retain(|b| !matches!(b, Block::PageColor(_)));
+    plain.settings.page.color = None;
+    let pl = Engine::new().layout(&plain, Mode::Preview { focus: None });
+    assert_eq!(
+        pl.pages.iter().map(|p| &p.items).collect::<Vec<_>>(),
+        l.pages.iter().map(|p| &p.items).collect::<Vec<_>>()
+    );
 }

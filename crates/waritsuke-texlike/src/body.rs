@@ -33,20 +33,22 @@ use waritsuke_core::{
 };
 
 use crate::ParseError;
+use crate::color::ColorTable;
 use crate::dimen::{parse_length, parse_scaled};
 use crate::heading::{HeadingLevels, HeadingSpec, level_of};
 use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
+use waritsuke_core::{BlockSpan, InlineSpan, Special, SpecialRole};
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
-pub(crate) fn parse(
-    src: &str,
-    start: usize,
-    defaults: &BodyDefaults,
-    errors: &mut Vec<ParseError>,
-) -> (Vec<Block>, Vec<waritsuke_core::CounterDef>) {
+pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Body {
     let mut sc = Scanner { src, pos: start };
-    let mut b = Builder { levels: defaults.headings.clone(), align: defaults.align, ..Builder::default() };
+    let mut b = Builder {
+        levels: defaults.headings.clone(),
+        align: defaults.align,
+        colors: defaults.colors.clone(),
+        ..Builder::default()
+    };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
     if let Some((_, at, end)) = &b.quote {
@@ -63,7 +65,85 @@ pub(crate) fn parse(
             errors.push(e);
         }
     }
-    (b.blocks, b.counters)
+    for (_, _, at, end) in std::mem::take(&mut b.open_specials) {
+        errors.push(ParseError::new(at, end, "`\\begin{special}` に対応する `\\end{special}` がない"));
+    }
+    Body { blocks: b.blocks, counters: b.counters, spans: b.doc_spans }
+}
+
+/// `\\disc` の `pre`・`post` の引数：文字列と `\\object[…]{パス}` を並べたもの（空白は書けない）。
+fn disc_parts(src: &str) -> Result<Vec<DiscPart>, String> {
+    use crate::object::{ObjectCommand, ObjectOptions};
+    let mut sc = Scanner { src, pos: 0 };
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    while let Some(c) = sc.peek() {
+        if c.is_whitespace() {
+            return Err("`\\disc` の文字列に空白は書けない".into());
+        }
+        if c != '\\' {
+            sc.bump();
+            text.push(c);
+            continue;
+        }
+        if !src[sc.pos..].starts_with("\\object") {
+            sc.bump();
+            match sc.bump() {
+                Some(e) if is_escapable(e) => {
+                    text.push(e);
+                    continue;
+                }
+                _ => return Err("`\\disc` の `pre`・`post` に書ける命令は `\\object` だけ".into()),
+            }
+        }
+        sc.pos += "\\object".len();
+        let options = read_option(&mut sc).map_err(|e| e.message)?;
+        let key = read_arg(&mut sc, false).map_err(|e| e.message)?.pieces.concat();
+        let o = ObjectOptions::parse(ObjectCommand::Inline, &key, options.as_deref())?;
+        if !text.is_empty() {
+            parts.push(DiscPart::Text(std::mem::take(&mut text)));
+        }
+        parts.push(DiscPart::Object(o.inline()));
+    }
+    if !text.is_empty() {
+        parts.push(DiscPart::Text(text));
+    }
+    Ok(parts)
+}
+
+/// 構造の節の選択肢 `role=…`（`link`・`formula`・`mark`・`script`、ほかは使う側の名前）と `lang=…`（スクリプトの
+/// 言語の名前）。
+fn special_role(opts: Option<&str>) -> Result<SpecialRole, String> {
+    let (mut role, mut lang) = (None, None);
+    for item in opts.unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match item.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+            Some(("role", v)) => role = Some(v.to_owned()),
+            Some(("lang", v)) => lang = Some(v.to_owned()),
+            _ => return Err(format!("構造の節の選択肢は `role=…`・`lang=…`：`{item}`")),
+        }
+    }
+    let role = role.ok_or("構造の節に `role=…` がない")?;
+    if lang.is_some() && role != "script" {
+        return Err("`lang` は `role=script` のときだけ書ける".into());
+    }
+    Ok(match role.as_str() {
+        "link" => SpecialRole::Link,
+        "formula" => SpecialRole::Formula,
+        "mark" => SpecialRole::Mark,
+        "script" => SpecialRole::Script { lang },
+        _ => SpecialRole::Custom(role),
+    })
+}
+
+/// 色の引数：`[色空間]{値}` か `{色の式}`。
+fn color_arg(sc: &mut Scanner<'_>, b: &Builder, at: usize) -> Result<waritsuke_core::Color, ParseError> {
+    let model = read_option(sc)?;
+    let arg = read_arg(sc, false)?.pieces.concat();
+    match model {
+        Some(m) => ColorTable::model(m.trim(), &arg),
+        None => b.colors.parse(&arg),
+    }
+    .map_err(|m| ParseError::new(at, sc.pos, m))
 }
 
 /// フロントマターで決まる本文の既定。
@@ -73,6 +153,16 @@ pub(crate) struct BodyDefaults {
     pub headings: HeadingLevels,
     /// 見出しでない段落のそろえ（`\para{align=…}` で段落ごとに上書きする）。
     pub align: Align,
+    /// 名前で引ける色（フロントマターの `color`）。
+    pub colors: ColorTable,
+}
+
+/// 本文を読んだ結果。
+pub(crate) struct Body {
+    pub blocks: Vec<Block>,
+    pub counters: Vec<waritsuke_core::CounterDef>,
+    /// ブロックの並びの構造の節（`\begin{special}`）。
+    pub spans: Vec<BlockSpan>,
 }
 
 /// `sc` の末尾まで読んで `b` に足す。
@@ -221,10 +311,12 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "disc" => {
             let option = read_option(sc)?;
-            let pre = read_arg(sc, false);
-            let post = read_arg(sc, false);
+            let pre = balanced_arg(sc).map(|(a, b)| sc.src[a..b].to_owned());
+            let post = balanced_arg(sc).map(|(a, b)| sc.src[a..b].to_owned());
             let nobreak = read_arg(sc, false);
-            let (pre, post, nobreak) = (pre?.pieces.concat(), post?.pieces.concat(), nobreak?.pieces.concat());
+            let (pre, post, nobreak) = (pre?, post?, nobreak?.pieces.concat());
+            let pre = disc_parts(&pre).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let post = disc_parts(&post).map_err(|m| ParseError::new(at, sc.pos, m))?;
             let penalty = match option.as_deref().map(|o| o.trim()) {
                 None => None,
                 Some(o) => match o.strip_prefix("penalty").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')) {
@@ -236,11 +328,10 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     None => return Err(ParseError::new(at, sc.pos, "`\\disc` の選択肢は `penalty=…` だけ")),
                 },
             };
-            if [&pre, &post, &nobreak].iter().any(|t| t.contains(char::is_whitespace)) {
+            if nobreak.contains(char::is_whitespace) {
                 return Err(ParseError::new(at, sc.pos, "`\\disc` の文字列に空白は書けない"));
             }
             let (first, last) = (nobreak.chars().next(), nobreak.chars().last());
-            let (pre, post) = (DiscPart::from_text(&pre), DiscPart::from_text(&post));
             b.push_inline(InlineKind::Discretionary { pre, post, nobreak, penalty }, span(at, sc.pos), first, last);
             Ok(())
         }
@@ -280,6 +371,30 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     .map_err(|m| ParseError::new(at, sc.pos, m))?;
                 b.end_paragraph();
                 b.lists.push(level);
+                return Ok(());
+            }
+            if env == "special" {
+                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "ブロックの構造の節は引用・注・扉の中に置けない"));
+                }
+                b.end_paragraph();
+                if name == "end" {
+                    let Some((start, special, ..)) = b.open_specials.pop() else {
+                        return Err(ParseError::new(
+                            at,
+                            sc.pos,
+                            "`\\end{special}` に対応する `\\begin{special}` がない",
+                        ));
+                    };
+                    if b.blocks.len() > start {
+                        b.doc_spans.push(BlockSpan { range: start..b.blocks.len(), special });
+                    }
+                } else {
+                    let opts = read_option(sc)?;
+                    let key = read_arg(sc, false)?.pieces.concat();
+                    let role = special_role(opts.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+                    b.open_specials.push((b.blocks.len(), Special::new(role, key), at, sc.pos));
+                }
                 return Ok(());
             }
             if env == "keep" {
@@ -641,6 +756,53 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.blocks.push(Block::OverlayEnd(name.trim().into()));
             Ok(())
         }
+        "pagecolor" | "nopagecolor" => {
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注・扉の中に置けない")));
+            }
+            let color = if name == "pagecolor" { Some(color_arg(sc, b, at)?) } else { None };
+            b.end_paragraph();
+            b.blocks.push(Block::PageColor(color.map(waritsuke_core::Fill::new)));
+            Ok(())
+        }
+        "special" | "href" | "mark" => {
+            let special = match name {
+                "special" => {
+                    let opts = read_option(sc)?;
+                    let key = read_arg(sc, false)?.pieces.concat();
+                    let role = special_role(opts.as_deref()).map_err(|m| ParseError::new(at, sc.pos, m))?;
+                    Special::new(role, key)
+                }
+                "href" => Special::new(SpecialRole::Link, read_arg(sc, false)?.pieces.concat()),
+                _ => Special::new(SpecialRole::Mark, read_option(sc)?.unwrap_or_default()),
+            };
+            let (from, to) = balanced_arg(sc)?;
+            b.flush_text();
+            let (start, paragraphs) = (b.inlines.len(), b.paragraphs);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            if b.paragraphs != paragraphs {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` の中身に段落の区切りは書けない")));
+            }
+            if b.inlines.len() > start {
+                b.spans.push(InlineSpan { range: start..b.inlines.len(), special });
+            }
+            Ok(())
+        }
+        "textcolor" | "colorbox" => {
+            let color = color_arg(sc, b, at)?;
+            let delta = if name == "textcolor" { StyleDelta::color(color) } else { StyleDelta::background(color) };
+            let style = b.inline_style.then(&delta).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
         "nofolio" => {
             if b.quote.is_some() || b.in_note || b.title_page.is_some() {
                 return Err(ParseError::new(at, sc.pos, "`\\nofolio` は引用・注・扉の中に置けない"));
@@ -670,7 +832,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let delta = if name == "textstyle" || name == "raise" {
                 let arg = read_arg(sc, false)?.pieces.concat();
                 let arg = if name == "raise" { format!("raise={arg}") } else { arg };
-                StyleDelta::parse(&arg, StyleKeys::All).map_err(|m| ParseError::new(at, sc.pos, m))?
+                StyleDelta::parse(&arg, StyleKeys::All, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?
             } else {
                 StyleDelta::shorthand(name).expect("略記の命令")
             };
@@ -1440,6 +1602,16 @@ struct Builder {
     styles: Vec<StyleDelta>,
     /// 書きかけの文字列の最後の字の、原稿での始まり（添え字の親文字として取り出すため）。
     last_start: usize,
+    /// 名前で引ける色。
+    colors: ColorTable,
+    /// 今の段落の構造の節（`inlines` の番号の範囲）。
+    spans: Vec<InlineSpan>,
+    /// 終えた段落の数（構造の節の中身が段落をまたがないことを確かめる）。
+    paragraphs: usize,
+    /// 開いているブロックの構造の節：始まりのブロックの番号、節、`\begin{special}` の範囲。
+    open_specials: Vec<(usize, Special, usize, usize)>,
+    /// 閉じたブロックの構造の節。
+    doc_spans: Vec<BlockSpan>,
 }
 
 impl Builder {
@@ -1553,16 +1725,23 @@ impl Builder {
         for (i, d) in inlines.iter_mut().zip(std::mem::take(&mut self.styles)) {
             i.style = d.apply(&face);
         }
+        let mut spans = std::mem::take(&mut self.spans);
         if !inlines.is_empty() {
+            self.paragraphs += 1;
             // 箇条書きの中の段落：外側の項目の下げを足す。項目の最初の段落はラベルを置き（コアが自分の階層の
             // 下げを足す）、続く段落は自分の階層の下げも足す。
             if let Some(level) = self.lists.last() {
                 let label = self.pending_label.take();
                 let indent = if label.is_some() { level.outer } else { level.total };
                 style.start_indent = add_lengths(style.start_indent, indent).unwrap_or(style.start_indent);
+                // ラベルを先頭に入れた分、構造の節の番号をずらす。
+                let shift = usize::from(label.is_some());
+                for s in &mut spans {
+                    s.range = s.range.start + shift..s.range.end + shift;
+                }
                 inlines.splice(0..0, label);
             }
-            let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs), spans: Vec::new() };
+            let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs), spans };
             if let Some((q, ..)) = &mut self.quote {
                 q.paragraphs.push(paragraph);
                 return;

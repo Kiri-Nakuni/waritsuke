@@ -741,7 +741,7 @@ fn inline_styles() {
     assert_eq!(s[1], &InlineStyle::default());
     assert_eq!(s[2].raise, Length::Abs(Sp(2 * 65536)));
     assert!(!body_err("\\textstyle{shape=bold}{a}").is_empty());
-    assert!(!body_err("\\textstyle{color=red}{a}").is_empty());
+    assert!(!body_err("\\textstyle{color=nosuchcolor}{a}").is_empty());
 }
 
 #[test]
@@ -1308,4 +1308,70 @@ fn forward_reference_to_title_caption() {
     // この試験のフォントはダミー。組版前の解決で、参照先の診断が出ないことだけ調べる。
     let l = waritsuke_core::Engine::new().layout(&d, waritsuke_core::Mode::Compile);
     assert!(!l.diagnostics.iter().any(|d| d.message.to_string().contains("参照先")));
+}
+
+#[test]
+fn colors() {
+    use waritsuke_core::{Color, Fill};
+    let src = "---\nchars = 40\nbaselineskip = 1.75zw\nmode = unpaged\njafont = ja.otf\nfont = \"latin.otf\"\n\
+               color = brand HTML:336699\npagecolor = brand!20\n---\n\
+               \\textcolor{red}{a}\\textstyle{color=\"rgb:0,0,1\", opacity=0.5, stroke=brand}{b}\\colorbox[gray]{0.5}{c}\n\n\
+               \\pagecolor{ivory}\n\nd\n\n\\nopagecolor\n";
+    let d = doc(src);
+    let rgb = |r: i32, g: i32, b: i32| Color::Srgb { r: Scaled(r), g: Scaled(g), b: Scaled(b) };
+    let brand = rgb(13107, 26214, 39322); // HTML:336699
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    assert_eq!(p.inlines[0].style.fill, Some(Fill::new(rgb(65536, 0, 0))));
+    let b = &p.inlines[1].style;
+    assert_eq!(b.fill.as_ref().map(|f| (&f.color, f.alpha)), Some((&rgb(0, 0, 65536), Scaled(32768))));
+    let stroke = b.stroke.as_ref().unwrap();
+    assert_eq!((&stroke.color, stroke.width), (&brand, Length::Em(Scaled(65536 * 3 / 100))));
+    assert_eq!(p.inlines[2].style.background, Some(Fill::new(Color::Gray(Scaled(32768)))));
+    // フロントマターの地の色は定義した色を白と混ぜたもの。
+    assert!(matches!(d.settings.page.color.as_ref().map(|f| &f.color), Some(Color::Srgb { .. })));
+    assert!(matches!(d.blocks[1], Block::PageColor(Some(_))));
+    assert!(matches!(d.blocks.last(), Some(Block::PageColor(None))));
+}
+
+#[test]
+fn specials() {
+    use waritsuke_core::{Special, SpecialRole};
+    let front = FRONT.replacen("mode = unpaged\n", "mode = unpaged\nscriptlang = javascript\n", 1);
+    let d = doc(&format!(
+        "{front}前\\href{{https://example.com}}{{リンク\\mark[索引]{{内}}}}後\n\n\
+         \\begin{{special}}[role=script, lang=lua]{{s1}}\n一\n\n二\n\\end{{special}}\n\n\
+         \\special[role=x-note]{{k}}{{三}}"
+    ));
+    assert_eq!(d.script_lang.as_deref(), Some("javascript"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let spans: Vec<(std::ops::Range<usize>, &Special)> =
+        p.spans.iter().map(|s| (s.range.clone(), &s.special)).collect();
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!(spans[1].1, &Special::new(SpecialRole::Link, "https://example.com"));
+    assert_eq!(spans[0].1, &Special::new(SpecialRole::Mark, "索引"));
+    assert!(spans[1].0.start <= spans[0].0.start && spans[0].0.end <= spans[1].0.end);
+    assert_eq!(d.spans.len(), 1);
+    assert_eq!(d.spans[0].range, 1..3);
+    assert_eq!(d.spans[0].special.role, SpecialRole::Script { lang: Some("lua".into()) });
+    let Block::Paragraph(last) = d.blocks.last().unwrap() else { panic!() };
+    assert_eq!(last.spans[0].special.role, SpecialRole::Custom("x-note".into()));
+    // 段落をまたぐ中身と、閉じない環境は誤り。
+    assert!(!body_err("\\href{u}{a\n\nb}").is_empty());
+    assert!(!body_err("\\begin{special}[role=mark]{k}\na").is_empty());
+    assert!(!body_err("\\special[lang=js]{k}{a}").is_empty());
+}
+
+#[test]
+fn object_media_descent_and_disc_objects() {
+    let p = body(
+        "a\\object[media=svg, descent=0.3zw]{f.svg}b\\disc{\\object[length=1zw]{plus.svg}}{\\object{plus.svg}x}{}c",
+    );
+    let InlineKind::Object(o) = &p[0][1] else { panic!("{:?}", p[0]) };
+    assert_eq!(o.object.media.as_deref(), Some("svg"));
+    assert_eq!(o.descent, Some(Length::Zw(Scaled(19661))));
+    let InlineKind::Discretionary { pre, post, .. } = &p[0][3] else { panic!("{:?}", p[0]) };
+    assert!(matches!(pre.as_slice(), [DiscPart::Object(_)]));
+    assert!(matches!(post.as_slice(), [DiscPart::Object(_), DiscPart::Text(t)] if t == "x"));
+    assert!(!body_err("\\object[descent=1zw, wrap=around]{f}").is_empty());
+    assert!(!body_err("\\disc{\\textbf{a}}{}{}").is_empty());
 }

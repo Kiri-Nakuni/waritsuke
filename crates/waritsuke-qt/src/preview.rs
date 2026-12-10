@@ -121,6 +121,8 @@ pub struct PagePaint {
     pub waves: Vec<f64>,
     /// ページの矩形（x, y, 幅, 高さ）。
     pub paper: [f64; 4],
+    /// ページの地の色（0xAARRGGBB。塗らないなら透明）。
+    pub paper_color: u32,
     /// 本文の下に描く外部オブジェクトと、本文と上に描くもの。
     pub under: Vec<PaintObject>,
     pub over: Vec<PaintObject>,
@@ -138,7 +140,7 @@ impl PagePaint {
         let [x, y, w, h] = self.paper;
         // SAFETY: 呼び出し側の約束。
         unsafe {
-            paint_paper(painter, x, y, w, h);
+            paint_paper(painter, x, y, w, h, self.paper_color);
             // 箱の枠は、領域を描くとき（確認用の表示）だけ。
             let frames = !self.regions.is_empty();
             paint_objects(painter, &self.under, frames);
@@ -195,6 +197,7 @@ pub fn page_paint(
         rules,
         waves,
         paper: [x, y, pt(page.width) * scale, pt(page.height) * scale],
+        paper_color: page.color.map_or(0, |c| crate::paint::argb(colors, Some(c))),
         under,
         over,
         regions,

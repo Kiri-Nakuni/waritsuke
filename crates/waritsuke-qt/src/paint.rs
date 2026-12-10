@@ -83,12 +83,12 @@ pub mod ffi {
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
         unsafe fn paint_runs(painter: *mut QPainter, runs: &[PaintRun], glyphs: &[PaintGlyph]);
 
-        /// ページの地（白い矩形）を描く。座標は px。
+        /// ページの紙（白い矩形）と地の色（0xAARRGGBB）を描く。座標は px。
         ///
         /// # Safety
         ///
         /// `painter` は描画中の有効な QPainter で、呼び出しの間だけ使う。
-        unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64);
+        unsafe fn paint_paper(painter: *mut QPainter, x: f64, y: f64, width: f64, height: f64, color: u32);
 
         /// 罫（塗りつぶした矩形）を描く。`rects` は px の x, y, 幅, 高さ, 色（0xAARRGGBB）を続けた列。
         ///

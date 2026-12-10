@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod color;
 mod dimen;
 mod font_index;
 mod fonts;
@@ -65,6 +66,7 @@ pub struct Manuscript {
     front: FrontMatter,
     blocks: Vec<Block>,
     counters: Vec<waritsuke_core::CounterDef>,
+    spans: Vec<waritsuke_core::BlockSpan>,
 }
 
 /// 原稿を解析する。誤りがあれば、見つかったものをすべて返す。
@@ -73,8 +75,12 @@ pub struct Manuscript {
 pub fn parse(src: &str) -> Result<Manuscript, Vec<ParseError>> {
     let (front, body_start) = front::parse(src)?;
     let mut errors = Vec::new();
-    let (blocks, counters) = body::parse(src, body_start, &front.body, &mut errors);
-    if errors.is_empty() { Ok(Manuscript { front, blocks, counters }) } else { Err(errors) }
+    let body = body::parse(src, body_start, &front.body, &mut errors);
+    if errors.is_empty() {
+        Ok(Manuscript { front, blocks: body.blocks, counters: body.counters, spans: body.spans })
+    } else {
+        Err(errors)
+    }
 }
 
 /// 文書の言語（フロントマターの `lang`）。組版の規則は変えない。PDF の文書の言語（`/Lang`）など、組版の外で使う。
@@ -115,13 +121,24 @@ impl Manuscript {
             .collect::<Result<_, E>>()?;
         let fonts =
             FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces, links: f.links };
-        let page = PageSpec { mode: f.mode, chars_per_line: f.chars_per_line, line_spacing: f.line_spacing };
+        let page = PageSpec {
+            mode: f.mode,
+            chars_per_line: f.chars_per_line,
+            line_spacing: f.line_spacing,
+            color: f.page_color.map(waritsuke_core::Fill::new),
+        };
         let mut settings = Settings::new(fonts, f.direction, page);
         settings.font_size = f.font_size;
         settings.ja_font_scale = f.ja_font_scale;
         settings.rules = f.rules;
         settings.focus_breaking = f.focus_breaking;
         settings.notes = f.notes;
-        Ok(Document { settings, blocks: self.blocks, counters: self.counters, spans: Vec::new(), script_lang: None })
+        Ok(Document {
+            settings,
+            blocks: self.blocks,
+            counters: self.counters,
+            spans: self.spans,
+            script_lang: f.script_lang,
+        })
     }
 }

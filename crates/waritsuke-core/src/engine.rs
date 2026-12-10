@@ -452,6 +452,7 @@ impl Engine {
                 }
                 Block::PageBreak(b) => order.push(Slot::Break(*b)),
                 Block::NoFolio => order.push(Slot::NoFolio),
+                Block::PageColor(c) => order.push(Slot::PageColor(c.as_ref())),
                 Block::FloatBarrier => order.push(Slot::FloatBarrier),
                 Block::KeepStart => order.push(Slot::KeepStart),
                 Block::KeepEnd => order.push(Slot::KeepEnd),
@@ -725,7 +726,7 @@ impl Engine {
         let keep_at_verso = s.direction == Direction::Tate && s.rules.heading.keep_at_even_page_end;
         let mut pushes: Option<Vec<bool>> = None;
         let diagnostics_mark = diagnostics.len();
-        let (rows, pieces, piece_notes, no_folio, overlays) = loop {
+        let (rows, pieces, piece_notes, no_folio, overlays, page_colors) = loop {
             let mut rows: Vec<Row> = Vec::new();
             let mut pieces: Vec<Piece> = Vec::new();
             // 本文の段落の行の要素の範囲（段落の番号、最初の要素の番号）と、中扉の中の段落。
@@ -742,6 +743,8 @@ impl Engine {
             // 中扉の中身の最初の要素の番号と、ノンブルを置かないページの最初の要素の番号。
             let mut title_start = 0;
             let mut no_folio: Vec<usize> = Vec::new();
+            // ページの地の色の変更と、その後ろの最初の要素の番号（文書の順）。
+            let mut page_colors: Vec<(usize, Option<&crate::Fill>)> = Vec::new();
             // 浮動体の強制排出：その後ろの最初の要素の番号。
             let mut barriers: Vec<usize> = Vec::new();
             // 重ねて描くものと、その後ろの最初の要素の番号（文書の順）。
@@ -796,6 +799,10 @@ impl Engine {
                     }
                     Slot::NoFolio => {
                         no_folio.push(pieces.len());
+                        continue;
+                    }
+                    Slot::PageColor(c) => {
+                        page_colors.push((pieces.len(), c));
                         continue;
                     }
                     Slot::FloatBarrier => {
@@ -1008,14 +1015,14 @@ impl Engine {
                 for (piece, push) in pieces.iter_mut().zip(push) {
                     piece.push = push;
                 }
-                break (rows, pieces, piece_notes, no_folio, overlays);
+                break (rows, pieces, piece_notes, no_folio, overlays, page_colors);
             }
             // 行長を変える浮動体（回り込み）のある文書は、プレビューも行と割り付けを一緒に決める（選択肢は一通り）。
             let wraps = paged && pieces.iter().any(|p| p.float.is_some_and(|f| f.wraps(s.direction)));
             let choices = match (compile, wraps) {
                 (true, _) => crate::compile::Choices::All,
                 (false, true) => crate::compile::Choices::Preview,
-                (false, false) => break (rows, pieces, piece_notes, no_folio, overlays),
+                (false, false) => break (rows, pieces, piece_notes, no_folio, overlays, page_colors),
             };
             let (ends, push) = self.compile_plan(&CompileInput {
                 geometry: &geometry,
@@ -1135,6 +1142,13 @@ impl Engine {
         let mut blank = vec![true; page_count];
         // ノンブルを置かないページ（中扉と `Block::NoFolio`）：その要素の置かれたページ。
         let mut folio_hidden = vec![false; page_count];
+        // ページの地の色：変更の置かれたページから後ろ（同じページなら後の変更）。
+        let mut page_fill: Vec<Option<&crate::Fill>> = vec![s.page.color.as_ref(); page_count];
+        for &(n, c) in &page_colors {
+            if let Some(p) = placed.get(n).map(|p| p.page).or(page_count.checked_sub(1)) {
+                page_fill[p..].fill(c);
+            }
+        }
         for &n in &no_folio {
             if let Some(p) = placed.get(n).map(|p| p.page).or(page_count.checked_sub(1)) {
                 folio_hidden[p] = true;
@@ -1602,7 +1616,8 @@ impl Engine {
                     o.depth = depth;
                 }
             }
-            pages.push(Page { width, height, items, decorations, place, folio, regions });
+            let color = page_fill[page_no].map(|f| palette.borrow_mut().fill(f, self.custom_colors.as_deref()));
+            pages.push(Page { width, height, items, decorations, place, folio, regions, color });
         }
         let (colors, unresolved) = palette.take().finish();
         diagnostics.extend(unresolved.into_iter().map(|space| Diagnostic {
@@ -2782,6 +2797,7 @@ enum Slot<'a> {
     TitleEnd(&'a crate::TitlePage),
     /// 次の要素のページにノンブルを置かない。
     NoFolio,
+    PageColor(Option<&'a crate::Fill>),
     /// 浮動体の強制排出（次の要素の前）。
     FloatBarrier,
     /// 分割禁止のまとまりの始まりと終わり。

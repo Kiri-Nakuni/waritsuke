@@ -607,6 +607,8 @@ pub struct PageSpec {
     /// 字詰め（和文の字の大きさの何字分か）。行長はこれから決まる。
     pub chars_per_line: u32,
     pub line_spacing: LineSpacing,
+    /// ページの地の色（`None` は塗らない：白い紙）。[`crate::Block::PageColor`] でページごとに変えられる。
+    pub color: Option<crate::Fill>,
 }
 
 /// ページのモード。

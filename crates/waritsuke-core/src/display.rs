@@ -106,6 +106,9 @@ pub struct Page {
     /// ページの領域の矩形（ページの座標）。重ねて描くものの置き場所（[`crate::Anchor::Region`]）と、飾りの
     /// 置き場所に使う。ページなしのモードでは、版面と段だけ（区画の中の位置）。
     pub regions: Vec<(Region, Rect)>,
+    /// ページの地の色（[`crate::PageSpec::color`]・[`crate::Block::PageColor`]）。`None` は塗らない。描く側は、
+    /// ほかのすべて（本文の下に重ねるものも）より下に、紙の全体を塗る。
+    pub color: Option<crate::Paint>,
 }
 
 impl Page {
@@ -121,7 +124,7 @@ impl Page {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = xxhash_rust::xxh3::Xxh3::new();
-        (self.width, self.height, self.place, self.folio).hash(&mut h);
+        (self.width, self.height, self.place, self.folio, self.color).hash(&mut h);
         self.regions.hash(&mut h);
         for item in self.items.iter().chain(&self.decorations) {
             match item {

@@ -23,10 +23,11 @@ impl ObjectCommand {
     /// この命令の読むキー（`alt`・`name` は共通）。
     fn keys(self) -> &'static [&'static str] {
         match self {
-            ObjectCommand::Inline => &["alt", "name", "lines", "length", "wrap"],
+            ObjectCommand::Inline => &["alt", "name", "media", "lines", "length", "wrap", "descent"],
             ObjectCommand::Block => &[
                 "alt",
                 "name",
+                "media",
                 "lines",
                 "height",
                 "length",
@@ -41,8 +42,8 @@ impl ObjectCommand {
                 "captiongap",
             ],
             ObjectCommand::Overlay => &[
-                "alt", "name", "anchor", "left", "right", "width", "top", "bottom", "height", "plane", "level",
-                "above", "below", "repeat",
+                "alt", "name", "media", "anchor", "left", "right", "width", "top", "bottom", "height", "plane",
+                "level", "above", "below", "repeat",
             ],
         }
     }
@@ -78,6 +79,8 @@ pub(crate) struct ObjectOptions {
     side: Option<WrapSide>,
     /// 天地の浮動体の版面の辺からのずれ。
     offset: Option<FloatOffset>,
+    /// インラインの外部オブジェクトの深さ。
+    descent: Option<Length>,
 }
 
 impl ObjectOptions {
@@ -120,6 +123,8 @@ impl ObjectOptions {
                     }
                 }
                 "alt" => o.object.alt = value.into(),
+                "media" => o.object.media = Some(value.into()),
+                "descent" => o.descent = Some(parse_length(value)?),
                 "name" => o.object.name = Some(value.into()),
                 "lines" => match value.parse::<u32>() {
                     Ok(n) if n >= 1 => o.lines = Some(n),
@@ -228,6 +233,9 @@ impl ObjectOptions {
         if o.lines.is_some() && o.height.is_some() {
             return Err("`lines` と `height` は一緒に書けない".into());
         }
+        if o.descent.is_some() && o.wrap == ObjectWrap::RunAround {
+            return Err("`descent` は `wrap=around` と一緒に書けない".into());
+        }
         Ok(o)
     }
 
@@ -238,7 +246,7 @@ impl ObjectOptions {
             length: self.length.unwrap_or(Length::Zw(Scaled::ONE)),
             lines: self.lines.unwrap_or(1),
             wrap: self.wrap,
-            descent: None,
+            descent: self.descent,
         }
     }
 

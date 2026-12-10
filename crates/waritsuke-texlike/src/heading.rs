@@ -137,7 +137,7 @@ impl HeadingSpec {
                         None => (key, false),
                     };
                     let mut d = StyleDelta::default();
-                    if !d.read(face_key, value, StyleKeys::FaceOnly)? {
+                    if !d.read(face_key, value, StyleKeys::FaceOnly, &Default::default())? {
                         return Err(format!("見出しの知らないキー：`{key}`"));
                     }
                     let face = if sub { &mut self.subface } else { &mut self.face };
