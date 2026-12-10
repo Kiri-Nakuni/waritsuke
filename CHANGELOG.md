@@ -5,6 +5,8 @@
 
 ## 未公開
 
+## 0.12.0（2026-12-11）
+
 ### 追加
 
 - 字の色：`InlineStyle::fill`・`stroke`（`Fill`・`Stroke`、不透明度は塗り・線の側に持つ）。色は指定のまま
@@ -27,8 +29,11 @@
   節は外して `Message::SpecialCrossing`・`SpecialOutOfRange` で知らせる。組んだ節は `Layout::specials`
   （`SpecialItem`：包む節と、行ごとの断片の矩形）に返り、`GlyphRun::special` が一番内側の節を指す。字形の並びは
   節の境で分かれるが、字の位置と行・ページの切れ目は変わらない（節のない文書の結果は前と同じ）。
-  `Document::script_lang` はスクリプトの既定の言語の名前。`LayoutDiff::specials_changed`。注の本文の中の節は
-  まだ扱わない。
+  `Document::script_lang` はスクリプトの既定の言語の名前。`LayoutDiff::specials_changed`。注の本文の中の節も扱う（親は、
+  合印を包む一番内側の節）。
+- 罫・波線・外部オブジェクトの `special`（`RuleItem::special`・`Wave::special`・`PlacedObject::special`）：包む一番内側の
+  節。傍線・取り消し線・背景の塗りは節の境で分かれる。ブロックの外部オブジェクトの矩形は、包むブロックの節の断片に
+  なる。
 - SVG の `page_svg_special` と Qt の `page_specials`・`paint_svgs`：節の中身の SVG を節の矩形にそのまま描く。Qt の層は
   Qt Svg を使うようになった（CMake の `find_package` に `Svg` が要る）。
 

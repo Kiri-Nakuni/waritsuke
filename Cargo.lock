@@ -863,7 +863,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "waritsuke-core"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "harfrust",
  "hyphenation",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-qt"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-svg"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "read-fonts",
  "waritsuke-core",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-texlike"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "fontdb",
  "unicode-segmentation",
