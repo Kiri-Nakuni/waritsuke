@@ -1,6 +1,6 @@
 # v0.13.0 の設計：目次・索引・行番号
 
-状態：決定（2026-12-11）。
+状態：決定・実装済み（v0.13.0、2026-12-11）。
 
 ## 1. 目的
 
@@ -117,7 +117,8 @@ pub struct IndexItem {
 pub struct LineNumbers {
     /// 何行おきに番号を置くか（1 なら全部の行）。
     pub step: u32,
-    pub restart: LineNumberRestart, // Page（既定）・Document
+    /// ページごとに 1 から数え直すか（既定 true。false は通し）。
+    pub per_page: bool,
     /// 字の大きさ（本文に対する比。既定 0.7）と、版面との空き（既定 1zw）。
     pub size: Scaled,
     pub gap: Length,
