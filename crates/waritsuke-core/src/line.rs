@@ -158,8 +158,12 @@ fn forced(p: &Para, last: usize) -> bool {
     p.seams.get(last).is_some_and(|s| s.forced)
 }
 
-/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と強制改行の前の行、行頭・中央・行末そろえの行は揃えない。
-fn stretches(p: &Para, last: usize) -> bool {
+/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と強制改行の前の行、行頭・中央・行末そろえの行、行末寄せの
+/// 空きのある行は揃えない。
+fn stretches(p: &Para, start: usize, last: usize) -> bool {
+    if (start..last).any(|u| p.seams[u].fill) {
+        return false;
+    }
     match p.align {
         Align::Justify => last + 1 < p.units.len() && !forced(p, last),
         Align::Distribute => true,
@@ -248,7 +252,7 @@ fn break_penalty(p: &Para, last: usize, hyphen: bool) -> u64 {
 /// 行 `start..=last` の費用の内訳：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
 fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> Option<(u64, u8, bool)> {
     let s = pre.line(p, start, last, measure);
-    let (badness, fitness) = line_badness(&s, measure, stretches(p, last))?;
+    let (badness, fitness) = line_badness(&s, measure, stretches(p, start, last))?;
     let hyphen = last + 1 < p.units.len() && p.seams[last].hyphen;
     let mut d = line_demerits(badness, if last + 1 < p.units.len() { break_penalty(p, last, hyphen) } else { 0 });
     // 段落末尾処理：最終行が短すぎる（行が二行以上のとき）。
@@ -256,6 +260,34 @@ fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> 
         d = d.saturating_add(WIDOW_DEMERITS);
     }
     Some((d, fitness, hyphen))
+}
+
+/// 空白を残して組む段落（[`Para::verbatim`]）の行分け：行長を超える前で改行する。行の中の空白の後ろ（`soft`）
+/// のうち最後のものを先に選び、なければ超える字の前で改行する。改行できない段落（折り返さない）は一行。
+fn verbatim_lines(p: &Para, pre: &Prefix, soft: &[bool], measure: Sp) -> Vec<usize> {
+    let n = p.units.len();
+    if p.seams.iter().all(|s| !s.breakable) {
+        return vec![n - 1];
+    }
+    let mut ends = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let m = measure - p.line_indent(ends.len());
+        let mut last = n - 1;
+        let mut after_space = None;
+        for (k, &space) in soft.iter().enumerate().skip(start) {
+            if k > start && pre.line(p, start, k, m).natural > m {
+                last = after_space.unwrap_or(k - 1);
+                break;
+            }
+            if space {
+                after_space = Some(k);
+            }
+        }
+        ends.push(last);
+        start = last + 1;
+    }
+    ends
 }
 
 /// `100 × (used / cap)³`。
@@ -276,6 +308,9 @@ pub(crate) fn break_lines(p: &Para, measure: Sp, method: Method) -> Vec<usize> {
         return tab_lines(p, tabs, measure).iter().map(|l| l.last).collect();
     }
     let pre = Prefix::new(p);
+    if let Some(soft) = &p.verbatim {
+        return verbatim_lines(p, &pre, soft, measure);
+    }
     match method {
         Method::Greedy => greedy(p, &pre, measure),
         Method::Optimal => optimal(p, &pre, measure),
@@ -500,7 +535,7 @@ pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize)
 /// `None`（試験用：悪さの単調性を確かめる）。
 #[cfg(test)]
 pub(crate) fn single_line_badness(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, Sp)> {
-    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) || !stretches(p, last) {
+    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) || !stretches(p, start, last) {
         return None;
     }
     let s = Prefix::new(p).line(p, start, last, measure);
@@ -526,6 +561,54 @@ pub(crate) fn transition_demerits(prev: (u8, bool), next: (u8, bool), final_line
 /// 箱 `start..=last` を一行に組んだときの、調整しない長さ（行頭・行末の空きを含む）。
 pub(crate) fn range_natural_width(p: &Para, start: usize, last: usize) -> Sp {
     Prefix::new(p).line(p, start, last, Sp(i64::MAX / 4)).natural
+}
+
+/// 段落を、`cut` が真の字間ですべて改行したときの、最も長い行の調整しない長さ（表の列の幅を決める）。強制改行
+/// だけで切れば中身の自然な幅、改行できる所すべてで切れば、それより縮められない幅。
+pub(crate) fn widest_segment(p: &Para, cut: impl Fn(&crate::para::Seam) -> bool) -> Sp {
+    let n = p.units.len();
+    let prefix = Prefix::new(p);
+    let (mut start, mut widest) = (0, Sp::ZERO);
+    for k in 0..n {
+        if k + 1 == n || p.seams.get(k).is_some_and(&cut) {
+            widest = widest.max(prefix.line(p, start, k, Sp(i64::MAX / 4)).natural);
+            start = k + 1;
+        }
+    }
+    widest
+}
+
+/// 強制改行だけで分けた行の終わり（[`break_lines`] と同じ形。折り返さない行の並び）。
+pub(crate) fn forced_ends(p: &Para) -> Vec<usize> {
+    let n = p.units.len();
+    (0..n).filter(|&k| k + 1 == n || p.seams.get(k).is_some_and(|s| s.forced)).collect()
+}
+
+/// 段落を強制改行だけで分けて組んだ行ごとの、字 `c` の前と後ろの長さ（`c` がない行、`c` が `None` なら全体が前）。
+/// 表の字の位置・数値でそろえる列の幅を決める（そろえたときに要る長さは、前の最大と後ろの最大の和）。
+pub(crate) fn aligned_segments(p: &Para, c: Option<char>) -> Vec<(Sp, Sp)> {
+    if p.units.is_empty() {
+        return Vec::new();
+    }
+    let measure = widest_segment(p, |seam| seam.forced);
+    set_lines(p, &forced_ends(p), measure)
+        .iter()
+        .map(|set| {
+            let w = set_width(p, set);
+            let o = c.and_then(|c| char_position(p, set, c)).unwrap_or(w);
+            (o, w - o)
+        })
+        .collect()
+}
+
+/// 確定した行 `set` の、行頭から最後の字の終わりまでの長さ。
+pub(crate) fn set_width(p: &Para, set: &SetLine) -> Sp {
+    set.positions.last().map_or(Sp::ZERO, |&x| x + p.units[set.last].width)
+}
+
+/// 確定した行 `set` の中の最初の字 `c` の、行頭からの位置。
+pub(crate) fn char_position(p: &Para, set: &SetLine, c: char) -> Option<Sp> {
+    char_offset(p, set.start..set.last + 1, &set.positions, c)
 }
 
 /// 段落の全体を一行に組んだときの、調整しない長さ（割注・ぶら下げは考えない。ページの飾りの短い文字列用）。
@@ -738,8 +821,18 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
         }
         rest = -need;
     }
+    // 行末寄せの空き：残りをすべて入れる（そろえより先）。
+    let fills: Vec<usize> = (start..last).filter(|&u| p.seams[u].fill).map(|u| u - start + 1).collect();
+    if rest > Sp::ZERO && !fills.is_empty() {
+        let each = Sp(rest.0 / fills.len() as i64);
+        for &k in &fills {
+            widths[k] += each;
+        }
+        widths[*fills.last().expect("空でない")] += rest - Sp(each.0 * fills.len() as i64);
+        rest = Sp::ZERO;
+    }
     // 空ける（両端揃えの最終行と、行頭・中央・行末そろえの行は空けない）。
-    if rest > Sp::ZERO && stretches(p, last) {
+    if rest > Sp::ZERO && stretches(p, start, last) {
         let mut need = rest;
         for k in 0..STRETCH_STAGES {
             let caps: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).stretch[k]).collect();

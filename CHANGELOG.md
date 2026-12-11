@@ -5,6 +5,118 @@
 
 ## 未公開
 
+## 0.13.0（2026-12-12）
+
+### 追加
+
+- コードブロック `Block::Code`（`CodeBlock`・`CodeLine`・`CodeStyle`）：字を詰めず（書記素ごとの単位、間の伸び縮み
+  なし）、タブを桁で展開し、既定では合字・文脈に応じた代替字形（`liga`・`clig`・`dlig`・`calt`）を切って組む。
+  折り返しは空白の後ろを優先し、続きの行は行頭の字下げの幅だけ下げる（`wrap = false` で折り返さない）。行番号、
+  背景のベタ塗り（行ごとの罫を一つにまとめる）、和文の字の幅（`JaWidth`：フォントのまま・欧文 2 字分・5/3 字分）。
+  `keep_lines` 行以下なら段・ページで分けない。字のない行（空行）も、行番号がなくてもコードの一行分を取る。
+- OpenType の機能 `InlineStyle::features`（`FontFeature`）と、字を詰めない段落 `ParagraphStyle::verbatim`（`Verbatim`）。
+- 中央の浮動体 `FloatArea::Here`：参照の位置の段に入ればその位置に、入らなければ次の段の天に置く。前に置き待ちの
+  浮動体（全面・見開きの浮動体を含む）があれば、それを追い越さない。文書全体最適化では
+  天地どちらでもよい浮動体として組み、`Message::HereFloatInCompile` を返す。
+- 単位記号と量記号 `InlineStyle::role`（`TextRole::Unit`・`TextRole::Quantity`）：単位記号は JLReq の cl-25 として
+  組み（前の数字・量記号との間は四分アキ、単位の中では改行せずハイフネーションもしない、横組の単位の中の中点の
+  前後はベタ）、量記号は後ろの後置省略記号との間で改行せず空けない（附属書 C.2 の注 11、E.2 の注 10）。
+  `Rules::break_before_unit`（既定 `true`）を切ると、数字・量記号と単位記号の間で改行しない。
+- 新しいクレート `waritsuke-highlight`：構文の色分け（`Highlighter`）と `Theme` からコードブロックを作る `code_block`。
+  feature `tree-sitter` で Tree-sitter の `TreeSitter`、feature `languages` で同梱の文法（どれも MIT：Rust・C・C++・
+  Python・JavaScript・Bash・JSON。`TreeSitter::bundled`、言語の別名 `TreeSitter::alias`）。既定の表
+  `Theme::light`。組んだ文書のコードブロックを後から色分けする `highlight_blocks`。
+- Qt の層のプレビューとエディタで、コードブロックを色分けする（同梱の文法と `Theme::light`）。`waritsuke-render` は
+  feature `highlight` で色分けする。
+- テスト用の記法：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`、フロントマターの `unitbreak`。
+- 段抜きの引用 `Quote::span`：段組のとき、引用をすべての段にわたって置く（論文の要旨・表題の欄）。前の本文は
+  段抜きの見出しと同じに折り返し、引用の中の注は後ろの段の脚注に回す。
+- 行末寄せの空き `InlineKind::Fill`（TeX の `\hfill`）：行の残りの空きをすべてここに入れる。ここでは改行せず、
+  この空きのある行はほかの字間を伸ばさない。
+- ブロックの入れ子：引用 `Quote` の中に、段落のほか、入れ子の引用（字の大きさは掛け合わせ、字下げ・字上げは
+  足す）・コードブロック・その場に置く表・ブロックの外部オブジェクト・区切り・空き行を置ける（引用の字下げ・字上げの
+  間に置く）。浮動体はふつうの浮動体として置き、見出しは引用の段落として組み、ほかのブロックは無視する（どちらも
+  `Message::BlockInQuote`）。`Quote::of_paragraphs`・`Quote::paragraphs`（入れ子の段落をたどる）。
+- 囲み `Quote::frame`（`Frame`：罫・背景の塗り・罫の内側の空き）：中身を罫と空きの内側に置き、前後の要素との間に
+  罫と空きの分を取る。段・ページで分かれたら、分かれたそれぞれを四辺の罫で閉じる（処理系定義）。
+- 区切り `Block::Separator`（`Separator`：行取り・罫・長さ）：行取りの領域の中央に、行長の中央に罫を置く
+  （Markdown の水平線）。
+- URL の字 `TextRole::Url`：ハイフネーションをせず、ハイフンを足さずに The Chicago Manual of Style の位置
+  （`//` の後ろ、`/`・`.`・`-`・`_`・`?` などの前、`=`・`&` の前後）で改行する。
+- 目次 `Block::Contents`（`Contents`）と索引 `Block::Index`（`IndexSpec`）：組む前に、文書の見出しと索引の項目
+  （`InlineKind::IndexEntry`・`IndexEntry`・`IndexTerm`）からブロックを作り、ページ番号は組んだ結果から決めて
+  組み直す。作り方は `Engine::set_generate`（`Generate`。目次は `ContentsEntry`、索引は `IndexItem` を受け取る）で
+  差し替えられ、既定は `default_contents`・`default_index`。読みの比べ方 `index_order` とまとまり `index_group`。
+  ページ番号の並び `InlineKind::PageList`（`PageList`：同じページをまとめ、三つ以上続くページを範囲にする）。
+  目次に載せるか `Heading::contents`。
+- 行番号 `Pagination::line_numbers`（`LineNumbers`）：本文の流れに置いた字の行を数え、段の外に番号を置く。
+- カウンタの値の縦中横 `CounterText::tcy`・`CounterRefText::tcy`：縦組で、値の中の半角の英数字の並びを縦中横にする。
+- テスト用の記法：論文の部品。`\begin{titleblock}`（表題の欄）・`\begin{abstract}`（要旨）と `quote` の `span=all`、
+  `\newtheorem` と定理の類の環境・`\begin{proof}`（行末の □）、`\hfill`、手書きの参考文献
+  （`\begin{thebibliography}[style=number|author]`・`\bibitem`・`\cite`）、`\counter`・`\counterref` の `tcy`。
+- テスト用の記法：`\tableofcontents[depth, leader]`・見出しの `toc`、`\index{読み@表記!…}`・
+  `\printindex[groups, latin, gap, separator, range]`、フロントマターの `linenumbers`。
+- テスト用の記法：`\url{…}`（URL の字をリンクの構造の節で包む）、定義リスト `\begin{description}[width, gap]` と
+  `\item[見出し語]`。
+- テスト用の記法：引用（`quote`・`abstract`・`titleblock`）の中の入れ子の引用・コードブロック・表・図版・空き行、
+  箇条書きの項目の中のブロック（項目の下げの引用に包む）、囲み `\begin{framed}` と `quote` の
+  `frame`・`rule`・`rulecolor`・`background`・`padding`、区切り `\separator[lines, length, rule, color]`。
+- テスト用の記法：`\begin{code}[lang=…, numbers=…, wrap=…, tab=…, jawidth=…, background=…, keep=…, features=…]`、
+  `\code{…}`、フロントマターの `codefamily`、`\textstyle{features=+calt -liga}`。
+- 表 `Block::Table`（`Table`・`TableColumn`・`TableRow`・`TableCell`・`Corner`・`TableStyle`・`TableRules`・`TableRule`・
+  `RuleWeight`・`CellPadding`・`CellAlign`・`CellVAlign`・`ColumnWidth`・`TablePlacement`、JLReq §4.4）：
+  - こまは小さな版面として組み、中身は段落・引用・コードブロック・その場に置くブロックの外部オブジェクトの並び
+    （図版のキャプションは、こまの段落として図版の前か後ろに置く。ほかのブロックは `Message::BlockInTableCell` を返して無視する）。行の中のこまは、上の行から行の合成で
+    つながった列を飛ばして並べ、列の数を超えたこまは捨てる（`Message::TableCellsDropped`）。行の合成はヘッダー・
+    本体のまとまり・フッターの区分の終わりで切る（区分をまたげば `Message::TableSpanClipped`）。
+  - 表の字は既定で本文の 8/9、こまの中の行間は表の字の二分。字詰め方向の余白は二分、行送り方向の余白は見える
+    罫との間が二分、見えない罫との間が四分。
+  - 列の幅は中身の最も長い行から決め、行長に入らなければ自然な幅と最小の幅の差に比例して縮める（縮めきれなければ
+    `Message::TableTooWide`）。決めた幅（`Fixed`）・比で分ける幅（`Ratio`）も書ける。入るときは中身から決めた列の
+    幅を表の字の大きさの整数倍に切り上げる。字の位置・数値でそろえる列は、そろえた行の全体（そろえる位置の前の
+    最大と後ろの最大の和）が入る幅にする。
+  - 罫は JLReq の例を既定にする（表の上の辺は中細罫、ヘッダー行の後ろ・まとまりの間・フッター行の前・表の下の辺は
+    表罫、縦の罫と本体の行の間はなし）。`grid`・`none` の型と、こまの辺ごとの上書き（隣のこまと接する辺は
+    太い方）、斜めの線（`╲`・`╱`）、背景の色。
+  - そろえ：行頭・中央・行末・均等割り・字の位置（小数点など）・数値（最も長い行をほぼ中央に置き、ほかはその
+    末尾にそろえる）。ヘッダー行のこまは、字の位置・数値でそろえる列でも中央。行送り方向のそろえ。
+  - 隅のこま：斜めの線で分け、二つの隅に列の見出しと行の見出しを置き、線が見出しの間を通るように大きさを決める。
+  - 表の組方向（`TableStyle::direction`）とこまの組方向。本文と組方向の違う表は分けない一つの箱にし、組方向の
+    違うこまは折り返さない。
+  - 置き方：分けてよい表（既定）は本体の行のまとまりの境で段・ページに分け（行の合成でつながった行は分けない。
+    キャプション・ヘッダー行・最初のまとまりの間でも分けない）、後ろの部分の先頭にヘッダー行を繰り返す。縦組の
+    本では偶数ページの最初の段の先頭だけに繰り返す（`TableStyle::repeat_head_always` ですべて）。分けた位置の罫は、
+    前の部分の末尾を見えなくし、後ろの部分の先頭は見える罫にする（替えた罫が元の罫より太ければ、その分こまを
+    下げ、割り付けでもその分を取る）。空の段にも入らない部分はそのまま置き、`Message::TableTooTall` を返す。
+    分けない表と、浮動体の表も書ける。回り込む浮動体の表は、本文が避ける側に寄せる。
+  - キャプションと表の注（表の幅に入れば表の幅、入らなければ行長で組む）。
+  - 構造の節：組版のエンジンが表・行・こま（ヘッダーのこまは `SpecialRole::TableHeader`）の節を付ける。
+  - 表の注：こま・キャプション・隅の見出し（入れ子の表のものも）の注は、表ごとに 1 から番号を振り、本文の注と
+    同じ合印を置いて、表に書いた注の後ろに置く（番号の後ろは表の注の字の全角アキ、2 行目以下は全角下げる）。
+    脚注の領域・後注には置かず、本文の注の番号も進めない。
+  - 入れ子の表：こまの中に表を置ける。こまの組方向で、分けない一つの箱として組み、こまのそろえで寄せる。列の幅は、
+    自然な幅と最小の幅を内側の表から、使える長さ（こまの中身の幅）を外側の表から決める。表と組方向の違うこまの中、
+    こまと組方向の違う表は置かない（`Message::NestedTableDirection`）。
+- 表示の要素の線分 `DisplayItem::Line`（`LineItem`）：表の斜めの線。SVG と Qt で描く。飾りの `Canvas::line` と、
+  色を付けた矩形 `Canvas::rule_filled`。
+- テスト用の記法：`\begin{table}[…]`（`&`・`\\`・`\hline`）、`\cell[…]{…}`、`\corner{…}{…}`。表の終わりを探すとき、
+  区切りを探すときと同じに、コードブロックの中身は読み飛ばす。
+
+### 変更（互換を壊す）
+
+- `Pagination` に `line_numbers`、`Heading` に `contents` を足した（構造体の式で作る所は直す）。
+- `Quote::paragraphs`（段落の並び）を `Quote::blocks`（ブロックの並び）に替えた。段落だけの引用は
+  `Quote::of_paragraphs` で作り、中の段落は `Quote::paragraphs()` でたどる。
+
+### 変更
+
+- 欧文用文字と後置省略記号（cl-13。`°`・`℃` など）の間で改行してよい（附属書 C.2 の注 11。前は一律に改行しなかった）。
+  量記号（`TextRole::Quantity`）の後ろは改行しない。
+- 回り込む浮動体の横の行の行長を、本文の字の大きさの整数倍に切り下げる（余りは浮動体との空きに足す。JLReq
+  §4.3.3・§4.3.4）。
+- 文書の終わりで置き待ちの天の浮動体を後ろのページに置くとき、置き待ちの全面・見開きの浮動体を先に置く（ページの
+  途中で新しいページを始めるときと同じ順）。
+
 ## 0.12.0（2026-12-11）
 
 ### 追加

@@ -28,8 +28,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, DiscPart, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note,
     NoteKind, Object, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Quote, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem,
-    TitlePage, TitlePageKind,
+    RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TextRole,
+    TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -38,7 +38,11 @@ use crate::dimen::{parse_length, parse_scaled};
 use crate::heading::{HeadingLevels, HeadingSpec, level_of};
 use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
-use waritsuke_core::{BlockSpan, InlineSpan, Special, SpecialRole};
+use waritsuke_core::{BlockSpan, CodeBlock, CodeLine, CodeStyle, Fill, InlineSpan, JaWidth, Special, SpecialRole};
+
+mod bib;
+mod table;
+mod theorem;
 
 /// 本文（`src[start..]`）を読む。誤りは `errors` に足し、誤りのあった命令は読み飛ばして続ける。
 pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &mut Vec<ParseError>) -> Body {
@@ -47,17 +51,31 @@ pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &m
         levels: defaults.headings.clone(),
         align: defaults.align,
         colors: defaults.colors.clone(),
+        code_family: defaults.code_family.clone(),
+        bib: std::rc::Rc::new(bib::Bib::scan(src, start)),
         ..Builder::default()
     };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
-    if let Some((_, at, end)) = &b.quote {
-        errors.push(ParseError::new(*at, *end, "`\\begin{quote}` に対応する `\\end{quote}` がない"));
+    while let Some(q) = &b.quote {
+        let env = q.env.name();
+        errors.push(ParseError::new(q.at, q.end, format!("`\\begin{{{env}}}` に対応する `\\end{{{env}}}` がない")));
         b.end_quote();
     }
     if let Some((at, end)) = b.keep.take() {
         errors.push(ParseError::new(at, end, "`\\begin{keep}` に対応する `\\end{keep}` がない"));
         b.blocks.push(Block::KeepEnd);
+    }
+    if let Some(t) = b.bibliography.take() {
+        errors.push(ParseError::new(
+            t.at,
+            t.end,
+            "`\\begin{thebibliography}` に対応する `\\end{thebibliography}` がない",
+        ));
+    }
+    if let Some(t) = b.theorem.take() {
+        let env = t.env;
+        errors.push(ParseError::new(t.at, t.end, format!("`\\begin{{{env}}}` に対応する `\\end{{{env}}}` がない")));
     }
     if let Some(t) = &b.title_page {
         errors.push(ParseError::new(t.at, t.end, "`\\begin{titlepage}` に対応する `\\end{titlepage}` がない"));
@@ -155,6 +173,8 @@ pub(crate) struct BodyDefaults {
     pub align: Align,
     /// 名前で引ける色（フロントマターの `color`）。
     pub colors: ColorTable,
+    /// コード（`\code`・`\begin{code}`）のファミリー（`codefamily`。空は主のファミリー）。
+    pub code_family: String,
 }
 
 /// 本文を読んだ結果。
@@ -351,7 +371,13 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if env == "titlepage" {
                 return title_page(sc, b, name == "end", at);
             }
-            if env == "itemize" || env == "enumerate" {
+            if env == "thebibliography" {
+                return bib::environment(sc, b, name == "end", at);
+            }
+            if theorem::environment(sc, b, &env, name == "end", at)? {
+                return Ok(());
+            }
+            if env == "itemize" || env == "enumerate" || env == "description" {
                 if name == "end" {
                     if b.lists.last().is_none_or(|l| l.env != env) {
                         return Err(ParseError::new(
@@ -397,6 +423,38 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 }
                 return Ok(());
             }
+            if env == "table" {
+                if name == "end" {
+                    return Err(ParseError::new(at, sc.pos, "`\\end{table}` に対応する `\\begin{table}` がない"));
+                }
+                if b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "表は注・扉の中に置けない"));
+                }
+                return table::table(sc, b, at, errors);
+            }
+            if env == "code" {
+                if name == "end" {
+                    return Err(ParseError::new(at, sc.pos, "`\\end{code}` に対応する `\\begin{code}` がない"));
+                }
+                if b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "コードブロックは注・扉の中に置けない"));
+                }
+                let opts = read_option(sc)?.unwrap_or_default();
+                let (lang, style) = code_options(&opts, b).map_err(|m| ParseError::new(at, sc.pos, m))?;
+                // 中身は `\end{code}` までをそのまま読む（命令を解釈しない）。最初と最後の改行は除く。
+                const END: &str = "\\end{code}";
+                let Some(len) = sc.src[sc.pos..].find(END) else {
+                    return Err(ParseError::new(at, sc.pos, "`\\begin{code}` に対応する `\\end{code}` がない"));
+                };
+                let body = &sc.src[sc.pos..sc.pos + len];
+                let body = body.strip_prefix('\n').unwrap_or(body);
+                let body = body.strip_suffix('\n').unwrap_or(body);
+                let lines = if body.is_empty() { Vec::new() } else { body.split('\n').map(CodeLine::text).collect() };
+                sc.pos += len + END.len();
+                b.end_paragraph();
+                b.push_block(Block::Code(CodeBlock::new(lines, lang, style)));
+                return Ok(());
+            }
             if env == "keep" {
                 if b.quote.is_some() || b.in_note || b.title_page.is_some() {
                     return Err(ParseError::new(at, sc.pos, "分割禁止のまとまりは引用・注・扉の中に置けない"));
@@ -416,27 +474,48 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 }
                 return Ok(());
             }
-            if env != "quote" {
+            let Some(kind) = QuoteEnv::of(&env) else {
                 return Err(ParseError::new(
                     at,
                     sc.pos,
-                    format!("知らない環境：`{env}`（`quote`・`titlepage`・`itemize`・`enumerate`・`keep`）"),
+                    format!(
+                        "知らない環境：`{env}`（`quote`・`abstract`・`titleblock`・`framed`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`・`table`・`thebibliography`・`proof`・`\\newtheorem` で決めた環境）"
+                    ),
                 ));
-            }
+            };
             if name == "end" {
-                if b.quote.is_none() {
-                    return Err(ParseError::new(at, sc.pos, "`\\end{quote}` に対応する `\\begin{quote}` がない"));
+                if b.quote.as_ref().is_none_or(|q| q.env != kind) {
+                    return Err(ParseError::new(
+                        at,
+                        sc.pos,
+                        format!("`\\end{{{env}}}` に対応する `\\begin{{{env}}}` がない"),
+                    ));
                 }
                 b.end_quote();
                 return Ok(());
             }
             let opts = read_option(sc)?.unwrap_or_default();
-            let quote = quote_options(&opts).map_err(|m| ParseError::new(at, sc.pos, m))?;
-            if b.quote.is_some() {
-                return Err(ParseError::new(at, sc.pos, "引用の中に引用は書けない"));
+            let (mut quote, title) =
+                quote_options(kind, &opts, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用は注・扉の中に置けない"));
             }
             b.end_paragraph();
-            b.quote = Some((quote, at, sc.pos));
+            if let Some(title) = title.filter(|t| !t.is_empty()) {
+                // 要旨の題：中央そろえの太字の一行。
+                let mut inline = Inline::new(InlineKind::Text(title), span(at, sc.pos));
+                inline.style = StyleDelta::shorthand("textbf").expect("太字").apply(&InlineStyle::default());
+                let mut style = ParagraphStyle::default();
+                (style.align, style.first_indent) = (Align::Center, Some(Length::default()));
+                let p = Paragraph { inlines: vec![inline], style, tabs: Vec::new(), spans: Vec::new() };
+                quote.blocks.push(Block::Paragraph(p));
+            }
+            // 入れ子の引用：外の引用を退け、箇条書きは引用の中では閉じたものとして扱う（引用の全体を項目の下げに置く）。
+            if let Some(outer) = b.quote.take() {
+                b.outer_quotes.push(outer);
+            }
+            let lists = std::mem::take(&mut b.lists);
+            b.quote = Some(OpenQuote { quote, env: kind, at, end: sc.pos, lists });
             Ok(())
         }
         "heading" => {
@@ -471,6 +550,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 align: b.align,
                 in_note: b.in_note,
                 base_face: Some(face),
+                bib: b.bib.clone(),
                 ..Builder::default()
             };
             run(&mut inner, &mut nb, errors);
@@ -514,9 +594,6 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         "par" => {
             // 段落のないところの `\par`（`\par\par` の二つ目など）は空き行。
             if b.paragraph_is_empty() {
-                if b.quote.is_some() {
-                    return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
-                }
                 b.blank_lines(1);
             } else {
                 b.end_paragraph();
@@ -556,20 +633,60 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     }
                 },
             };
-            if b.quote.is_some() {
-                return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
-            }
             b.blank_lines(n);
             Ok(())
         }
+        "tableofcontents" | "printindex" => {
+            let opts = read_option(sc)?.unwrap_or_default();
+            let block = if name == "tableofcontents" {
+                contents_options(&opts).map(Block::Contents)
+            } else {
+                index_options(&opts).map(Block::Index)
+            }
+            .map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() || !b.lists.is_empty() {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注・扉・箇条書きの中に置けない")));
+            }
+            b.end_paragraph();
+            b.blocks.push(block);
+            Ok(())
+        }
+        "index" => {
+            let arg = read_arg(sc, false)?.pieces.concat();
+            let entry = index_entry(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.push_inline(InlineKind::IndexEntry(entry), span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "separator" => {
+            let opts = read_option(sc)?.unwrap_or_default();
+            let sep = separator(&opts, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "区切りは注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.push_block(Block::Separator(sep));
+            Ok(())
+        }
+        "hfill" => {
+            b.push_inline(InlineKind::Fill, span(at, sc.pos), None, None);
+            Ok(())
+        }
+        "newtheorem" => theorem::new_theorem(sc, b, at),
+        "bibitem" => bib::bibitem(sc, b, at),
+        "cite" => bib::cite(sc, b, at),
         "newline" => {
             b.push_inline(InlineKind::LineBreak, span(at, sc.pos), None, None);
             Ok(())
         }
+        "item" if b.lists.last().is_some_and(|l| l.is_description()) => description_item(sc, b, at, errors),
         "item" => {
             let opts = item_label(sc)?;
             let Some(level) = b.lists.last_mut() else {
-                return Err(ParseError::new(at, sc.pos, "`\\item` は `itemize`・`enumerate` の中に書く"));
+                return Err(ParseError::new(
+                    at,
+                    sc.pos,
+                    "`\\item` は `itemize`・`enumerate`・`description` の中に書く",
+                ));
             };
             let label = level.label(opts, span(at, sc.pos));
             b.end_paragraph();
@@ -595,18 +712,27 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         }
         "step" | "counter" | "counterref" => {
             let opts = read_option(sc)?;
-            let mut option = None;
+            let (mut option, mut tcy) = (None, None);
             let key = if name == "step" { "label" } else { "format" };
             for item in crate::object::split_items(opts.as_deref().unwrap_or("")) {
                 let Some((k, v)) = item.split_once('=') else {
                     return Err(ParseError::new(at, sc.pos, "キー=値 の形で書く"));
                 };
                 let value = crate::object::unquote(v.trim());
-                if k.trim() != key || value.is_empty() || option.is_some() {
-                    return Err(ParseError::new(at, sc.pos, format!("不正な指定：`{item}`")));
+                let bad = || ParseError::new(at, sc.pos, format!("不正な指定：`{item}`"));
+                match k.trim() {
+                    "tcy" if name != "step" && tcy.is_none() => {
+                        tcy = Some(match value {
+                            "true" => true,
+                            "false" => false,
+                            _ => return Err(bad()),
+                        })
+                    }
+                    k if k == key && !value.is_empty() && option.is_none() => option = Some(value.to_owned()),
+                    _ => return Err(bad()),
                 }
-                option = Some(value.to_owned());
             }
+            let tcy = tcy.unwrap_or(false);
             let first = counter_name(sc)?;
             let kind = match name {
                 "step" => InlineKind::Step { counter: first, label: option },
@@ -614,12 +740,14 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     counter: first,
                     format: option.unwrap_or_else(|| "1".into()),
                     text: None,
+                    tcy,
                 }),
                 _ => InlineKind::CounterRef(waritsuke_core::CounterRefText {
                     label: first,
                     counter: counter_name(sc)?,
                     format: option.unwrap_or_else(|| "1".into()),
                     text: None,
+                    tcy,
                 }),
             };
             if name == "step" {
@@ -679,7 +807,13 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             }
             // 引数の中は本文と同じに読む（命令を書ける。空行で段落を分ける）。
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
-            let mut nb = Builder { levels: b.levels.clone(), align: b.align, in_note: true, ..Builder::default() };
+            let mut nb = Builder {
+                levels: b.levels.clone(),
+                align: b.align,
+                in_note: true,
+                bib: b.bib.clone(),
+                ..Builder::default()
+            };
             run(&mut inner, &mut nb, errors);
             nb.end_paragraph();
             b.counters.append(&mut nb.counters);
@@ -712,16 +846,21 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 b.push_inline(InlineKind::Object(o.inline()), span(at, sc.pos), None, None);
                 return Ok(());
             }
-            if b.quote.is_some() || b.in_note {
-                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注の中に置けない")));
+            if b.in_note {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は注の中に置けない")));
             }
             b.end_paragraph();
-            b.blocks.push(match command {
+            let block = match command {
                 ObjectCommand::Block => {
                     let caption = if let Some(range) = &o.caption_range {
                         let mut inner =
                             Scanner { src: &sc.src[..options_start + range.end], pos: options_start + range.start };
-                        let mut nb = Builder { align: b.align, levels: b.levels.clone(), ..Builder::default() };
+                        let mut nb = Builder {
+                            align: b.align,
+                            levels: b.levels.clone(),
+                            bib: b.bib.clone(),
+                            ..Builder::default()
+                        };
                         run(&mut inner, &mut nb, errors);
                         nb.end_paragraph();
                         b.counters.append(&mut nb.counters);
@@ -741,7 +880,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     Block::Object(o.block(caption))
                 }
                 _ => Block::Overlay(o.overlay()),
-            });
+            };
+            b.push_block(block);
             Ok(())
         }
         "endoverlay" => {
@@ -788,6 +928,36 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if b.inlines.len() > start {
                 b.spans.push(InlineSpan { range: start..b.inlines.len(), special });
             }
+            Ok(())
+        }
+        "code" => {
+            // 中身はそのまま字にする（命令を解釈しない）。
+            let (from, to) = balanced_arg(sc)?;
+            let text = sc.src[from..to].to_owned();
+            let style =
+                b.inline_style.then(&StyleDelta::code(&b.code_family)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let (first, last) = (text.chars().next(), text.chars().last());
+            b.push_inline(InlineKind::Text(text), span(from, to), first, last);
+            b.inline_style = outer;
+            Ok(())
+        }
+        "url" => {
+            // 中身はそのまま字にし（命令を解釈しない）、URL の規則で改行する。リンクの構造の節（鍵は中身）で包む。
+            let (from, to) = balanced_arg(sc)?;
+            let text = sc.src[from..to].trim().to_owned();
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "`\\url` の中身が空"));
+            }
+            let style =
+                b.inline_style.then(&StyleDelta::role(TextRole::Url)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let (first, last) = (text.chars().next(), text.chars().last());
+            let special = Special::new(SpecialRole::Link, text.clone());
+            b.push_inline(InlineKind::Text(text), span(from, to), first, last);
+            b.inline_style = outer;
+            let k = b.inlines.len();
+            b.spans.push(InlineSpan { range: k - 1..k, special });
             Ok(())
         }
         "textcolor" | "colorbox" => {
@@ -839,6 +1009,26 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let style = b.inline_style.then(&delta).map_err(|m| ParseError::new(at, sc.pos, m))?;
             let (from, to) = balanced_arg(sc)?;
             // 中身は本文と同じに読み、書体だけを替える。
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
+        // 物理量（JLReq 附属書 A の cl-25）：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`。
+        "qty" | "unit" | "quantity" => {
+            if name == "qty" {
+                let (from, to) = balanced_arg(sc)?;
+                b.flush_text();
+                let mut inner = Scanner { src: &sc.src[..to], pos: from };
+                run(&mut inner, b, errors);
+                b.flush_text();
+            }
+            let role = if name == "quantity" { TextRole::Quantity } else { TextRole::Unit };
+            let style = b.inline_style.then(&StyleDelta::role(role)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
             b.flush_text();
             let outer = std::mem::replace(&mut b.inline_style, style);
             let mut inner = Scanner { src: &sc.src[..to], pos: from };
@@ -1093,6 +1283,54 @@ fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
     }
     sc.bump();
     Ok(Some(value))
+}
+
+/// 定義リストの `\item[見出し語]`：見出し語（命令を書ける）を太字で段落の先頭に置き、後ろに空きを置く。
+fn description_item(
+    sc: &mut Scanner<'_>,
+    b: &mut Builder,
+    at: usize,
+    errors: &mut Vec<ParseError>,
+) -> Result<(), ParseError> {
+    if sc.peek() != Some('[') {
+        return Err(ParseError::new(at, sc.pos, "`description` の `\\item` には見出し語 `[…]` を書く"));
+    }
+    sc.bump();
+    // 対応する `]`（`{…}` の中の `]` は数えない）。
+    let from = sc.pos;
+    let mut depth = 0usize;
+    let to = loop {
+        match sc.bump() {
+            None => return Err(ParseError::new(at, sc.pos, "`[` に対応する `]` がない")),
+            Some('\\') => {
+                sc.bump();
+            }
+            Some('{') => depth += 1,
+            Some('}') => depth = depth.saturating_sub(1),
+            Some(']') if depth == 0 => break sc.pos - 1,
+            _ => {}
+        }
+    };
+    b.end_paragraph();
+    let gap = b.lists.last_mut().expect("定義リストの中").start_term();
+    let bold = b
+        .inline_style
+        .then(&StyleDelta::shorthand("textbf").expect("太字"))
+        .map_err(|m| ParseError::new(at, sc.pos, m))?;
+    let outer = std::mem::replace(&mut b.inline_style, bold);
+    let paragraphs = b.paragraphs;
+    let mut inner = Scanner { src: &sc.src[..to], pos: from };
+    run(&mut inner, b, errors);
+    b.flush_text();
+    b.inline_style = outer;
+    if b.paragraphs != paragraphs {
+        return Err(ParseError::new(at, sc.pos, "見出し語に段落の区切りは書けない"));
+    }
+    b.push_inline(InlineKind::Kern(gap), span(at, sc.pos), None, None);
+    while sc.peek().is_some_and(char::is_whitespace) {
+        sc.bump();
+    }
+    Ok(())
 }
 
 /// `\item[…]` のラベル。文字列（エスケープを含む）と `\tatechuyoko{…}`・`\ruby` を書ける。`[` がなければ `None`。
@@ -1588,8 +1826,10 @@ struct Builder {
     lists: Vec<ListLevel>,
     /// `\item` のラベル。次に閉じる段落の先頭に置く。
     pending_label: Option<Inline>,
-    /// 書きかけの引用（`\begin{quote}`）と、`\begin{quote}` の範囲。段落はここに足す。
-    quote: Option<(Quote, usize, usize)>,
+    /// 書きかけの引用（`\begin{quote}`・`abstract`・`titleblock`・`framed`）のいちばん内側。ブロックはここに足す。
+    quote: Option<OpenQuote>,
+    /// 書きかけの、外側の引用（外から順）。
+    outer_quotes: Vec<OpenQuote>,
     /// 開いている分割禁止のまとまり（`\begin{keep}` の範囲）。
     keep: Option<(usize, usize)>,
     /// 書きかけの扉（`\begin{titlepage}`）。
@@ -1604,6 +1844,7 @@ struct Builder {
     last_start: usize,
     /// 名前で引ける色。
     colors: ColorTable,
+    code_family: String,
     /// 今の段落の構造の節（`inlines` の番号の範囲）。
     spans: Vec<InlineSpan>,
     /// 終えた段落の数（構造の節の中身が段落をまたがないことを確かめる）。
@@ -1612,6 +1853,17 @@ struct Builder {
     open_specials: Vec<(usize, Special, usize, usize)>,
     /// 閉じたブロックの構造の節。
     doc_spans: Vec<BlockSpan>,
+    /// `\newtheorem` で決めた環境。
+    theorems: Vec<theorem::TheoremDef>,
+    /// 開いている定理・証明。
+    theorem: Option<theorem::OpenTheorem>,
+    /// 次の段落の頭に置く要素と書体（定理・証明の見出し）。
+    pending_lead: Vec<(Inline, StyleDelta)>,
+    /// 原稿の中の文献（入れ子の読み取りと共有する）。
+    bib: std::rc::Rc<bib::Bib>,
+    /// 開いている文献の一覧と、読んだ `\bibitem` の鍵。
+    bibliography: Option<bib::OpenBib>,
+    bib_seen: std::collections::HashSet<String>,
 }
 
 impl Builder {
@@ -1684,13 +1936,29 @@ impl Builder {
         self.inlines.is_empty()
     }
 
-    /// 今の段落を終え、空き行を `n` 行足す（前も空き行なら、それに足す）。
+    /// 今の段落を終え、空き行を `n` 行足す（前も空き行なら、それに足す）。引用の中なら引用に足す。
     fn blank_lines(&mut self, n: u32) {
         self.end_paragraph();
-        if let Some(Block::BlankLines(k)) = self.blocks.last_mut() {
+        let blocks = match &mut self.quote {
+            Some(q) => &mut q.quote.blocks,
+            None => &mut self.blocks,
+        };
+        if let Some(Block::BlankLines(k)) = blocks.last_mut() {
             *k += n;
         } else {
-            self.blocks.push(Block::BlankLines(n));
+            blocks.push(Block::BlankLines(n));
+        }
+    }
+
+    /// 段落でないブロックを足す：引用の中なら引用に、箇条書きの中なら項目の下げだけ字下げした引用に包んで足す。
+    fn push_block(&mut self, block: Block) {
+        let block = match self.lists.last() {
+            Some(l) => Block::Quote(Quote { blocks: vec![block], start_indent: l.total, ..Quote::default() }),
+            None => block,
+        };
+        match &mut self.quote {
+            Some(q) => q.quote.blocks.push(block),
+            None => self.blocks.push(block),
         }
     }
 
@@ -1699,10 +1967,15 @@ impl Builder {
         self.pending_ws = None;
         self.last_char = None;
         let heading = self.heading.take();
+        let para_given = self.style.is_some();
         let base = heading.as_ref().map_or_else(
             || {
                 let mut s = ParagraphStyle::default();
                 s.align = self.align;
+                // 表題の欄の段落は、中央そろえで字下げしない。
+                if self.quote.as_ref().is_some_and(|q| q.env == QuoteEnv::TitleBlock) {
+                    (s.align, s.first_indent) = (Align::Center, Some(Length::default()));
+                }
                 s
             },
             |(_, h)| h.style,
@@ -1728,12 +2001,33 @@ impl Builder {
         let mut spans = std::mem::take(&mut self.spans);
         if !inlines.is_empty() {
             self.paragraphs += 1;
+            // 定理・証明の最初の段落：見出しを頭に置き、字下げしない。
+            let lead = std::mem::take(&mut self.pending_lead);
+            if !lead.is_empty() {
+                for s in &mut spans {
+                    s.range = s.range.start + lead.len()..s.range.end + lead.len();
+                }
+                if !para_given {
+                    style.first_indent = Some(Length::default());
+                }
+                inlines.splice(
+                    0..0,
+                    lead.into_iter().map(|(mut i, d)| {
+                        i.style = d.apply(&face);
+                        i
+                    }),
+                );
+            }
             // 箇条書きの中の段落：外側の項目の下げを足す。項目の最初の段落はラベルを置き（コアが自分の階層の
             // 下げを足す）、続く段落は自分の階層の下げも足す。
-            if let Some(level) = self.lists.last() {
+            if let Some(level) = self.lists.last_mut() {
                 let label = self.pending_label.take();
                 let indent = if label.is_some() { level.outer } else { level.total };
                 style.start_indent = add_lengths(style.start_indent, indent).unwrap_or(style.start_indent);
+                // 定義リストの項目の最初の段落：一行目を項目の下げの分だけ出し、見出し語を置く。
+                if let Some(first) = level.take_hanging() {
+                    style.first_indent = Some(first);
+                }
                 // ラベルを先頭に入れた分、構造の節の番号をずらす。
                 let shift = usize::from(label.is_some());
                 for s in &mut spans {
@@ -1742,8 +2036,8 @@ impl Builder {
                 inlines.splice(0..0, label);
             }
             let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs), spans };
-            if let Some((q, ..)) = &mut self.quote {
-                q.paragraphs.push(paragraph);
+            if let Some(q) = &mut self.quote {
+                q.quote.blocks.push(Block::Paragraph(paragraph));
                 return;
             }
             self.blocks.push(match heading {
@@ -1765,6 +2059,7 @@ impl Builder {
                         lines_after_heading: h.afterlines,
                         cut_in_lines: h.textlines,
                         offset: h.offset,
+                        contents: h.contents,
                     })
                 }
             });
@@ -1773,13 +2068,15 @@ impl Builder {
 }
 
 impl Builder {
-    /// 引用を終える（中に段落がなければ何も足さない）。
+    /// 引用を終える（中が空なら何も足さない）。入れ子なら外の引用に足す。
     fn end_quote(&mut self) {
         self.end_paragraph();
-        if let Some((q, ..)) = self.quote.take()
-            && !q.paragraphs.is_empty()
-        {
-            self.blocks.push(Block::Quote(q));
+        if let Some(q) = self.quote.take() {
+            self.lists = q.lists;
+            self.quote = self.outer_quotes.pop();
+            if !q.quote.blocks.is_empty() {
+                self.push_block(Block::Quote(q.quote));
+            }
         }
     }
 }
@@ -1869,10 +2166,69 @@ impl Builder {
     }
 }
 
+/// `\begin{code}[…]` の指定を読む：`lang`（言語の名前）、`numbers`（最初の行番号）、`wrap`（`true`・`false`）、
+/// `tab`（タブの幅）、`jawidth`（`font`・`double`・`fivethirds`）、`size`、`leading`、`family`、`background`（色の
+/// 式）、`keep`（この行数以下なら分けない）、`features`（[`crate::style::parse_features`]。既定の機能の後に当てる）。
+fn code_options(arg: &str, b: &Builder) -> Result<(Option<String>, CodeStyle), String> {
+    let mut st = CodeStyle::default();
+    st.family = b.code_family.clone();
+    let mut lang = None;
+    let mut seen = Vec::new();
+    for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        let count = || value.parse::<u32>().map_err(|_| format!("`{key}` は 0 以上の整数：`{value}`"));
+        match key {
+            "lang" => lang = Some(value.to_owned()),
+            "numbers" => st.line_numbers = Some(count()?),
+            "wrap" => {
+                st.wrap = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`wrap` は `true`・`false`：`{value}`")),
+                }
+            }
+            "tab" => st.tab = count()?.max(1),
+            "keep" => st.keep_lines = count()?,
+            "jawidth" => {
+                st.ja_width = match value {
+                    "font" => JaWidth::Font,
+                    "double" => JaWidth::Double,
+                    "fivethirds" => JaWidth::FiveThirds,
+                    _ => return Err(format!("`jawidth` は `font`・`double`・`fivethirds`：`{value}`")),
+                }
+            }
+            "size" => st.size = parse_scaled(value)?,
+            "leading" => st.leading = Some(parse_length(value)?),
+            "family" => st.family = value.to_owned(),
+            "background" => st.background = Some(Fill::new(b.colors.parse(value)?)),
+            "features" => st.features.extend(crate::style::parse_features(value)?),
+            _ => return Err(format!("`code` の知らないキー：`{key}`")),
+        }
+    }
+    Ok((lang, st))
+}
+
 /// `\begin{quote}[…]` の指定（`size`・`leading`・`start`・`end`）を読む。既定は JLReq §4.2.4 の後注の例に
 /// よる：本文 9 ポイントに対して 8 ポイント、本文の字の大きさの 2 字下げ。行間は基本版面の行間を同じ比で縮める。
-fn quote_options(arg: &str) -> Result<Quote, String> {
-    let mut q = Quote { size: Scaled(65536 * 8 / 9), start_indent: Length::Zw(Scaled(2 * 65536)), ..Quote::default() };
+fn quote_options(env: QuoteEnv, arg: &str, colors: &ColorTable) -> Result<(Quote, Option<String>), String> {
+    let small = Scaled(65536 * 8 / 9);
+    let two = Length::Zw(Scaled(2 * 65536));
+    let (mut q, mut title) = match env {
+        QuoteEnv::Quote => (Quote { size: small, start_indent: two, ..Quote::default() }, None),
+        QuoteEnv::Abstract => (
+            Quote { size: small, start_indent: two, end_indent: two, span: true, ..Quote::default() },
+            Some("要旨".into()),
+        ),
+        QuoteEnv::TitleBlock => (Quote { span: true, ..Quote::default() }, None),
+        QuoteEnv::Framed => (Quote { frame: Some(waritsuke_core::Frame::default()), ..Quote::default() }, None),
+    };
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some((key, value)) = item.split_once('=') else {
@@ -1894,10 +2250,209 @@ fn quote_options(arg: &str) -> Result<Quote, String> {
             "leading" => q.leading = Some(parse_length(value)?),
             "start" => q.start_indent = parse_length(value)?,
             "end" => q.end_indent = parse_length(value)?,
-            _ => return Err(format!("`quote` の知らないキー：`{key}`")),
+            "title" if env == QuoteEnv::Abstract => title = Some(crate::object::unquote(value).to_owned()),
+            "frame" => {
+                q.frame = match value {
+                    "true" => Some(q.frame.take().unwrap_or_default()),
+                    "false" => None,
+                    _ => return Err(format!("`frame` は `true`・`false`：`{value}`")),
+                }
+            }
+            "rule" | "rulecolor" | "background" | "padding" => {
+                let f = q.frame.get_or_insert_with(waritsuke_core::Frame::default);
+                match key {
+                    "rule" if value == "none" => f.rule = None,
+                    "rule" => {
+                        let color = f.rule.as_ref().map_or(waritsuke_core::Color::BLACK, |r| r.color.clone());
+                        f.rule = Some(waritsuke_core::Stroke::new(color, parse_length(value)?));
+                    }
+                    "rulecolor" => {
+                        let width = f.rule.as_ref().map_or(Length::Abs(waritsuke_core::Sp(18647)), |r| r.width);
+                        f.rule = Some(waritsuke_core::Stroke::new(colors.parse(value)?, width));
+                    }
+                    "background" => f.background = Some(Fill::new(colors.parse(value)?)),
+                    _ => f.padding = parse_length(value)?,
+                }
+            }
+            "span" => {
+                q.span = match value {
+                    "all" => true,
+                    "column" => false,
+                    _ => return Err(format!("`span` は `all`・`column`：`{value}`")),
+                }
+            }
+            _ => return Err(format!("`{}` の知らないキー：`{key}`", env.name())),
         }
     }
-    Ok(q)
+    Ok((q, title))
+}
+
+/// `\tableofcontents[depth=3, leader=…]`（`leader=none` でリーダーを置かない）。
+fn contents_options(arg: &str) -> Result<waritsuke_core::Contents, String> {
+    let mut c = waritsuke_core::Contents::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), crate::object::unquote(value.trim()));
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "depth" => {
+                c.depth =
+                    value.parse().ok().filter(|&d: &u8| d >= 1).ok_or(format!("`depth` は 1 以上の整数：`{value}`"))?
+            }
+            "leader" if value == "none" => c.leader = None,
+            "leader" => {
+                let mut chars = value.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => c.leader = Some(waritsuke_core::Leader::Char(ch)),
+                    _ => return Err(format!("`leader` は一字か `none`：`{value}`")),
+                }
+            }
+            _ => return Err(format!("`\\tableofcontents` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(c)
+}
+
+/// `\printindex[groups=true, latin=after, gap=1zw, separator=", ", range=–]`。
+fn index_options(arg: &str) -> Result<waritsuke_core::IndexSpec, String> {
+    let mut s = waritsuke_core::IndexSpec::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, raw) = (key.trim(), value.trim());
+        let value = crate::object::unquote(raw);
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "groups" => {
+                s.groups = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`groups` は `true`・`false` のどちらか：`{value}`")),
+                }
+            }
+            "latin" => {
+                s.latin_first = match value {
+                    "before" => true,
+                    "after" => false,
+                    _ => return Err(format!("`latin` は `before`・`after` のどちらか：`{value}`")),
+                }
+            }
+            "gap" => s.gap = parse_length(value)?,
+            "separator" => s.separator = value.to_owned(),
+            "range" => s.range = value.to_owned(),
+            _ => return Err(format!("`\\printindex` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(s)
+}
+
+/// `\index{読み@表記!読み@表記}`（makeindex と同じ形。`!` で下位の項目、`@` の前が読み。`@` がなければ表記を読みに
+/// する）。
+fn index_entry(arg: &str) -> Result<waritsuke_core::IndexEntry, String> {
+    let mut path = Vec::new();
+    for level in arg.split('!') {
+        let (key, text) = match level.split_once('@') {
+            Some((k, t)) => (k.trim(), t.trim()),
+            None => ("", level.trim()),
+        };
+        if text.is_empty() {
+            return Err(format!("索引の項目の表記が空：`{arg}`"));
+        }
+        path.push(waritsuke_core::IndexTerm { key: key.to_owned(), text: text.to_owned() });
+    }
+    Ok(waritsuke_core::IndexEntry { path })
+}
+
+/// `\separator[lines=1, length=10zw, rule=0.1mm, color=黒]` を読む（`rule=none` で罫を置かない）。
+fn separator(arg: &str, colors: &ColorTable) -> Result<waritsuke_core::Separator, String> {
+    let mut sep = waritsuke_core::Separator::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "lines" => {
+                sep.lines =
+                    value.parse().ok().filter(|&n| n >= 1).ok_or(format!("`lines` は 1 以上の整数：`{value}`"))?
+            }
+            "length" => sep.length = parse_length(value)?,
+            "rule" if value == "none" => sep.rule = None,
+            "rule" | "color" => {
+                let r = sep.rule.get_or_insert_with(|| {
+                    waritsuke_core::Stroke::new(waritsuke_core::Color::BLACK, Length::Abs(waritsuke_core::Sp(18647)))
+                });
+                if key == "rule" {
+                    r.width = parse_length(value)?;
+                } else {
+                    r.color = colors.parse(value)?;
+                }
+            }
+            _ => return Err(format!("`\\separator` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(sep)
+}
+
+/// 引用として組む環境。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuoteEnv {
+    /// `quote`：一段の中の、字の小さい、字下げした引用。
+    Quote,
+    /// `abstract`：論文の要旨。段組では段抜きにし、左右を字下げし、題（既定は「要旨」）を中央に置く。
+    Abstract,
+    /// `titleblock`：論文の表題・著者・所属の欄。段組では段抜きにし、段落の既定を中央そろえ・字下げなしにする。
+    TitleBlock,
+    /// `framed`：囲み。本文と同じ大きさで、罫で囲む。
+    Framed,
+}
+
+impl QuoteEnv {
+    fn of(env: &str) -> Option<QuoteEnv> {
+        Some(match env {
+            "quote" => QuoteEnv::Quote,
+            "abstract" => QuoteEnv::Abstract,
+            "titleblock" => QuoteEnv::TitleBlock,
+            "framed" => QuoteEnv::Framed,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            QuoteEnv::Quote => "quote",
+            QuoteEnv::Abstract => "abstract",
+            QuoteEnv::TitleBlock => "titleblock",
+            QuoteEnv::Framed => "framed",
+        }
+    }
+}
+
+/// 書きかけの引用と、開いた命令の範囲。
+#[derive(Debug)]
+struct OpenQuote {
+    quote: Quote,
+    env: QuoteEnv,
+    at: usize,
+    end: usize,
+    /// 引用の外の箇条書き（引用を閉じたら戻す）。
+    lists: Vec<ListLevel>,
 }
 
 /// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。

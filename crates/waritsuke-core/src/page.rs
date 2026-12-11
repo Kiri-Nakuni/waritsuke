@@ -94,6 +94,16 @@ pub(crate) struct Piece {
     /// 行長を決め直せる本文の行（文書全体最適化の対象の段落の行）。決め直せない要素は、回り込む浮動体の占める行を
     /// 飛ばして置く。
     pub adjustable: bool,
+    /// 分けた表の後ろの部分なら、段の先頭に置いたときに繰り返すヘッダー行の大きさ（0 は繰り返さない）。
+    pub head: Sp,
+    /// ヘッダー行を、偶数ページの最初の段の先頭に置いたときだけ繰り返す（縦組の本、JLReq §4.4.6）。
+    pub head_verso: bool,
+    /// 分けた表の後ろの部分なら、段の先頭に置いてヘッダー行を繰り返さないときに増える大きさ（先頭の罫を表の前の罫に
+    /// 替えて太くなる分）。
+    pub split_top: Sp,
+    /// 囲みの中の要素の、開いている囲みの罫と空きの合計。段の先頭に置いたら前に、段の末尾に置いたら後ろに、
+    /// この分を取る（分かれた囲みを閉じる辺の分）。
+    pub frame_inset: Sp,
 }
 
 /// 浮動体の要素の置き方。
@@ -110,7 +120,7 @@ pub(crate) struct FloatSpec {
 impl FloatSpec {
     /// 本文を回り込ませる浮動体か（横組で寄せる側の指定があるもの、縦組の天地）。
     pub fn wraps(&self, direction: Direction) -> bool {
-        !matches!(self.area, crate::FloatArea::Page | crate::FloatArea::Spread)
+        !matches!(self.area, crate::FloatArea::Page | crate::FloatArea::Spread | crate::FloatArea::Here)
             && (self.wrap.is_some() || direction == Direction::Tate)
     }
 }
@@ -283,6 +293,11 @@ impl<'a> Geometry<'a> {
         self.block_extent(self.lines_per_page)
     }
 
+    /// ページに組むか（ページなしのモードでないか）。
+    pub fn is_paged(&self) -> bool {
+        self.paged.is_some()
+    }
+
     /// 版面がページに収まらなければ、その旨。
     pub fn check(&self) -> Option<crate::Message> {
         let p = self.paged.as_ref()?;
@@ -381,6 +396,13 @@ impl<'a> Geometry<'a> {
             Direction::Yoko => Rect { x: a, y: b, width: length, height: extent },
             Direction::Tate => Rect { x: b - extent, y: a, width: extent, height: length },
         }
+    }
+
+    /// 分けた表の後ろの部分 `piece` を、ページ `page_no` の段 `column` の先頭に置いたとき、ヘッダー行を繰り返すか
+    /// （[`Piece::head_verso`] なら、偶数ページの最初の段だけ）。
+    pub fn repeats_head(&self, piece: &Piece, page_no: usize, column: usize) -> bool {
+        piece.head > Sp::ZERO
+            && (!piece.head_verso || (column == 0 && self.place(page_no).is_none_or(|p| !p.is_recto())))
     }
 
     /// ページ `page_no` の段 `column` で、版面の始まりから `center` の位置に中心線のある行の、行頭の行の方向の
@@ -530,6 +552,10 @@ impl<'a> Geometry<'a> {
             keep: Sp::ZERO,
             target: None,
             adjustable: false,
+            head: Sp::ZERO,
+            head_verso: false,
+            split_top: Sp::ZERO,
+            frame_inset: Sp::ZERO,
         }
     }
 }
@@ -754,11 +780,27 @@ impl PageState {
                 return;
             }
             Some(f) if f.wraps(g.direction) => return self.place_wrap(cx, n, piece, out),
+            // 本文の中の浮動体：今の段に入り、置き待ちの浮動体がなければ、流れの中に置く（下へ続ける）。
+            Some(f) if f.area == crate::FloatArea::Here => {
+                if !self.here_fits(cx, &piece) {
+                    // 全面・見開きの浮動体が置き待ちなら、その後ろ（次のページ）の天まで待つ。
+                    if !self.float_pages.is_empty() {
+                        let spread = self.spread(cx);
+                        self.float_queue.push((n, piece, spread));
+                        return;
+                    }
+                    return self.place_float(cx, n, piece, crate::FloatArea::Top, out);
+                }
+            }
             Some(f) => return self.place_float(cx, n, piece, f.area, out),
             None => {}
         }
         if piece.span && g.columns > 1 {
-            return self.place_span(cx, n, piece, next, out);
+            self.place_span(cx, n, piece, next, out);
+            // 段抜きの行（引用）の注は、後ろの段の脚注の領域に回す。
+            self.carry.extend(notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))));
+            self.pull_carry(cx);
+            return;
         }
         if piece.push && self.end.is_some() {
             self.next_column(cx, !piece.keep_with_body, out.as_deref_mut());
@@ -772,7 +814,16 @@ impl PageState {
         }
         let all: Vec<(usize, usize)> =
             notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))).collect();
+        let base = piece;
         loop {
+            // 分けた表の後ろの部分は、段の先頭ならヘッダー行（または替えた先頭の罫）の分も取る。
+            let piece = match self.end {
+                None if g.repeats_head(&base, self.page, self.column) => {
+                    Piece { extent: base.extent + base.head + base.frame_inset, ..base }
+                }
+                None => Piece { extent: base.extent + base.split_top + base.frame_inset, ..base },
+                Some(_) => base,
+            };
             // 注の領域のない段では、注を領域のある段まで回す（段・ページを移るたびに決め直す）。
             let area = self.at_area(cx);
             let mut new = if area { all.clone() } else { Vec::new() };
@@ -780,7 +831,7 @@ impl PageState {
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
             // 脚注の行を `k` 行足しても行が入るか。
-            let fits = |k: usize| self.notes_fit(cx, k, end + self.bottom_used(cx));
+            let fits = |k: usize| self.notes_fit(cx, k, end + piece.frame_inset + self.bottom_used(cx));
             let full = fits(new.len());
             let partial = !full && !new.is_empty() && fits(1);
             let overflow = !fresh && !full && !partial;
@@ -885,10 +936,13 @@ impl PageState {
             self.settle_spread(cx, true, out.as_deref_mut());
         }
         self.finish_carry(cx, out.as_deref_mut());
-        // 置き待ちの天の浮動体と回り込む浮動体は、後ろのページに置く。
+        // 置き待ちの天の浮動体と回り込む浮動体は、後ろのページに置く。新しいページの始まりと同じに、置き待ちの全面の
+        // 浮動体を先に置く（[`PageState::new_page`]）。
         while !self.float_queue.is_empty() || !self.wrap_queue.is_empty() {
             self.wraps.clear();
-            (self.page, self.column, self.end, self.floor) = (self.page + 1, 0, None, None);
+            self.page += 1;
+            self.place_float_pages(cx, out.as_deref_mut());
+            (self.column, self.end, self.floor) = (0, None, None);
             self.pull_floats(cx, out.as_deref_mut());
             self.pull_wraps(cx, out.as_deref_mut());
             self.flush_foot(cx, out.as_deref_mut());
@@ -1176,6 +1230,17 @@ impl PageState {
         self.float_queue.push((n, piece, spread));
     }
 
+    /// 本文の中の浮動体 `piece` を、今の段の今の位置に置けるか（置き待ちの浮動体（全面・見開きを含む）がなく、段の
+    /// 残りに入る）。
+    fn here_fits(&self, cx: &FlowCtx<'_>, piece: &Piece) -> bool {
+        let g = cx.g;
+        if !self.float_queue.is_empty() || !self.wrap_queue.is_empty() || !self.float_pages.is_empty() || piece.push {
+            return false;
+        }
+        let end = self.start_of(cx, piece) + piece.extent;
+        end <= g.capacity() - self.reserve(cx, self.col_lines.len()) - self.bottom_used(cx)
+    }
+
     /// 回り込む浮動体を参照の位置で受け取る。段の最初の行から占めるものは今の段が空のときだけ、最後の行まで占める
     /// ものは本文がまだその行に届いていないときだけ今の段に置き、そうでなければ次の段に置く（送りの指定があれば
     /// 次の段）。横組の天地どちらでもよいものは、今の段の地を先に試し、次の段では天に置く。
@@ -1223,7 +1288,9 @@ impl PageState {
         let (_, indent_side) = g.wrap_sides(&spec, self.page, first);
         let range = if first { 0..slots } else { g.lines_per_page - slots..g.lines_per_page };
         let measure = g.measure();
-        let cut = spec.cut.min(measure);
+        // 回り込む行の行長は、本文の字の大きさの整数倍にする（JLReq §4.3.3・§4.3.4）：余りは図版との空きに足す。
+        let size = g.ja_size().0.max(1);
+        let cut = measure - Sp((measure - spec.cut.min(measure)).0 / size * size);
         let blocked = measure - cut < Sp(measure.0 / 4).max(Sp(g.ja_size().0 * 9));
         let (indent, reduce) = if indent_side { (cut, Sp::ZERO) } else { (Sp::ZERO, cut) };
         self.wraps.push(Wrap { first: range.start, end: range.end, indent, reduce, blocked });

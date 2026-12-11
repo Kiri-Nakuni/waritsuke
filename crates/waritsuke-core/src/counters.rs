@@ -171,7 +171,7 @@ mod tests {
         InlineKind::Step { counter: counter.into(), label: label.map(String::from) }
     }
     fn current(counter: &str, format: &str) -> InlineKind {
-        InlineKind::Counter(CounterText { counter: counter.into(), format: format.into(), text: None })
+        InlineKind::Counter(CounterText { counter: counter.into(), format: format.into(), text: None, tcy: false })
     }
     fn reference(label: &str, counter: &str) -> InlineKind {
         InlineKind::CounterRef(CounterRefText {
@@ -179,6 +179,7 @@ mod tests {
             counter: counter.into(),
             format: "1".into(),
             text: None,
+            tcy: false,
         })
     }
     fn texts(doc: &mut Document) -> Vec<String> {

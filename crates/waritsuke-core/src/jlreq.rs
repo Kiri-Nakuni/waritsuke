@@ -37,17 +37,23 @@ impl Class {
     pub const RUBY_BASE: Class = Class(22);
     pub const JUKUGO_RUBY_BASE: Class = Class(23);
     pub const GROUPED_NUMERAL: Class = Class(24);
+    /// 単位記号中の文字（[`crate::TextRole::Unit`]）。
+    pub const UNIT: Class = Class(25);
     pub const WESTERN_SPACE: Class = Class(26);
     pub const WESTERN: Class = Class(27);
     pub const WARICHU_OPENING: Class = Class(28);
     pub const WARICHU_CLOSING: Class = Class(29);
     pub const TATECHUYOKO: Class = Class(30);
+    /// 量記号（[`crate::TextRole::Quantity`]。JLReq のクラスではない）：表は欧文用文字（cl-27）として引き、
+    /// 附属書 C.2 の注 11・附属書 E.2 の注 10 で欧文用文字と分ける。
+    pub const QUANTITY: Class = Class(31);
 
     /// 附属書 B〜E の表の行・列として使うクラス。cl-17・cl-18 は表にないので cl-19 として引く
     /// （JLReq §3.7.4 は全角で扱うとする。v0.1.0 の簡略化）。
     fn table_index(self) -> usize {
         match self.0 {
             17 | 18 => 19,
+            31 => 27,
             n => n as usize,
         }
     }
@@ -70,7 +76,12 @@ impl Class {
 
     /// 欧文の字のクラス（欧文のフォントで組み、縦組では 90° 回転する）。
     pub fn is_western(self) -> bool {
-        matches!(self.0, 24..=27)
+        matches!(self.0, 24..=27 | 31)
+    }
+
+    /// 欧文用文字（cl-27。量記号を含む）。
+    pub fn is_latin_letter(self) -> bool {
+        matches!(self.0, 27 | 31)
     }
 }
 
@@ -296,7 +307,7 @@ pub(crate) fn line_end_middle_dot(spaces: &[Space], method: Reduction) -> Vec<Sp
 /// 表を引く（`None` を返す）。演算記号の前の四分（「これは−5」）は呼び出し側が足す。
 fn math_spacing(a: Side, b: Side) -> Option<Vec<Space>> {
     let math = |s: Side| matches!(s, Side::Char(c) if c == Class::MATH_SYMBOL || c == Class::MATH_OPERATOR);
-    let plain = |s: Side| matches!(s, Side::Char(c) if matches!(c.0, 15 | 16 | 17 | 18 | 19 | 21 | 24 | 27));
+    let plain = |s: Side| matches!(s, Side::Char(c) if matches!(c.0, 15 | 16 | 17 | 18 | 19 | 21 | 24 | 25 | 27 | 31));
     ((math(a) && plain(b)) || (plain(a) && math(b))).then(Vec::new)
 }
 
@@ -306,13 +317,17 @@ fn math_spacing(a: Side, b: Side) -> Option<Vec<Space>> {
 pub(crate) fn stretch(a: Class, b: Class, same_group: bool) -> Option<Stretch> {
     // 等号類・演算記号と、連数字・欧文の間：分離禁止ではないので、段階 3 で四分まで（漢字と同じ扱い）。
     let math = |c: Class| c == Class::MATH_SYMBOL || c == Class::MATH_OPERATOR;
-    if (math(a) || math(b)) && [a, b].iter().all(|c| matches!(c.0, 17 | 18 | 21 | 24 | 27)) {
+    if (math(a) || math(b)) && [a, b].iter().all(|c| matches!(c.0, 17 | 18 | 21 | 24 | 25 | 27 | 31)) {
         return Some(Stretch { max: Some(2), stage: 3 });
     }
     let t = &*TABLES;
     let (i, j) = (a.table_index(), b.table_index());
     let cell = t.expand[i][j].as_str();
     let stage = t.expand_stage[i][j];
+    // 注10：量記号の後ろの後置省略記号の前は空けない。
+    if a == Class::QUANTITY && note_number(cell) == Some(10) {
+        return None;
+    }
     if note_number(cell).is_some() {
         // 注4・5・6(10)・7・12：別の群なら段階 3 で四分まで、同じ群なら空けない。
         // 注8・9・10(cl-27→cl-13)・11：空けない、または段階 3（量記号・数字の後ろは空けない）。
@@ -356,6 +371,11 @@ pub(crate) fn can_break(a: Char, b: Char, level: KinsokuLevel) -> bool {
     table_break(a.class, b.class) || allowed_by_level(a, level) || allowed_by_level(b, level)
 }
 
+/// 数字・量記号（欧文用文字）と単位記号の間か（[`crate::Rules::break_before_unit`]）。
+pub(crate) fn before_unit(a: Class, b: Class) -> bool {
+    b == Class::UNIT && matches!(a.0, 24 | 27 | 31)
+}
+
 /// 禁則の段階 1・2 で、表2 で禁止でも前後での分割を許す字（附属書 C.3）。
 pub(crate) fn allowed_by_level(x: Char, level: KinsokuLevel) -> bool {
     match level {
@@ -370,9 +390,13 @@ pub(crate) fn allowed_by_level(x: Char, level: KinsokuLevel) -> bool {
 /// 表2 だけによる分割の可否。
 fn table_break(a: Class, b: Class) -> bool {
     let cell = TABLES.linebreak[a.table_index()][b.table_index()].as_str();
+    // 注11：欧文用文字と後置省略記号の間は分割可、量記号の後ろは分割不可（数字の後ろは注9）。
+    if note_number(cell) == Some(11) {
+        return a != Class::QUANTITY;
+    }
     // 注6〜8（同じ親文字群）・注13（同じ縦中横）は、群の判定とともに呼び出し側が扱う。ここでは別の群として
     // 分割可にする。注5（分離禁止文字）は `can_break` で扱う。
-    // 注9（連数字と後置省略記号）・注11（欧文と後置省略記号）・注12（欧文と欧文）は分割不可。
+    // 注9（連数字と後置省略記号）・注12（欧文と欧文）は分割不可。
     // 注4（区切り約物と和字間隔）・注10（連数字と欧文）は分割可。
     match cell {
         "" => true,
@@ -598,6 +622,29 @@ mod tests {
         assert_eq!(mid(Reduction::Jlreq), Some(Shrink { min: 0, stage: 5, discrete: false }));
         assert_eq!(mid(Reduction::Jis), Some(Shrink { min: 0, stage: 3, discrete: false }));
         assert_eq!(mid(Reduction::Books), Some(Shrink { min: 2, stage: 3, discrete: false }));
+    }
+
+    /// 単位記号と量記号（附属書 A の cl-25、附属書 C.2 の注 11、附属書 E.2 の注 10）。
+    #[test]
+    fn units_and_quantities() {
+        let l3 = KinsokuLevel::Level3;
+        let unit = |c| Char { c, class: Class::UNIT };
+        let digit = Char { c: '2', class: Class::GROUPED_NUMERAL };
+        let degree = Char { c: '°', class: classify('°') };
+        assert_eq!(degree.class, Class(13));
+        // 数字と単位記号の間は四分アキで分割可、単位記号の中は分割不可。
+        assert_eq!(
+            spacing(Side::Char(Class::GROUPED_NUMERAL), Side::Char(Class::UNIT), Reduction::Jlreq).map(|v| v.len()),
+            Some(1)
+        );
+        assert!(can_break(digit, unit('k'), l3));
+        assert!(!can_break(unit('k'), unit('g'), l3));
+        assert!(before_unit(Class::GROUPED_NUMERAL, Class::UNIT) && !before_unit(Class::UNIT, Class::UNIT));
+        // 欧文用文字と後置省略記号の間は分割可・空けられる、量記号の後ろは分割不可・空けない。
+        assert!(can_break(Char { c: 'a', class: Class::WESTERN }, degree, l3));
+        assert!(!can_break(Char { c: 'm', class: Class::QUANTITY }, degree, l3));
+        assert!(stretch(Class::WESTERN, degree.class, false).is_some());
+        assert_eq!(stretch(Class::QUANTITY, degree.class, false), None);
     }
 
     /// 等号類・演算記号（JLReq §3.7.4）。

@@ -37,6 +37,8 @@ pub(crate) struct HeadingSpec {
     /// すぐ前が見出しのときの行取り。
     pub afterlines: Option<u32>,
     pub textlines: Option<u32>,
+    /// 目次に載せるか（`toc`）。
+    pub contents: bool,
 }
 
 impl HeadingSpec {
@@ -121,6 +123,13 @@ impl HeadingSpec {
                 }
                 "afterlines" => self.afterlines = Some(count("続けて掲げるときの行取りの行数")?),
                 "textlines" => self.textlines = Some(count("窓見出しの見出しの行数")?),
+                "toc" => {
+                    self.contents = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(format!("`toc` は `true`・`false` のどちらか：`{value}`")),
+                    }
+                }
                 "form" => {
                     self.form = match value {
                         "block" => HeadingForm::Block,
@@ -243,6 +252,7 @@ fn builtin(level: u8, direction: Direction) -> HeadingSpec {
         punct: HeadingPunctuation::Normal,
         afterlines: None,
         textlines: None,
+        contents: true,
     }
 }
 

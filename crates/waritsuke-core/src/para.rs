@@ -81,6 +81,8 @@ pub(crate) struct Seam {
     /// 任意の改行位置（[`Para::discs`] の番号）。ここで改行すると、前の箱の代わりに [`Disc::pre`] を、次の行の
     /// 先頭に [`Disc::post`] を置く。幅の差は `end`・`head` の `kern` に入れてある。
     pub disc: Option<u32>,
+    /// 行末寄せの空き（[`crate::InlineKind::Fill`]）。
+    pub fill: bool,
 }
 
 /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）の、改行したときの字形。字形は [`Para::glyphs`] の範囲で、
@@ -262,6 +264,8 @@ pub(crate) struct Para {
     pub baseline: Sp,
     /// タブ処理（タブ記号のある段落だけ）。
     pub tabs: Option<Tabs>,
+    /// 空白を残して組む段落（[`crate::Verbatim`]）なら、箱ごとの、その後ろで先に改行するか（空白の後ろ）。
+    pub verbatim: Option<Vec<bool>>,
 }
 
 /// 段落のタブ処理（JLReq §3.6）の値。タブ記号は字間（[`Seam::tabs`]）と段落の両端に数える。
@@ -460,6 +464,8 @@ pub(crate) struct Ctx<'a> {
     pub numbers: &'a [u32],
     /// 見出しの約物の空き（本文は `Normal`）。
     pub heading_punctuation: crate::HeadingPunctuation,
+    /// 組んでいる要素の欧字の役割（[`InlineStyle::role`]）。
+    pub role: crate::TextRole,
 }
 
 /// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は欧文のフォントの
@@ -545,10 +551,12 @@ enum Piece {
     Tab,
     /// 決まった空き：字間の空きを数えず、伸び縮みせず、改行しない（箇条書きのラベルの後ろ）。
     Hard(Sp),
+    /// 行末寄せの空き。
+    Fill,
 }
 
 /// 段落の中間表現を作る。
-pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
+pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
     let mut b = Builder {
         cx: *cx,
         base: *cx,
@@ -569,7 +577,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         furiwake: Vec::new(),
         anchors: Vec::new(),
         descents: Vec::new(),
+        verbatim_soft: Vec::new(),
     };
+    let verbatim = p.style.verbatim;
     let mut tab_inline = None;
     // 箇条書きのラベル：（1 行目の始まりの、本文の始まりからの位置、ラベルの箱の数）。
     let mut label: Option<(Sp, usize)> = None;
@@ -582,10 +592,16 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         }
         let cx = b.cx;
         match &inline.kind {
-            InlineKind::Text(t) => b.text(t, idx),
-            InlineKind::Counter(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
-            InlineKind::CounterRef(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
-            InlineKind::Step { .. } => {}
+            InlineKind::Text(t) => match verbatim {
+                Some(v) => b.verbatim_text(t, idx, v),
+                None => b.text(t, idx),
+            },
+            // 空白を残して組む段落は字だけを組む。
+            _ if verbatim.is_some() => {}
+            InlineKind::Counter(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
+            InlineKind::CounterRef(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
+            InlineKind::Step { .. } | InlineKind::IndexEntry(_) => {}
+            InlineKind::PageList(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Anchor(_) | InlineKind::Reference(_) => {
                 let next = b.atoms() as usize;
@@ -611,6 +627,7 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
             }
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.space(),
+            InlineKind::Fill => b.pieces.push(Piece::Fill),
             InlineKind::LineBreak => {
                 b.pieces.push(Piece::Break);
                 b.separator = Some('\n');
@@ -646,7 +663,12 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
         Some((start, _)) => start,
         None => cx.resolve(p.style.first_indent.unwrap_or(cx.rules.indent)),
     };
+    let soft = std::mem::take(&mut b.verbatim_soft);
     let mut para = b.finish(first_indent, p.style.align, stops);
+    if let Some(v) = verbatim {
+        verbatim::settle(&mut para, soft, v, first_indent);
+        return para;
+    }
     // ラベルの中と、ラベルの直後では改行しない。
     if let Some((_, n)) = label {
         for seam in para.seams.iter_mut().take(n) {
@@ -676,6 +698,9 @@ pub(crate) fn build(p: &Paragraph, cx: &Ctx<'_>) -> Para {
     para
 }
 
+#[path = "verbatim.rs"]
+mod verbatim;
+
 struct Builder<'b> {
     /// 組んでいる要素の書体と大きさの文脈（要素ごとに `base` から作る）。
     cx: Ctx<'b>,
@@ -692,6 +717,8 @@ struct Builder<'b> {
     anchors: Vec<(u32, usize)>,
     /// [`Para::descents`]。
     descents: Vec<(u32, Sp)>,
+    /// 空白を残して組む段落の、箱ごとの、その後ろが空白の後ろか（[`Para::verbatim`]）。
+    verbatim_soft: Vec<bool>,
     glyphs: Vec<Glyph>,
     pieces: Vec<Piece>,
     problems: Vec<(u32, crate::Message)>,
@@ -738,19 +765,49 @@ struct PendingRuby {
     jukugo: bool,
 }
 
-impl Builder<'_> {
+impl<'b> Builder<'b> {
     /// 要素の書体と大きさの文脈にする（[`InlineStyle`]）。合う書体がなく替えたら、その旨を問題に足す。
-    fn set_style(&mut self, style: &InlineStyle, idx: u32) {
+    fn set_style(&mut self, style: &'b InlineStyle, idx: u32) {
         let base = self.base;
         let (ja, latin, notes) = base.fonts.select(style);
         self.problems.extend(notes.into_iter().map(|m| (idx, m)));
         let size = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         self.cx = Ctx {
-            fonts: base.fonts.with(ja, latin),
+            fonts: base.fonts.with(ja, latin).with_features(&style.features),
             ja_size: base.ja_size.scale(size),
             latin_size: base.latin_size.scale(size),
+            role: style.role,
             ..base
         };
+    }
+
+    /// カウンタの値の文字列。`tcy` なら、縦組では ASCII の英数字の並びを縦中横にする。
+    fn counter_text(&mut self, text: &str, tcy: bool, idx: u32) {
+        if !tcy || self.cx.direction != Direction::Tate {
+            return self.text(text, idx);
+        }
+        let mut rest = text;
+        while !rest.is_empty() {
+            let alnum = rest.starts_with(|c: char| c.is_ascii_alphanumeric());
+            let end = rest.find(|c: char| c.is_ascii_alphanumeric() != alnum).unwrap_or(rest.len());
+            let (part, tail) = rest.split_at(end);
+            if alnum {
+                self.tcy(&[TcyPart::Text(part.to_owned())], idx);
+            } else {
+                self.text(part, idx);
+            }
+            rest = tail;
+        }
+    }
+
+    /// 欧文の語 `word` のクラス：役割があればそのクラス、なければ連数字か欧文用文字。
+    fn latin_class(&self, word: &str) -> Class {
+        match self.cx.role {
+            crate::TextRole::Unit => Class::UNIT,
+            crate::TextRole::Quantity => Class::QUANTITY,
+            _ if word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') => Class::GROUPED_NUMERAL,
+            _ => Class::WESTERN,
+        }
     }
 
     /// 要素の字形（`first` から後ろ）を、行送りの方向に `style.raise` だけ動かし、字の大きさと合わせた
@@ -931,29 +988,35 @@ impl Builder<'_> {
             Direction::Yoko => Placement::Horizontal { baseline_size: self.cx.ja_size },
             Direction::Tate => Placement::Rotated,
         };
-        let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-        let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
+        let class = self.latin_class(word);
         let size = self.cx.latin_size;
         // ハイフネーションの位置で、字形の並びを箱に分ける（合字の中では分けない）。
         // 任意のハイフンのある語は、パターンを使わずにその位置だけで分ける（`hyphenate` によらない）。
         let manual: Vec<usize> = word.match_indices(SHY).map(|(i, _)| i).collect();
-        let mut cuts: Vec<usize> = if !manual.is_empty() {
+        let url = self.cx.role == crate::TextRole::Url;
+        let mut cuts: Vec<usize> = if url {
+            url_breaks(word)
+        } else if !manual.is_empty() {
             manual.clone()
-        } else if self.cx.rules.hyphenate {
+        } else if self.cx.rules.hyphenate && self.cx.role == crate::TextRole::Plain {
             hyphenation_points(word)
         } else {
             Vec::new()
         };
-        // 語の中のハイフン（`well-known`）の後ろでは、ハイフンを足さずに改行してよい。
-        let hard: Vec<usize> = word
-            .char_indices()
-            .filter(|&(i, c)| {
-                matches!(c, '-' | '\u{2010}')
-                    && word[..i].chars().next_back().is_some_and(char::is_alphabetic)
-                    && word[i + c.len_utf8()..].chars().next().is_some_and(char::is_alphabetic)
-            })
-            .map(|(i, c)| i + c.len_utf8())
-            .collect();
+        // 語の中のハイフン（`well-known`）の後ろでは、ハイフンを足さずに改行してよい。URL の改行位置もハイフンを
+        // 足さない。
+        let hard: Vec<usize> = if url {
+            cuts.clone()
+        } else {
+            word.char_indices()
+                .filter(|&(i, c)| {
+                    matches!(c, '-' | '\u{2010}')
+                        && word[..i].chars().next_back().is_some_and(char::is_alphabetic)
+                        && word[i + c.len_utf8()..].chars().next().is_some_and(char::is_alphabetic)
+                })
+                .map(|(i, c)| i + c.len_utf8())
+                .collect()
+        };
         cuts.extend(&hard);
         cuts.sort_unstable();
         cuts.dedup();
@@ -1393,6 +1456,10 @@ impl Builder<'_> {
             let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
             let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
             let mut class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+            // 単位記号の中の中点（`N・m`）は単位記号中の文字：前後はベタ（JLReq §3.1.3）。
+            if class == Class::MIDDLE_DOT && cx.role == crate::TextRole::Unit {
+                class = Class::UNIT;
+            }
             // 割注のすぐ後ろの終わり括弧類は、割注終わり括弧類（JLReq §3.4.2）。全角の箱のまま組む。
             if class == Class::CLOSING && self.after_warichu() {
                 class = Class::WARICHU_CLOSING;
@@ -1940,8 +2007,7 @@ impl Builder<'_> {
                     };
                     let src = self.source(word, RunRole::Text);
                     let (glyphs, advance) = self.place(&shaped, latin_size, (Sp::ZERO, Sp::ZERO), how, src);
-                    let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-                    let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
+                    let class = self.latin_class(word);
                     let unit = Unit {
                         width: advance.half(),
                         glyphs,
@@ -2117,7 +2183,7 @@ impl Builder<'_> {
         let j = k.checked_add_signed(step)?;
         match self.pieces.get(j)? {
             Piece::Atom(a) => Some((j, a)),
-            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab | Piece::Hard(_) => None,
+            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab | Piece::Hard(_) | Piece::Fill => None,
         }
     }
 
@@ -2423,6 +2489,7 @@ impl Builder<'_> {
             let mut forced = false;
             let mut tabs = 0;
             let mut hard = None;
+            let mut fill = false;
             for p in &self.pieces[k + 1..k2] {
                 match p {
                     Piece::Kern(s) => kern += *s,
@@ -2430,6 +2497,7 @@ impl Builder<'_> {
                     Piece::Break => forced = true,
                     Piece::Tab => tabs += 1,
                     Piece::Hard(s) => hard = Some(hard.unwrap_or(Sp::ZERO) + *s),
+                    Piece::Fill => fill = true,
                     Piece::Atom(_) => unreachable!(),
                 }
             }
@@ -2474,6 +2542,11 @@ impl Builder<'_> {
                 seam.breakable = jlreq::can_break(ca, cb, cx.rules.kinsoku);
                 seam.hyphen = false;
                 seam.tabs = tabs;
+            }
+            if fill && !forced {
+                seam.fill = true;
+                seam.breakable = false;
+                seam.hyphen = false;
             }
             // 任意の改行位置：`nobreak` の箱の前では改行せず、後ろではいつでも改行してよい（禁則によらない）。
             if b.disc.is_some() {
@@ -2632,6 +2705,7 @@ impl Builder<'_> {
                 self.anchors.iter().filter(|_| units_len > 0).map(|&(i, u)| (i, u.min(last))).collect()
             },
             tabs,
+            verbatim: None,
         }
     }
 
@@ -2759,6 +2833,7 @@ impl Builder<'_> {
                 forced: false,
                 tabs: 0,
                 disc: None,
+                fill: false,
             };
         }
         let method = cx.rules.reduction;
@@ -2785,8 +2860,8 @@ impl Builder<'_> {
         let close_inner = |c: Class| wa(c) || matches!(c, Class::CLOSING | Class::FULL_STOP | Class::COMMA);
         let open_inner = |c: Class| wa(c) || c == Class::OPENING;
         // 空ける処理（行の調整で延ばす）もしない。
-        let bracket_inner = matches!(b.first, ')' | ']' | '}') && lb == Class::WESTERN && close_inner(ra)
-            || matches!(a.last, '(' | '[' | '{') && ra == Class::WESTERN && open_inner(lb);
+        let bracket_inner = matches!(b.first, ')' | ']' | '}') && lb.is_latin_letter() && close_inner(ra)
+            || matches!(a.last, '(' | '[' | '{') && ra.is_latin_letter() && open_inner(lb);
         if bracket_inner {
             spaces_mid.clear();
         }
@@ -2794,7 +2869,7 @@ impl Builder<'_> {
         // （JLReq §3.7.4 の注）。和欧間と同じく、段階 6 で八分まで詰める。
         if lb == Class::MATH_OPERATOR
             && matches!(ra, Class::HIRAGANA | Class::KATAKANA | Class::IDEOGRAPHIC)
-            && next.is_some_and(|n| matches!(n.left, Class::GROUPED_NUMERAL | Class::WESTERN))
+            && next.is_some_and(|n| n.left == Class::GROUPED_NUMERAL || n.left.is_latin_letter())
         {
             spaces_mid.push(jlreq::Space {
                 amount: 2,
@@ -2842,7 +2917,7 @@ impl Builder<'_> {
             } else if same_group && a.unit.warichu.is_none() {
                 a.group_breakable
             } else {
-                jlreq::can_break(ca, cb, level)
+                jlreq::can_break(ca, cb, level) && (cx.rules.break_before_unit || !jlreq::before_unit(ra, lb))
             }
             && (end_spaces.is_some() || jlreq::allowed_by_level(ca, level))
             && (head_spaces.is_some() || jlreq::allowed_by_level(cb, level));
@@ -2858,6 +2933,7 @@ impl Builder<'_> {
             forced: false,
             tabs: 0,
             disc: None,
+            fill: false,
         }
     }
 }
@@ -2893,13 +2969,37 @@ fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp, before: bool) -> S
         Class::INSEPARABLE | Class::MIDDLE_DOT | Class::IDEOGRAPHIC_SPACE => rs,
         // 前の始め括弧・後ろの終わり括弧類は字面に、後ろの始め括弧・前の終わり括弧類はその二分の空きに。
         Class::OPENING | Class::CLOSING | Class::FULL_STOP | Class::COMMA => rs,
-        Class::WESTERN | Class::GROUPED_NUMERAL => rs.half(),
+        Class::WESTERN | Class::QUANTITY | Class::UNIT | Class::GROUPED_NUMERAL => rs.half(),
         _ => Sp::ZERO,
     }
 }
 
 /// 英語の語のハイフネーションの位置（語の中のバイトの位置）。語の前後の英字でない部分は除いて調べる。
 /// 英字が ASCII でない語は分けない。
+/// URL の中の改行してよい位置（バイトの位置。そこより前が前の行に残る）：[`crate::TextRole::Url`] の規則。
+fn url_breaks(word: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let mut out = Vec::new();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let prev = k.checked_sub(1).map(|j| chars[j].1);
+        let next = chars.get(k + 1).map(|&(_, c)| c);
+        let after = i + c.len_utf8();
+        match c {
+            // コロンの後ろ（`https://` は `//` の後ろで分ける）。
+            ':' if next != Some('/') => out.push(after),
+            '/' if prev == Some('/') => out.push(after),
+            '/' if next == Some('/') => {}
+            '/' | '~' | '.' | ',' | '-' | '_' | '?' | '#' | '%' => out.push(i),
+            '=' | '&' => out.extend([i, after]),
+            _ => {}
+        }
+    }
+    out.retain(|&b| b > 0 && b < word.len());
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn hyphenation_points(word: &str) -> Vec<usize> {
     use hyphenation::{Hyphenator, Language, Load, Standard};
     static DICT: std::sync::LazyLock<Option<Standard>> =

@@ -42,6 +42,22 @@ pub enum Message {
     NestedNote,
     /// 分割禁止のまとまりの入れ子（内側を無視する）。
     NestedKeep,
+    /// 文書全体最適化では、本文の中の浮動体（[`crate::FloatArea::Here`]）を天地どちらでもよい浮動体として組む。
+    HereFloatInCompile,
+    /// 表の行のこまが列の数を超えた（`count` 個を捨てた）。
+    TableCellsDropped { count: usize },
+    /// 行の合成が、ヘッダー・本体のまとまり・フッターの区分をまたいだ（`count` 個のこまを区分の終わりで切った）。
+    TableSpanClipped { count: usize },
+    /// 表のこまに入れられないブロック（見出し・浮動体・改ページなど。無視した）。
+    BlockInTableCell,
+    /// 引用（[`crate::Quote`]）の中に置けないブロック（見出しは段落として組み、ほかは無視した）。
+    BlockInQuote,
+    /// 表の幅が行長を超えた（列を最小の幅まで縮めても入らない）。
+    TableTooWide { overflow: Sp },
+    /// 表の分けられない部分（繰り返すヘッダー行を含む）が、段の行送り方向の大きさを超えた。そのまま置くので、版面から出る。
+    TableTooTall { overflow: Sp },
+    /// 入れ子の表を置けない組方向（こまと組方向の違う表、表と組方向の違うこまの中の表）。置かない。
+    NestedTableDirection,
     /// 分割禁止のまとまりの終わりに始まりがない。
     KeepEndWithoutStart,
     /// 分割禁止のまとまりの終わりがない（無視する）。
@@ -155,6 +171,33 @@ impl fmt::Display for Message {
             HeadnoteInYoko => f.write_str("横組には頭注がない（合印だけを置く）"),
             NestedNote => f.write_str("注の本文の中の注は無視する"),
             NestedKeep => f.write_str("分割禁止のまとまりは入れ子にできない（内側を無視する）"),
+            HereFloatInCompile => {
+                f.write_str("文書全体最適化では、本文の中の浮動体を天地どちらでもよい浮動体として組む")
+            }
+            TableCellsDropped { count } => write!(f, "表の行のこまが列の数を超えた（{count} 個を捨てた）"),
+            TableSpanClipped { count } => {
+                write!(
+                    f,
+                    "行の合成がヘッダー・本体のまとまり・フッターの区分をまたいだ（{count} 個のこまを区分の終わりで切った）"
+                )
+            }
+            BlockInTableCell => f.write_str("表のこまには見出し・浮動体・改ページなどを入れられない（無視した）"),
+            BlockInQuote => f.write_str(
+                "引用の中には見出し・改ページ・扉などを入れられない（見出しは段落として組み、ほかは無視した）",
+            ),
+            TableTooWide { overflow } => {
+                write!(f, "表の幅が行長を {:.2} pt 超えた", overflow.0 as f64 / 65536.0)
+            }
+            TableTooTall { overflow } => {
+                write!(
+                    f,
+                    "表の分けられない部分が段の大きさを {:.2} pt 超えた（版面から出る）",
+                    overflow.0 as f64 / 65536.0
+                )
+            }
+            NestedTableDirection => {
+                f.write_str("入れ子の表は、表と同じ組方向のこまに、こまと同じ組方向でだけ置ける（この表は置かない）")
+            }
             KeepEndWithoutStart => f.write_str("分割禁止のまとまりの終わりに始まりがない"),
             KeepWithoutEnd => f.write_str("分割禁止のまとまりの終わりがない（無視する）"),
             KeepTooLong => f.write_str("分割禁止のまとまりが段より長い（分けて置く）"),

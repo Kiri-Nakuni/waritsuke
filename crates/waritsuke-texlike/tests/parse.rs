@@ -552,15 +552,17 @@ fn quotes() {
     let b = blocks("前\n\n\\begin{quote}\n引\n\n用\n\\end{quote}\n後");
     assert_eq!(b.len(), 3);
     let Block::Quote(q) = &b[1] else { panic!("{:?}", b[1]) };
-    assert_eq!(q.paragraphs.len(), 2);
+    assert_eq!(q.paragraphs().count(), 2);
     assert_eq!(
-        Quote { paragraphs: vec![], ..q.clone() },
+        Quote { blocks: vec![], ..q.clone() },
         Quote {
-            paragraphs: vec![],
+            blocks: vec![],
             size: Scaled(65536 * 8 / 9),
             leading: None,
             start_indent: Length::Zw(Scaled(2 * 65536)),
             end_indent: Length::Abs(Sp::ZERO),
+            span: false,
+            frame: None,
         }
     );
     let b = blocks("\\begin{quote}[size=0.75, leading=0.5zw, start=3zw, end=1zw]引\\end{quote}");
@@ -574,7 +576,6 @@ fn quotes() {
         r"引\end{quote}",
         r"\begin{quote}\begin{quote}引\end{quote}",
         r"\begin{quote}\heading{}引\end{quote}",
-        r"\begin{quote}引\blankline 用\end{quote}",
         r"\begin{quote}[size=0]引\end{quote}",
         r"\begin{quote}[width=1zw]引\end{quote}",
         r"\begin{figure}引\end{quote}",
@@ -889,7 +890,7 @@ fn default_align() {
         .flat_map(|b| match b {
             Block::Paragraph(p) => vec![p.style.align],
             Block::Heading(h) => vec![h.paragraph.style.align],
-            Block::Quote(q) => q.paragraphs.iter().map(|p| p.style.align).collect(),
+            Block::Quote(q) => q.paragraphs().map(|p| p.style.align).collect(),
             _ => vec![],
         })
         .collect();
@@ -974,7 +975,7 @@ fn objects() {
     assert!(t("\\overlay[anchor=column0]{a.png}").is_err());
     assert!(t("\\object[lines=0]{a.png}").is_err());
     assert!(t("\\object{}").is_err());
-    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_err());
+    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_ok(), "引用の中の図版");
     // 位置：領域の辺から。
     let d = doc(&format!("{FRONT}\\overlay[left=textblock.right+3mm, width=2zw, bottom=folio1.top-1zw]{{h.png}}本文"));
     let Block::Overlay(h) = &d.blocks[0] else { panic!("{:?}", d.blocks) };
@@ -1048,6 +1049,32 @@ fn mbox() {
     let flags: Vec<bool> = p.inlines.iter().map(|i| i.style.no_break).collect();
     assert_eq!(flags, vec![false, true, true, false]);
     assert_eq!(p.inlines[2].style.weight.0, 700);
+}
+
+/// 物理量：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}` と、フロントマターの `unitbreak`。
+#[test]
+fn quantities() {
+    use waritsuke_core::{InlineKind, TextRole};
+    let d = doc(&format!("{FRONT}重さ\\qty{{2}}{{kg}}、速さ\\quantity{{v}}は3\\unit{{m/s}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let parts: Vec<(String, TextRole)> = p
+        .inlines
+        .iter()
+        .map(|i| match &i.kind {
+            InlineKind::Text(t) => (t.clone(), i.style.role),
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    let (plain, unit, qty) = (TextRole::Plain, TextRole::Unit, TextRole::Quantity);
+    let expected: Vec<(String, TextRole)> =
+        [("重さ", plain), ("2", plain), ("kg", unit), ("、速さ", plain), ("v", qty), ("は3", plain), ("m/s", unit)]
+            .into_iter()
+            .map(|(t, r)| (t.to_owned(), r))
+            .collect();
+    assert_eq!(parts, expected);
+    assert!(d.settings.rules.break_before_unit);
+    let d = doc(&format!("{}unitbreak = false\n{}", &FRONT[..FRONT.len() - 4], &FRONT[FRONT.len() - 4..]));
+    assert!(!d.settings.rules.break_before_unit);
 }
 
 /// 傍線・打ち消し線：`\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`（`none` で消す）。
@@ -1382,4 +1409,304 @@ fn object_media_descent_and_disc_objects() {
     assert!(matches!(post.as_slice(), [DiscPart::Object(_), DiscPart::Text(t)] if t == "x"));
     assert!(!body_err("\\object[descent=1zw, wrap=around]{f}").is_empty());
     assert!(!body_err("\\disc{\\textbf{a}}{}{}").is_empty());
+}
+
+#[test]
+fn code() {
+    use waritsuke_core::{FontFeature, JaWidth};
+    let front = FRONT.replacen("mode = unpaged\n", "mode = unpaged\ncodefamily = mono\n", 1);
+    let d = doc(&format!(
+        "{front}前\\code{{a -> {{b}}}}後\n\n\
+         \\begin{{code}}[lang=rust, numbers=1, jawidth=double, wrap=false, features=+calt]\n\
+         fn main() {{\n\t\\x\n}}\n\\end{{code}}\n\n後ろ"
+    ));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let code = p.inlines.iter().find(|i| matches!(&i.kind, InlineKind::Text(t) if t == "a -> {b}")).expect("\\code");
+    assert_eq!(code.style.family, "mono");
+    assert!(code.style.features.contains(&FontFeature::new(b"liga", 0)));
+    let Block::Code(c) = &d.blocks[1] else { panic!("{:?}", d.blocks[1]) };
+    assert_eq!(c.lang.as_deref(), Some("rust"));
+    assert_eq!(c.lines.len(), 3);
+    assert_eq!(c.lines[1].inlines[0].kind, InlineKind::Text("\t\\x".into()));
+    assert_eq!((c.style.line_numbers, c.style.ja_width, c.style.wrap), (Some(1), JaWidth::Double, false));
+    assert_eq!(c.style.family, "mono");
+    assert_eq!(c.style.features.last(), Some(&FontFeature::new(b"calt", 1)));
+    assert!(matches!(&d.blocks[2], Block::Paragraph(_)));
+    assert!(!body_err("\\begin{code}\nx").is_empty());
+    assert!(!body_err("\\begin{code}[jawidth=wide]\nx\n\\end{code}").is_empty());
+    assert!(!body_err("\\textstyle{features=+toolong}{a}").is_empty());
+}
+
+#[test]
+fn table() {
+    use waritsuke_core::{CellAlign, ColumnWidth, Direction, TablePlacement};
+    let d = doc(&format!(
+        "{FRONT}前\n\n\
+         \\begin{{table}}[cols=\"hl . p{{3zw}} x{{2}}\", caption=\"表の\\ruby{{題}}{{だい}}\", place=keep, dir=tate]\n\
+         \\corner{{列}}{{行}} & 値 & 幅 & 比 \\\\\n\
+         甲 & 1.5 & \\cell[cols=2, valign=top, diag=down]{{二段落\n\n目}} \\\\\n\
+         \\hline\n\
+         乙 & 12.25 & a & b \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[1] else { panic!("{:?}", d.blocks[1]) };
+    assert_eq!(t.columns.len(), 4);
+    assert!(t.columns[0].header);
+    assert_eq!(t.columns[1].align, CellAlign::Char('.'));
+    assert!(matches!(t.columns[2].width, ColumnWidth::Fixed(_)));
+    assert_eq!(t.columns[3].width, ColumnWidth::Ratio(2));
+    assert_eq!((t.head.len(), t.body.len(), t.body[0].len(), t.body[1].len()), (1, 2, 1, 1));
+    assert!(t.head[0].cells[0].corner.is_some());
+    let c = &t.body[0][0].cells[2];
+    assert_eq!((c.col_span, c.blocks.len()), (2, 2));
+    assert!(c.rules.down.is_some());
+    assert!(t.caption.is_some());
+    assert_eq!(t.placement, TablePlacement::Keep);
+    assert_eq!(t.style.direction, Some(Direction::Tate));
+    assert!(matches!(&d.blocks[2], Block::Paragraph(_)));
+    // 入れ子の表（`\cell` の中にも、こまにそのままにも書ける）。中の `&`・`\\` は外の表を分けない。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{table}}\n\
+         外 & 側 \\\\\n\
+         \\cell{{前\n\n\\begin{{table}}\na & b \\\\\nc & d \\\\\n\\end{{table}}}} & \
+         \\begin{{table}}[head=0]\ne & f \\\\\n\\end{{table}} \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[0] else { panic!("{:?}", d.blocks[0]) };
+    assert_eq!((t.head.len(), t.body.len(), t.body[0].len(), t.body[0][0].cells.len()), (1, 1, 1, 2));
+    let cell = &t.body[0][0].cells[0];
+    assert!(matches!(&cell.blocks[..], [Block::Paragraph(_), Block::Table(_)]), "{:?}", cell.blocks);
+    let Block::Table(inner) = &t.body[0][0].cells[1].blocks[0] else { panic!() };
+    assert_eq!((inner.head.len(), inner.body[0].len(), inner.body[0][0].cells.len()), (0, 1, 2));
+    assert!(matches!(&d.blocks[1], Block::Paragraph(_)));
+    // こまの中のコードブロックの `\end{table}` は、表の終わりにしない。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{table}}\n\
+         a & \\cell{{\\begin{{code}}\nx = \"\\end{{table}}\";\n\\end{{code}}}} \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[0] else { panic!("{:?}", d.blocks[0]) };
+    assert!(matches!(&t.head[0].cells[1].blocks[..], [Block::Code(_)]), "{:?}", t.head[0].cells[1].blocks);
+    assert!(matches!(&d.blocks[1], Block::Paragraph(_)));
+    assert!(!body_err("\\begin{table}\na & b\n").is_empty());
+    assert!(!body_err("\\begin{table}[cols=q]\na\n\\end{table}").is_empty());
+    assert!(!body_err("\\begin{table}\n\\cell[cols=0]{a}\n\\end{table}").is_empty());
+}
+
+/// 論文の部品：カウンタの縦中横、表題の欄・要旨（段抜き）、定理・証明、手書きの参考文献。
+#[test]
+fn paper_parts() {
+    use waritsuke_core::{InlineKind, LabelContent, LabelPart};
+    // カウンタの縦中横。
+    let d = doc(&format!("{FRONT}\\newcounter{{図}}\\step{{図}}図\\counter[tcy=true]{{図}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    assert!(p.inlines.iter().any(|i| matches!(&i.kind, InlineKind::Counter(c) if c.tcy)));
+    assert!(!body_err("\\step[tcy=true]{a}").is_empty(), "`\\step` に tcy はない");
+
+    // 表題の欄と要旨：段抜きの引用。要旨の題は既定で「要旨」。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{titleblock}}表題\n\n著者\\end{{titleblock}}\\begin{{abstract}}本文\\end{{abstract}}\\begin{{abstract}}[title=]本文\\end{{abstract}}"
+    ));
+    let quotes: Vec<_> = d.blocks.iter().filter_map(|b| if let Block::Quote(q) = b { Some(q) } else { None }).collect();
+    assert_eq!(quotes.len(), 3);
+    assert!(quotes.iter().all(|q| q.span));
+    assert_eq!(quotes[0].paragraphs().count(), 2);
+    assert_eq!(quotes[0].paragraphs().next().unwrap().style.align, waritsuke_core::Align::Center);
+    assert_eq!(quotes[1].paragraphs().count(), 2, "題と本文");
+    assert_eq!(quotes[1].paragraphs().next().unwrap().inlines[0].kind, t("要旨"));
+    assert_eq!(quotes[2].paragraphs().count(), 1, "題なし");
+    assert!(!body_err("\\begin{abstract}a\\end{quote}").is_empty());
+
+    // 定理：見出し（語・番号・注記・全角の空き）を最初の段落の頭に置き、字下げしない。証明は行末に □。
+    let d = doc(&format!(
+        "{FRONT}\\newtheorem{{thm}}{{定理}}\\newtheorem[counter=thm]{{lem}}{{補題}}\
+         \\begin{{thm}}[title=主定理, label=main]内容\\end{{thm}}\\begin{{lem}}次\\end{{lem}}\
+         \\begin{{proof}}明らか。\n\n続き\\end{{proof}}"
+    ));
+    let paras: Vec<_> = d.blocks.iter().filter_map(paragraph).collect();
+    let kinds = |n: usize| paras[n].inlines.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    let k = kinds(0);
+    assert_eq!(k[0], t("定理"));
+    assert!(matches!(&k[1], InlineKind::Step { counter, label: Some(l) } if counter == "thm" && l == "main"));
+    assert!(matches!(&k[2], InlineKind::Counter(c) if c.counter == "thm"));
+    assert_eq!(k[3], t("（主定理）"));
+    assert!(matches!(k[4], InlineKind::Kern(_)));
+    assert_eq!(k[5], t("内容"));
+    assert_eq!(paras[0].style.first_indent, Some(waritsuke_core::Length::default()));
+    assert!(paras[0].inlines[0].style.weight > paras[0].inlines[5].style.weight, "見出しは太字");
+    let k = kinds(1);
+    assert!(matches!(&k[1], InlineKind::Step { counter, .. } if counter == "thm"), "番号を共有");
+    assert_eq!(kinds(2)[0], t("証明"));
+    let last = kinds(3);
+    assert_eq!(last[last.len() - 2..], [InlineKind::Fill, t("□")], "最後の段落の行末に □");
+    assert_eq!(d.counters.iter().filter(|c| c.name == "thm").count(), 1);
+    assert!(!body_err("\\begin{thm}a\\end{thm}").is_empty(), "決めていない環境");
+    assert!(!body_err("\\newtheorem{thm}{定理}\\begin{thm}a").is_empty(), "閉じていない");
+
+    // 参考文献：引用は一覧より前にも書ける。番号順は「[1, 2]」、著者・年は「（山田 2020）」。
+    let d = doc(&format!(
+        "{FRONT}\\cite{{a,b}}\\cite[p. 3]{{a}}\\cite{{y}}\n\n\
+         \\begin{{thebibliography}}\\bibitem{{a}}文献A\\bibitem{{b}}文献B\\end{{thebibliography}}\
+         \\begin{{thebibliography}}[style=author]\\bibitem[山田 2020]{{y}}山田太郎\\end{{thebibliography}}"
+    ));
+    let paras: Vec<_> = d.blocks.iter().filter_map(paragraph).collect();
+    let cites: Vec<_> = paras[0].inlines.iter().map(|i| i.kind.clone()).collect();
+    assert_eq!(cites, vec![t("[1, 2]"), t("[1, p. 3]"), t("（山田 2020）")]);
+    let label = |n: usize| match &paras[n].inlines[0].kind {
+        InlineKind::ListLabel(l) => match &l.content {
+            LabelContent::Text(parts) => parts.iter().map(LabelPart::text).collect::<String>(),
+            c => panic!("{c:?}"),
+        },
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((label(1), label(2)), ("[1]".into(), "[2]".into()));
+    assert_eq!(
+        paras[3].style.first_indent,
+        Some(waritsuke_core::Length::Zw(waritsuke_core::Scaled(-65536))),
+        "ぶら下げ"
+    );
+    assert!(!body_err("\\cite{z}").is_empty(), "ない鍵");
+    assert!(
+        !body_err("\\begin{thebibliography}\\bibitem{a}x\\bibitem{a}y\\end{thebibliography}").is_empty(),
+        "鍵が二度"
+    );
+    assert!(!body_err("\\begin{thebibliography}[style=author]\\bibitem{a}x\\end{thebibliography}").is_empty());
+}
+
+/// ブロックの入れ子：引用の中の引用・コードブロック・表・空き行・区切り、箇条書きの項目の中のブロック（項目の
+/// 下げの引用に包む）、囲み（`framed` と `quote` の `frame`）、区切り（`\separator`）。
+#[test]
+fn nested_blocks() {
+    use waritsuke_core::{Color, Frame, Separator, Sp};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks(
+        "\\begin{quote}外\\begin{quote}[start=1zw]内\\end{quote}\\blankline\\begin{code}\nx\n\\end{code}\\separator\\end{quote}",
+    );
+    assert_eq!(b.len(), 1);
+    let Block::Quote(q) = &b[0] else { panic!("{b:?}") };
+    assert!(matches!(q.blocks[0], Block::Paragraph(_)));
+    assert!(matches!(&q.blocks[1], Block::Quote(i) if i.start_indent == Length::Zw(Scaled(65536))));
+    assert!(matches!(q.blocks[2], Block::BlankLines(1)));
+    assert!(matches!(q.blocks[3], Block::Code(_)));
+    assert!(matches!(q.blocks[4], Block::Separator(_)));
+    assert_eq!(q.paragraphs().count(), 2);
+
+    // 箇条書きの項目の中のコードブロックと引用：項目の下げ（2zw + 0.5zw）の引用に包む。引用の中の段落には箇条書きの
+    // 下げを足さない。
+    let b = blocks(
+        "\\begin{enumerate}\\item 項目\\begin{code}\nx\n\\end{code}\\begin{quote}[start=0zw]引\\end{quote}\\end{enumerate}",
+    );
+    let wrapped: Vec<_> = b[1..]
+        .iter()
+        .map(|x| match x {
+            Block::Quote(w) => (w.start_indent, w.blocks.len()),
+            x => panic!("{x:?}"),
+        })
+        .collect();
+    assert_eq!(wrapped, vec![(Length::Zw(Scaled(5 * 32768)), 1); 2]);
+    let Block::Quote(w) = &b[2] else { panic!() };
+    let Block::Quote(inner) = &w.blocks[0] else { panic!() };
+    assert_eq!(inner.paragraphs().next().unwrap().style.start_indent, Length::default());
+
+    // 囲み。
+    let b =
+        blocks("\\begin{framed}囲\\end{framed}\\begin{quote}[rule=none, background=red, padding=1zw]背\\end{quote}");
+    let Block::Quote(f) = &b[0] else { panic!() };
+    assert_eq!((f.frame.as_ref(), f.size, f.start_indent), (Some(&Frame::default()), Scaled::ONE, Length::default()));
+    let Block::Quote(g) = &b[1] else { panic!() };
+    let g = g.frame.as_ref().expect("囲み");
+    assert_eq!((g.rule.is_none(), g.padding), (true, Length::Zw(Scaled(65536))));
+    assert!(g.background.is_some());
+
+    // 区切り。
+    let b = blocks("前\\separator[lines=2, length=5zw, rule=1pt]後\\separator[rule=none]");
+    let Block::Separator(s) = &b[1] else { panic!("{b:?}") };
+    assert_eq!((s.lines, s.length), (2, Length::Zw(Scaled(5 * 65536))));
+    assert_eq!(s.rule.as_ref().map(|r| (r.color.clone(), r.width)), Some((Color::BLACK, Length::Abs(Sp(65536)))));
+    assert_eq!(b[3], Block::Separator(Separator { rule: None, ..Separator::default() }));
+    assert!(!body_err("\\separator[lines=0]").is_empty());
+    assert!(!body_err("\\begin{framed}a\\end{quote}").is_empty());
+}
+
+/// 定義リスト（`description`）と `\url`：見出し語は太字で段落の先頭に置き、後ろに `gap` の空き。項目の最初の段落は
+/// 一行目を `width` だけ出し、続く段落は `width` だけ下げる。`\url` は URL の役割の字を、リンクの構造の節で包む。
+#[test]
+fn description_and_url() {
+    use waritsuke_core::{FontWeight, Special, SpecialRole, TextRole};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks("\\begin{description}[width=3zw, gap=1zw]\\item[語] 説明\n\n続き\\end{description}");
+    let p = paragraph(&b[0]).expect("段落");
+    assert_eq!(p.inlines[0].kind, t("語"));
+    assert_eq!(p.inlines[0].style.weight, FontWeight::BOLD);
+    assert_eq!(p.inlines[1].kind, InlineKind::Kern(Length::Zw(Scaled(65536))));
+    assert_eq!(p.inlines[2].kind, t("説明"));
+    assert_eq!(p.inlines[2].style.weight, FontWeight(400));
+    assert_eq!(
+        (p.style.start_indent, p.style.first_indent),
+        (Length::Zw(Scaled(3 * 65536)), Some(Length::Zw(Scaled(-3 * 65536))))
+    );
+    let q = paragraph(&b[1]).expect("段落");
+    assert_eq!((q.style.start_indent, q.style.first_indent), (Length::Zw(Scaled(3 * 65536)), None));
+    assert!(!body_err("\\begin{description}\\item 語\\end{description}").is_empty(), "見出し語がない");
+
+    let b = blocks("見よ \\url{https://example.org/a_%b#c} 。");
+    let p = paragraph(&b[0]).expect("段落");
+    let k = p.inlines.iter().position(|i| i.kind == t("https://example.org/a_%b#c")).expect("URL の字");
+    assert_eq!(p.inlines[k].style.role, TextRole::Url);
+    assert_eq!(p.spans.len(), 1);
+    assert_eq!(
+        (p.spans[0].range.clone(), &p.spans[0].special),
+        (k..k + 1, &Special::new(SpecialRole::Link, String::from("https://example.org/a_%b#c")))
+    );
+}
+
+/// 目次・索引・行番号：`\tableofcontents`・見出しの `toc`・`\index`（makeindex の形）・`\printindex`、
+/// フロントマターの `linenumbers`。
+#[test]
+fn contents_index_line_numbers() {
+    use waritsuke_core::{IndexEntry, IndexTerm, Leader, LineNumbers, PageMode};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks(
+        "\\tableofcontents[depth=2, leader=・]\\heading{level=1, toc=false}題\\printindex[groups=false, latin=before]",
+    );
+    let Block::Contents(c) = &b[0] else { panic!("{b:?}") };
+    assert_eq!((c.depth, &c.leader), (2, &Some(Leader::Char('・'))));
+    let Block::Heading(h) = &b[1] else { panic!() };
+    assert!(!h.contents);
+    let Block::Index(i) = &b[2] else { panic!() };
+    assert_eq!((i.groups, i.latin_first), (false, true));
+    let b = blocks("本\\index{とうけい@統計!きじゅつ@記述統計}文\\index{Unicode}");
+    let p = paragraph(&b[0]).expect("段落");
+    let entries: Vec<&IndexEntry> =
+        p.inlines.iter().filter_map(|i| if let InlineKind::IndexEntry(e) = &i.kind { Some(e) } else { None }).collect();
+    let term = |k: &str, t: &str| IndexTerm { key: k.into(), text: t.into() };
+    assert_eq!(entries[0].path, vec![term("とうけい", "統計"), term("きじゅつ", "記述統計")]);
+    assert_eq!(entries[1].path, vec![term("", "Unicode")]);
+    for bad in [
+        "\\index{よみ@}",
+        "\\tableofcontents[depth=0]",
+        "\\tableofcontents[leader=ab]",
+        "\\begin{quote}\\printindex\\end{quote}",
+    ] {
+        assert!(!body_err(bad).is_empty(), "{bad}");
+    }
+
+    let paged = |extra: &str| {
+        let src = format!(
+            "---\ndirection = yoko\njafont = ja.otf\nfont = latin.otf\npaper = 148mm x 210mm\nchars = 30\nleading = 0.75zw\nlines = 20\nhead = 20mm\ngutter = 20mm\n{extra}---\n本文"
+        );
+        parse(&src).map(|m| {
+            let d = m.into_document(|f| Ok::<_, ()>(waritsuke_core::FontData::new(spec_bytes(f)))).unwrap();
+            match d.settings.page.mode {
+                PageMode::Paged { pagination, .. } => pagination.line_numbers,
+                _ => panic!("ページあり"),
+            }
+        })
+    };
+    assert_eq!(paged("").unwrap(), None);
+    let n = paged("linenumbers = step=1, restart=document, gap=2zw\n").unwrap().expect("行番号");
+    let d = LineNumbers::default();
+    assert_eq!((n.step, n.per_page, n.size, n.gap), (1, false, d.size, Length::Zw(Scaled(2 * 65536))));
+    assert_eq!(paged("linenumbers = none\n").unwrap(), None);
+    assert!(paged("linenumbers = step=0\n").is_err());
 }

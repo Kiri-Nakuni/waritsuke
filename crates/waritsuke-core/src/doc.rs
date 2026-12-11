@@ -43,6 +43,8 @@ pub struct CounterText {
     pub format: String,
     /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
     pub text: Option<String>,
+    /// 縦組で、組んだ文字列の中の ASCII の英数字の並びを縦中横にする（`図12` の `12`）。横組では使わない。
+    pub tcy: bool,
 }
 
 /// ラベルの位置でのカウンタの値を組む書式。
@@ -53,6 +55,8 @@ pub struct CounterRefText {
     pub format: String,
     /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
     pub text: Option<String>,
+    /// [`CounterText::tcy`] と同じ。
+    pub tcy: bool,
 }
 
 impl Document {
@@ -63,7 +67,7 @@ impl Document {
             match b {
                 Block::Paragraph(p) => Box::new(std::iter::once(p)),
                 Block::Heading(h) => Box::new(h.paragraphs()),
-                Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                Block::Quote(q) => q.paragraphs(),
                 Block::TitlePage(t) => Box::new(t.paragraphs()),
                 _ => Box::new(std::iter::empty()),
             }
@@ -91,8 +95,18 @@ pub enum Block {
     BlankLines(u32),
     /// 別行見出し（JLReq §4.1.2）。
     Heading(Heading),
-    /// 別行の引用（JLReq §4.5.3）。
+    /// 別行の引用（JLReq §4.5.3）。中にブロックを入れ子にでき、囲み（[`Frame`]）にもなる。
     Quote(Quote),
+    /// 区切り（[`Separator`]）：行取りの領域の中央に罫を置く。
+    Separator(Separator),
+    /// 目次（[`crate::Contents`]）：組む前に、文書の見出しから作ったブロックの並びに置き換える。
+    Contents(crate::Contents),
+    /// 索引（[`crate::IndexSpec`]）：組む前に、文書の索引の項目から作ったブロックの並びに置き換える。
+    Index(crate::IndexSpec),
+    /// コードブロック（[`crate::CodeBlock`]）。
+    Code(crate::CodeBlock),
+    /// 表（[`crate::Table`]、JLReq §4.4）。
+    Table(Box<crate::Table>),
     /// 次のブロックを新しいページから始める（改ページ・改丁、JLReq §4.1.4）。直前のページの末尾は空けておく
     /// （§4.1.5）。続けて書いたものは一つにまとめ、後のものの指定を使う。後ろにブロックがなければ何もしない。
     /// ページなしのモードでは無視する。
@@ -253,7 +267,8 @@ pub struct Float {
     /// 本文を回り込ませる（JLReq §4.3.3・§4.3.4）。横組では、天地の何行かを占める浮動体を行のこの側に寄せ、横の行を
     /// 短くする。縦組の天地の浮動体は常に回り込みで、これはどの行（右・左・小口・のど）に寄せるか（`None` は小口）。
     /// 浮動体の字詰め方向の長さは [`BlockObject::length`]（`None` は行長の半分）、本文との空きは本文の字の大きさの
-    /// 全角。回り込む行の行長が行長の 1/4 か 9 字より短くなるなら、その行には本文を置かない（JLReq §4.3.3）。
+    /// 全角。回り込む行の行長は本文の字の大きさの整数倍に切り下げ、余りは浮動体との空きに足す。回り込む行の行長が
+    /// 行長の 1/4 か 9 字より短くなるなら、その行には本文を置かない（JLReq §4.3.3）。
     pub wrap: Option<WrapSide>,
     /// 天地の浮動体の、版面の辺からの位置（JLReq §4.3.5 の絶対位置指定）。全面・見開きの浮動体には効かない。
     pub offset: FloatOffset,
@@ -305,6 +320,11 @@ pub enum FloatArea {
     Bottom,
     #[default]
     TopOrBottom,
+    /// 本文の中（中央の浮動体）：参照の位置の段に入るなら、その位置（ブロックの間）にそのまま置き、本文を回り込ませ
+    /// ない。入らなければ、置き待ちの浮動体として次の段の天に置く（後ろの本文は先に流す）。前に置き待ちの浮動体が
+    /// あれば、それを追い越さない。プレビューのページ分割（先頭から詰める）でだけ扱い、文書全体最適化
+    /// （[`crate::Mode::Compile`]）では `TopOrBottom` として組んで [`crate::Message::HereFloatInCompile`] を返す。
+    Here,
 }
 
 /// 重ねて描く外部オブジェクト（オーバーレイ・アンダーレイ）。`anchor` の矩形に描き、本文の流れの中で場所を
@@ -474,14 +494,20 @@ pub enum HeadingSpan {
     All,
 }
 
-/// 別行の引用：本文より字を小さくし、行間を狭めて組む段落の並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と同じ）。
+/// 別行の引用：本文より字を小さくし、行間を狭めて組むブロックの並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と
+/// 同じ）。字下げした入れ物として、箇条書きの項目の中のブロック（Markdown の入れ子）や囲みにも使う。
 ///
 /// 引用の行は基本版面の行の位置に揃えない。前後の本文との間には、少なくとも基本版面の行間を取る。引用の後ろの
 /// 本文は基本版面の行の位置に戻し、行送り方向の半端は引用の後ろに取る。引用が版面の末尾に来たときは、末尾に
 /// 接するように送り、半端は引用の前に取る。
+///
+/// 中に置けるのは段落・引用（入れ子。字の大きさは掛け合わせ、字下げ・字上げは足し合わせる）・コードブロック・
+/// その場に置く表と外部オブジェクト（引用の字下げ・字上げの間に置く。字の大きさは変えない）・区切り・空き行。
+/// 浮動体はふつうの浮動体として置く。見出しは見出しの段落を引用の段落として組み、ほかのブロックは無視する
+/// （どちらも [`crate::Message::BlockInQuote`] を返す）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    pub paragraphs: Vec<Paragraph>,
+    pub blocks: Vec<Block>,
     /// 字の大きさ（本文の字の大きさに対する比。和文・欧文とも）。
     pub size: Scaled,
     /// 引用の中の行間（引用の字の大きさで解決する。段落の間も同じ）。`None` は基本版面の行間を `size` の比で
@@ -491,23 +517,115 @@ pub struct Quote {
     /// これに足す。
     pub start_indent: Length,
     pub end_indent: Length,
+    /// 段抜き：段組のとき、すべての段にわたって置く（論文の要旨・著者の欄など）。前の本文は引用の前で折り返し、
+    /// 各段の行数を揃える（[`HeadingSpan::All`] の見出しと同じ）。引用の中の注は、引用の後ろの段の脚注の領域に
+    /// 置く。1 段組では使わない。
+    pub span: bool,
+    /// 囲み：引用の字下げ・字上げの間を罫で囲み、背景を塗る。
+    pub frame: Option<Frame>,
+}
+
+impl Quote {
+    /// 段落だけの引用（ほかは既定）。
+    pub fn of_paragraphs(paragraphs: Vec<Paragraph>) -> Quote {
+        Quote { blocks: paragraphs.into_iter().map(Block::Paragraph).collect(), ..Quote::default() }
+    }
+
+    /// 段落の番号（[`Document::numbered_paragraphs`]）を持つ段落を並びの順に：段落、見出しの段落、入れ子の引用の
+    /// 段落。
+    pub fn paragraphs(&self) -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+        Box::new(self.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+            match b {
+                Block::Paragraph(p) => Box::new(std::iter::once(p)),
+                Block::Heading(h) => Box::new(h.paragraphs()),
+                Block::Quote(q) => q.paragraphs(),
+                _ => Box::new(std::iter::empty()),
+            }
+        }))
+    }
+
+    /// [`Quote::paragraphs`] と同じ段落を `f` に渡す。
+    pub(crate) fn paragraphs_mut(&mut self, f: &mut dyn FnMut(&mut Paragraph)) {
+        for b in &mut self.blocks {
+            match b {
+                Block::Paragraph(p) => f(p),
+                Block::Heading(h) => {
+                    f(&mut h.paragraph);
+                    if let Some(s) = &mut h.subtitle {
+                        f(&mut s.paragraph);
+                    }
+                }
+                Block::Quote(q) => q.paragraphs_mut(f),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 囲み（[`Quote::frame`]）：引用の字下げ・字上げの間を、罫で囲む矩形。罫の内側に `padding` を空けて中身を置く
+/// （行送り方向の前後の空きは前後の要素との間に足す）。段・ページで分かれたら、分かれたそれぞれを四辺の罫で
+/// 閉じ、分かれた後ろの部分の先頭にも罫と空きを取る（JLReq に定めがないので処理系定義）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// 罫（太さは本文の字の大きさで解決する）。`None` は罫を引かない（背景だけ）。
+    pub rule: Option<crate::Stroke>,
+    /// 背景の塗り。
+    pub background: Option<crate::Fill>,
+    /// 罫と中身の間（本文の字の大きさで解決する。四辺とも）。
+    pub padding: Length,
+}
+
+impl Default for Frame {
+    /// 0.1 mm の黒の罫で囲み、二分空ける。
+    fn default() -> Frame {
+        Frame {
+            rule: Some(crate::Stroke::new(crate::Color::BLACK, Length::Abs(crate::Sp(18647)))),
+            background: None,
+            padding: Length::Zw(Scaled(32768)),
+        }
+    }
+}
+
+/// 区切り（Markdown の thematic break、JLReq の「区切り」）：本文の `lines` 行分の行取りの領域を占め、その中央に
+/// 罫を置く。罫がなければ空き行と同じ。「＊」などの字の区切りは、中央そろえの段落で書く。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Separator {
+    /// 行取りの行数（0 は 1 と同じ）。
+    pub lines: u32,
+    /// 罫（太さは本文の字の大きさで解決する）。
+    pub rule: Option<crate::Stroke>,
+    /// 罫の長さ（本文の字の大きさで解決する）。行長より長ければ行長。罫は行長の中央に置く。
+    pub length: Length,
+}
+
+impl Default for Separator {
+    /// 1 行取りの中央に、行長の 1/3（ここでは 10 字）の 0.1 mm の罫。
+    fn default() -> Separator {
+        Separator {
+            lines: 1,
+            rule: Some(crate::Stroke::new(crate::Color::BLACK, Length::Abs(crate::Sp(18647)))),
+            length: Length::Zw(Scaled(10 * 65536)),
+        }
+    }
 }
 
 impl Default for Quote {
     /// 本文と同じ大きさ・行間の、字下げのない引用。
     fn default() -> Quote {
         Quote {
-            paragraphs: Vec::new(),
+            blocks: Vec::new(),
             size: Scaled::ONE,
             leading: None,
             start_indent: Length::default(),
             end_indent: Length::default(),
+            span: false,
+            frame: None,
         }
     }
 }
 
 /// 別行見出し（JLReq §4.1）。行取り（§4.1.6）で組む：本文の `lines` 行分の領域を占め、見出しの行をその中央に
-/// 置く。見出しが `lines` 行の領域に収まらなければ、収まるまで行取りを増やす。
+/// 置く。見出しが `lines` 行の領域に収まらなくても行取りは増やさず、行取りの始めにそろえて後ろに重ねる。
 ///
 /// 見出しの文字列は段落と同じに組む（字の大きさだけ違う）。字下げ・字上げ（`style.start_indent`・`end_indent`）は
 /// 本文の字の大きさで解決する（JLReq は見出しの字下げを本文の字の大きさの整数倍にするのを勧める）。
@@ -544,6 +662,8 @@ pub struct Heading {
     /// `None` は行取りの中央に置く（収まらなければ始めにそろえる）。見出しが行取りからはみ出すなら、はみ出させて
     /// 後ろに重ねる（行取りは増やさない）。長さの `zw` は本文の字の大きさ。ほかの形では使わない。
     pub offset: Option<Length>,
+    /// 目次（[`Block::Contents`]）に載せるか。
+    pub contents: bool,
 }
 
 /// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
@@ -598,6 +718,7 @@ impl Default for Heading {
             lines_after_heading: None,
             cut_in_lines: None,
             offset: None,
+            contents: true,
         }
     }
 }
@@ -817,6 +938,8 @@ pub struct ParagraphStyle {
     /// 段落の先頭行の字下げ（§3.5.1。字下げ `start_indent` からの量。負にすると、2 行目以下を下げた形になる）。
     /// `None` なら文書の既定（[`crate::Rules::indent`]）。
     pub first_indent: Option<Length>,
+    /// 空白をそのまま残し、和文の組版の規則をかけずに組む（コードの行。[`crate::Verbatim`]）。`None` は普通の段落。
+    pub verbatim: Option<crate::Verbatim>,
 }
 
 /// そろえの処理（JLReq §3.5.3）。
@@ -933,6 +1056,31 @@ pub struct InlineStyle {
     /// 塗る。続く要素が同じ塗りなら一つの矩形にする。網や枠などの込み入った背景は、重ねて描くもの
     /// （[`crate::Overlay`]）や表示の層に任せる。
     pub background: Option<crate::Fill>,
+    /// 字を整形するときに当てる OpenType の機能（前のものを後のものが上書きする）。和文の字間の指定
+    /// （ベタ組の `kern` を切るなど）の後に当てる。
+    pub features: Vec<crate::FontFeature>,
+    /// 欧字の役割：単位記号（`kg`・`km/h` など）か量記号（量を示す欧字。`m`・`v` など）か（JLReq 附属書 A の cl-25、
+    /// 附属書 C.2 の注 11・附属書 E.2 の注 10）。字だけでは決まらないので、書き手が付ける。
+    pub role: TextRole,
+}
+
+/// 欧字の役割（[`InlineStyle::role`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum TextRole {
+    /// ふつうの字。
+    #[default]
+    Plain,
+    /// 単位記号中の文字（cl-25）：前の数字（cl-24）・量記号との間は四分アキ（そこで改行すれば行頭・行末には
+    /// 取らない）。単位記号の中では改行せず、ハイフネーションもしない。横組の中点（`N・m`）の前後はベタ。
+    Unit,
+    /// 量記号（量を示す欧文用文字）：後ろの後置省略記号（`%`・`°` など）との間で改行せず、そこを空けない。
+    /// ハイフネーションもしない。
+    Quantity,
+    /// URL・メールアドレス・DOI など：ハイフネーションをせず、ハイフンを足さずに次の位置で改行してよい（The Chicago
+    /// Manual of Style にならう）。コロン・`//` の後ろ、一つの `/`・`~`・`.`・`,`・`-`・`_`・`?`・`#`・`%` の前、
+    /// `=`・`&` の前と後ろ。
+    Url,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -960,6 +1108,8 @@ impl Default for InlineStyle {
             fill: None,
             stroke: None,
             background: None,
+            features: Vec::new(),
+            role: TextRole::Plain,
         }
     }
 }
@@ -998,6 +1148,14 @@ pub enum InlineKind {
     Kern(Length),
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。
     Space,
+    /// 行末寄せの空き（TeX の `\hfill`）：この字間に、行の残りの空きをすべて入れる（後ろの字を行末にそろえる）。
+    /// ここでは改行しない。この空きのある行は、ほかの字間を伸ばさない（詰めはする）。一行に二つあれば等分する。
+    /// 段落の先頭・末尾に書いたものは無視する。証明の終わりの印（∎）を行末に置くのに使う。
+    Fill,
+    /// 索引の項目（[`crate::IndexEntry`]）：組版では何も置かず、置いた位置のページを索引のページ番号にする。
+    IndexEntry(crate::IndexEntry),
+    /// ページ番号の並び（[`crate::PageList`]）。
+    PageList(crate::PageList),
     /// 縦中横。縦組では中身を横書きにして一字分に収める。横組では普通の文字列として組む。
     /// 中身に置けるのは [`TcyPart`]（文字列、ルビ、添え字）だけ（入れ子の制約を型で課す）。
     TateChuYoko(Vec<TcyPart>),

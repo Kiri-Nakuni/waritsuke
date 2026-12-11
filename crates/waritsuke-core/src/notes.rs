@@ -70,7 +70,7 @@ impl<'a> Prepared<'a> {
     pub fn origins(&self) -> impl Iterator<Item = (&Paragraph, &'a Paragraph, &[Option<usize>])> {
         let quotes =
             self.endnotes.iter().flatten().chain(self.footnotes.iter().map(|f| &f.1)).chain(&self.trailing_footnotes);
-        quotes.flat_map(|q| &q.paragraphs).filter_map(|p| {
+        quotes.flat_map(|q| q.paragraphs()).filter_map(|p| {
             let (body, map) = self.origins.get(&(p as *const Paragraph))?;
             Some((p, *body, map.as_slice()))
         })
@@ -229,7 +229,7 @@ fn note_paragraphs(b: &Block) -> Vec<(&Paragraph, bool)> {
     match b {
         Block::Paragraph(p) => out.push((p, false)),
         Block::Heading(h) => out.extend(h.paragraphs().map(|p| (p, false))),
-        Block::Quote(q) => out.extend(q.paragraphs.iter().map(|p| (p, false))),
+        Block::Quote(q) => q.blocks.iter().for_each(|b| out.extend(note_paragraphs(b))),
         Block::Object(o) => out.extend(o.caption.iter().map(|c| (&c.paragraph, true))),
         Block::TitlePage(t) => {
             for i in &t.content {
@@ -348,14 +348,16 @@ fn note_block<'a>(
             });
         }
     }
-    for (p, origin) in paragraphs.iter().zip(maps) {
-        origins.insert(p as *const Paragraph, origin);
-    }
-    Some(Quote {
-        paragraphs,
+    let q = Quote {
         size,
         leading: style.leading,
         start_indent: Length::Abs(start),
         end_indent: Length::Abs(end),
-    })
+        ..Quote::of_paragraphs(paragraphs)
+    };
+    // 段落の場所は、引用に入れた後のもの（引用を動かしても変わらない）。
+    for (p, origin) in q.paragraphs().zip(maps) {
+        origins.insert(p as *const Paragraph, origin);
+    }
+    Some(q)
 }

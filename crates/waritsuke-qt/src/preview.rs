@@ -257,7 +257,11 @@ fn typeset(source: &Source, focus: Option<usize>, engine: &Mutex<Engine>) -> Res
         .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
     // システムのフォントの一覧は、作るのに時間がかかるので、プロセスで一つを使い回す。
     static FONTS: SystemFonts = SystemFonts::new();
-    let doc = manuscript.into_document(|f| FONTS.load(f, &base)).map_err(|e| format!("フォント：{e}"))?;
+    let mut doc = manuscript.into_document(|f| FONTS.load(f, &base)).map_err(|e| format!("フォント：{e}"))?;
+    // コードブロックの色分け。文法の問い合わせを読むのに時間がかかるので、プロセスで一つを使い回す。
+    static HIGHLIGHT: std::sync::LazyLock<(waritsuke_highlight::TreeSitter, waritsuke_highlight::Theme)> =
+        std::sync::LazyLock::new(|| (waritsuke_highlight::TreeSitter::bundled(), waritsuke_highlight::Theme::light()));
+    waritsuke_highlight::highlight_blocks(&mut doc.blocks, &HIGHLIGHT.0, &HIGHLIGHT.1);
     let mut engine = engine.lock().map_err(|_| "エンジンが使えない".to_owned())?;
     Ok(Arc::new(engine.layout(&doc, Mode::Preview { focus })))
 }

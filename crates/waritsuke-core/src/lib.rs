@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code;
 mod color;
 mod compile;
 mod counters;
@@ -18,6 +19,7 @@ mod display;
 mod doc;
 mod engine;
 mod font;
+mod generate;
 mod jlreq;
 mod length;
 mod line;
@@ -32,26 +34,32 @@ mod settings;
 mod shape;
 mod special;
 mod stack;
+mod table;
 #[cfg(test)]
 mod tests;
 
+pub use code::{CodeBlock, CodeLine, CodeStyle, FontFeature, JaWidth, Verbatim};
 pub use color::{Apocrypha, Color, ColorEntry, ColorId, Fill, Paint, Stroke};
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
-    AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, Page, PagePlace,
-    PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
+    AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, LineItem, Page,
+    PagePlace, PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
 };
 pub use doc::{
     Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Caption, CaptionSide, CounterDef,
-    CounterRefText, CounterText, DiscPart, Document, Edge, Float, FloatArea, FloatOffset, Furiwake, Heading,
+    CounterRefText, CounterText, DiscPart, Document, Edge, Float, FloatArea, FloatOffset, Frame, Furiwake, Heading,
     HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign,
     LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay,
     PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby, RubyKind,
-    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart,
-    TitleItem, TitlePage, TitlePageKind, WrapSide,
+    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Separator, Side, SourceSpan, Subtitle, TabAlign, TabStop,
+    TcyPart, TextRole, TitleItem, TitlePage, TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
+pub use generate::{
+    Contents, ContentsEntry, Generate, IndexEntry, IndexItem, IndexSpec, IndexTerm, PageList, default_contents,
+    default_index, index_group, index_order,
+};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use message::{FaceRequest, Localize, Message, ReferenceKind};
@@ -59,9 +67,13 @@ pub use numbering::{NUMBER_TOKENS, format_number};
 pub use settings::{
     Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
     FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, LineAdjust, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
-    NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize,
-    ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
-    SidenoteSide, StyledFont, TcyFit,
+    HeadingLineGap, HeadingRules, JukugoMethod, LineAdjust, LineBreaking, LineNumbers, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination,
+    PaperSize, ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script,
+    Settings, SidenoteSide, StyledFont, TcyFit,
 };
 pub use special::{BlockSpan, InlineSpan, Special, SpecialItem, SpecialRole};
+pub use table::{
+    CellAlign, CellPadding, CellRules, CellVAlign, ColumnWidth, Corner, RuleWeight, Table, TableCell, TableColumn,
+    TablePlacement, TableRow, TableRule, TableRules, TableStyle,
+};

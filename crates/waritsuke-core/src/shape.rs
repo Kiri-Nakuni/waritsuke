@@ -116,7 +116,15 @@ impl Face {
     /// U+2014 をプロポーショナルの字形に当てる）。
     ///
     /// `sel` はこのフォントの [`Fonts`] の中の番号で、字形に記録する。
-    fn shape(&self, text: &str, flow: Flow, solid: bool, sel: FaceSel) -> Vec<ShapedGlyph> {
+    /// `features` は、和文の指定の後に当てる OpenType の機能（[`crate::InlineStyle::features`]）。
+    fn shape(
+        &self,
+        text: &str,
+        flow: Flow,
+        solid: bool,
+        sel: FaceSel,
+        features_in: &[crate::FontFeature],
+    ) -> Vec<ShapedGlyph> {
         let shaper = harfrust::ShaperFont::new(&self.font);
         let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
@@ -133,6 +141,7 @@ impl Face {
                 features.push(harfrust::Feature::new(harfrust::Tag::new(b"fwid"), 1, i..i + '\u{2014}'.len_utf8()));
             }
         }
+        features.extend(features_in.iter().map(|f| harfrust::Feature::new(harfrust::Tag::new(&f.tag), f.value, ..)));
         let options = harfrust::ShapeOptions::new().features(&features);
         harfrust::shape(&shaper, &mut buf, options).expect("整形に失敗した");
         buf.glyph_infos()
@@ -186,7 +195,7 @@ impl<'a> Fonts<'a> {
 
     /// 主のフォントを和文・欧文の主のフォントにした見え方。
     pub fn view(&self) -> FontView<'_> {
-        FontView { fonts: self, ja: FaceSel::JA, latin: FaceSel::LATIN }
+        FontView { fonts: self, ja: FaceSel::JA, latin: FaceSel::LATIN, features: &[] }
     }
 
     /// 書体 `style` の和文・欧文の主のフォントと、合うフォントがなく替えたときの説明。
@@ -275,8 +284,20 @@ impl<'a> Fonts<'a> {
     /// フォントで整形する。字形のないクラスタが続く部分は、候補の次のフォントで整形し直す。結合文字・異体字
     /// セレクタなどは、前の字と同じ区間にする。
     pub fn shape(&self, text: &str, flow: Flow, solid: bool, primary: FaceSel) -> Vec<ShapedGlyph> {
+        self.shape_with(text, flow, solid, primary, &[])
+    }
+
+    /// [`Fonts::shape`] に、OpenType の機能 `features` を当てたもの。
+    pub fn shape_with(
+        &self,
+        text: &str,
+        flow: Flow,
+        solid: bool,
+        primary: FaceSel,
+        features: &[crate::FontFeature],
+    ) -> Vec<ShapedGlyph> {
         if self.set.overrides.is_empty() && self.set.fallback.is_empty() {
-            return self.face(primary).shape(text, flow, solid, primary);
+            return self.face(primary).shape(text, flow, solid, primary, features);
         }
         let mut out = Vec::new();
         let (mut seg, mut cur) = (Vec::new(), Vec::new());
@@ -288,13 +309,13 @@ impl<'a> Fonts<'a> {
             cur.clear();
             self.candidates(c, primary, &mut cur);
             if i > 0 && cur != seg {
-                self.shape_chain(&text[start..i], start, flow, solid, &seg, &mut out);
+                self.shape_chain(&text[start..i], start, (flow, solid, features), &seg, &mut out);
                 start = i;
             }
             std::mem::swap(&mut seg, &mut cur);
         }
         if !text.is_empty() {
-            self.shape_chain(&text[start..], start, flow, solid, &seg, &mut out);
+            self.shape_chain(&text[start..], start, (flow, solid, features), &seg, &mut out);
         }
         out
     }
@@ -313,15 +334,14 @@ impl<'a> Fonts<'a> {
         &self,
         text: &str,
         offset: usize,
-        flow: Flow,
-        solid: bool,
+        (flow, solid, features): (Flow, bool, &[crate::FontFeature]),
         cands: &[FaceSel],
         out: &mut Vec<ShapedGlyph>,
     ) {
         let shift = |gs: &[ShapedGlyph], out: &mut Vec<ShapedGlyph>| {
             out.extend(gs.iter().map(|g| ShapedGlyph { cluster: g.cluster + offset as u32, ..*g }));
         };
-        let first = self.face(cands[0]).shape(text, flow, solid, cands[0]);
+        let first = self.face(cands[0]).shape(text, flow, solid, cands[0], features);
         if cands.len() == 1 || first.iter().all(|g| g.gid != 0) {
             shift(&first, out);
             return;
@@ -346,7 +366,7 @@ impl<'a> Fonts<'a> {
             }
             let (from, to) = (first[k].cluster as usize, first.get(end).map_or(text.len(), |g| g.cluster as usize));
             let mut sub = Vec::new();
-            self.shape_chain(&text[from..to], offset + from, flow, solid, &cands[1..], &mut sub);
+            self.shape_chain(&text[from..to], offset + from, (flow, solid, features), &cands[1..], &mut sub);
             // 次の候補でも字形が減らなければ、前の候補の字形（.notdef）のままにする。
             if missing(&sub) < missing(&first[k..end]) {
                 out.extend(sub);
@@ -364,12 +384,24 @@ pub(crate) struct FontView<'a> {
     fonts: &'a Fonts<'a>,
     ja: FaceSel,
     latin: FaceSel,
+    /// 整形に当てる OpenType の機能（組んでいる要素の [`crate::InlineStyle::features`]）。
+    features: &'a [crate::FontFeature],
 }
 
 impl<'a> FontView<'a> {
     /// 主のフォントを `ja`・`latin` にした見え方。
     pub fn with(self, ja: FaceSel, latin: FaceSel) -> FontView<'a> {
         FontView { ja, latin, ..self }
+    }
+
+    /// 整形に OpenType の機能 `features` を当てる見え方。
+    pub fn with_features(self, features: &'a [crate::FontFeature]) -> FontView<'a> {
+        FontView { features, ..self }
+    }
+
+    /// [`Fonts::shape`] に、この見え方の OpenType の機能を当てたもの。
+    pub fn shape(&self, text: &str, flow: Flow, solid: bool, primary: FaceSel) -> Vec<ShapedGlyph> {
+        self.fonts.shape_with(text, flow, solid, primary, self.features)
     }
 
     pub fn ja_sel(&self) -> FaceSel {
@@ -431,8 +463,8 @@ mod tests {
     fn shapes_vertically() {
         let Some(data) = test_ja_font() else { return };
         let face = Face::load(&data).unwrap();
-        let h = face.shape("「あ」", Flow::Horizontal, true, FaceSel::JA);
-        let v = face.shape("「あ」", Flow::Vertical, true, FaceSel::JA);
+        let h = face.shape("「あ」", Flow::Horizontal, true, FaceSel::JA, &[]);
+        let v = face.shape("「あ」", Flow::Vertical, true, FaceSel::JA, &[]);
         assert_eq!(h.len(), 3);
         assert_eq!(v.len(), 3);
         // 縦書きでは「」が縦書き用の字形に置き換わる。

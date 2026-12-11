@@ -24,9 +24,17 @@ pub enum SpecialRole {
     /// スクリプト（鍵がスクリプトを指す。SVG の `<script>`、PDF の JavaScript など）。`lang` は言語の名前
     /// （Markdown のコードブロックの情報文字列と同じ流儀：`javascript`、`cpp` など）。コアは解釈しない。`None` なら
     /// 文書の既定（[`Document::script_lang`]）。組んだ結果（[`SpecialItem`]）では既定を入れる。
-    Script { lang: Option<String> },
+    Script {
+        lang: Option<String>,
+    },
     /// 使う側が決める役割（名前）。
     Custom(String),
+    /// 表（[`crate::Table`]）。組版のエンジンが付ける：表の節の中に行の節、行の節の中にこまの節を置く。鍵は空。
+    Table,
+    TableRow,
+    /// ヘッダー行かヘッダー列のこま。
+    TableHeader,
+    TableCell,
 }
 
 /// 構造の節：役割と、中身を引く鍵。
@@ -81,8 +89,12 @@ pub(crate) struct SpecialPlan {
     items: Vec<SpecialItem>,
     /// 段落の番地で引く（段落は組版の間、文書か、組版のエンジンが作った段落に借りられたまま動かない）。
     by_para: HashMap<*const Paragraph, ParaSpecials>,
+    /// ブロックごとの、包む一番内側のブロックの節。
+    by_block: Vec<Option<u32>>,
     /// ブロックの外部オブジェクトを包む一番内側の節（オブジェクトの番地で引く）。
     by_object: HashMap<*const BlockObject, Option<u32>>,
+    /// 表のこまの節（こまの番地で引く）。
+    by_cell: HashMap<*const crate::TableCell, u32>,
     /// 行ごとの断片：節の番号、ページの番号、矩形。
     fragments: RefCell<Vec<(u32, u32, Rect)>>,
 }
@@ -94,6 +106,8 @@ impl SpecialPlan {
             items: Vec::new(),
             by_para: HashMap::new(),
             by_object: HashMap::new(),
+            by_cell: HashMap::new(),
+            by_block: Vec::new(),
             fragments: RefCell::new(Vec::new()),
         };
         let mut blocks: Vec<&BlockSpan> = doc.spans.iter().collect();
@@ -114,32 +128,99 @@ impl SpecialPlan {
                 }
             }
             let base = open.last().map(|o| o.0);
-            let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
-                Block::Paragraph(p) => Box::new(std::iter::once(p)),
-                Block::Heading(h) => Box::new(h.paragraphs()),
-                Block::Quote(q) => Box::new(q.paragraphs.iter()),
-                Block::TitlePage(t) => Box::new(t.paragraphs()),
-                _ => Box::new(std::iter::empty()),
-            };
-            for p in paragraphs {
-                plan.paragraph(p, base, doc, diagnostics);
-            }
-            let objects: Box<dyn Iterator<Item = &BlockObject>> = match b {
-                Block::Object(o) => Box::new(std::iter::once(o)),
-                Block::TitlePage(t) => Box::new(t.content.iter().filter_map(|i| match i {
-                    TitleItem::Object(o) => Some(o),
-                    _ => None,
-                })),
-                _ => Box::new(std::iter::empty()),
-            };
-            for o in objects {
-                plan.by_object.insert(o as *const BlockObject, base);
-                if let Some(c) = &o.caption {
-                    plan.paragraph(&c.paragraph, base, doc, diagnostics);
-                }
-            }
+            plan.by_block.push(base);
+            plan.block(b, base, doc, diagnostics);
         }
         plan
+    }
+
+    /// ブロックの段落・外部オブジェクト・表の節（引用の中は入れ子のブロックも）。
+    fn block(&mut self, b: &Block, base: Option<u32>, doc: &Document, diagnostics: &mut Vec<Diagnostic>) {
+        let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
+            Block::Paragraph(p) => Box::new(std::iter::once(p)),
+            Block::Heading(h) => Box::new(h.paragraphs()),
+            Block::TitlePage(t) => Box::new(t.paragraphs()),
+            _ => Box::new(std::iter::empty()),
+        };
+        for p in paragraphs {
+            self.paragraph(p, base, doc, diagnostics);
+        }
+        let objects: Box<dyn Iterator<Item = &BlockObject>> = match b {
+            Block::Object(o) => Box::new(std::iter::once(o)),
+            Block::TitlePage(t) => Box::new(t.content.iter().filter_map(|i| match i {
+                TitleItem::Object(o) => Some(o),
+                _ => None,
+            })),
+            _ => Box::new(std::iter::empty()),
+        };
+        for o in objects {
+            self.by_object.insert(o as *const BlockObject, base);
+            if let Some(c) = &o.caption {
+                self.paragraph(&c.paragraph, base, doc, diagnostics);
+            }
+        }
+        match b {
+            Block::Table(t) => self.table(t, base, doc, diagnostics),
+            Block::Quote(q) => q.blocks.iter().for_each(|b| self.block(b, base, doc, diagnostics)),
+            _ => {}
+        }
+    }
+
+    /// 表の節：表の中に行、行の中にこま。キャプションと表の注は表の節の中に置く。
+    fn table(&mut self, t: &crate::Table, base: Option<u32>, doc: &Document, diagnostics: &mut Vec<Diagnostic>) {
+        let table = self.push(&Special::new(SpecialRole::Table, ""), base, doc);
+        if let Some(c) = &t.caption {
+            self.paragraph(&c.paragraph, Some(table), doc, diagnostics);
+        }
+        let grid = crate::table::Grid::new(t);
+        let mut rows: Vec<Option<u32>> = vec![None; grid.parts.len()];
+        for g in &grid.cells {
+            let row = *rows[g.row]
+                .get_or_insert_with(|| self.push(&Special::new(SpecialRole::TableRow, ""), Some(table), doc));
+            let role =
+                if g.head || t.columns[g.col].header { SpecialRole::TableHeader } else { SpecialRole::TableCell };
+            let id = self.push(&Special::new(role, ""), Some(row), doc);
+            self.by_cell.insert(g.cell as *const crate::TableCell, id);
+            for b in &g.cell.blocks {
+                match b {
+                    Block::Paragraph(p) => self.paragraph(p, Some(id), doc, diagnostics),
+                    Block::Quote(q) => q.paragraphs().for_each(|p| self.paragraph(p, Some(id), doc, diagnostics)),
+                    Block::Object(o) => {
+                        self.by_object.insert(o as *const BlockObject, Some(id));
+                        if let Some(c) = &o.caption {
+                            self.paragraph(&c.paragraph, Some(id), doc, diagnostics);
+                        }
+                    }
+                    Block::Table(inner) => self.table(inner, Some(id), doc, diagnostics),
+                    _ => {}
+                }
+            }
+            if let Some(k) = &g.cell.corner {
+                self.paragraph(&k.columns, Some(id), doc, diagnostics);
+                self.paragraph(&k.rows, Some(id), doc, diagnostics);
+            }
+        }
+        for p in &t.notes {
+            self.paragraph(p, Some(table), doc, diagnostics);
+        }
+    }
+
+    /// 表のこま `cell` の節。
+    pub fn of_cell(&self, cell: &crate::TableCell) -> Option<u32> {
+        self.by_cell.get(&(cell as *const crate::TableCell)).copied()
+    }
+
+    /// 組版のエンジンがこま `cell` の中身から作った段落 `made`（コードブロックの行）の節：こまの節。
+    pub fn adopt_in_cell(&mut self, made: &Paragraph, cell: &crate::TableCell) {
+        let base = self.of_cell(cell);
+        self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline: vec![None; made.inlines.len()] });
+    }
+
+    /// 節 `id` とそれを包む節に、矩形 `rect` の断片を足す（表のこまの矩形）。
+    pub fn rect_fragment(&self, id: u32, page: usize, rect: Rect) {
+        for a in self.with_ancestors(id) {
+            self.add_fragment(a, page, rect);
+        }
     }
 
     /// 段落 `p` の節を確かめて番号を振る。注の本文の段落は、合印の節（なければ `base`）の中に置く。
@@ -193,6 +274,12 @@ impl SpecialPlan {
         }
         inline.resize(made.inlines.len(), None);
         self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline });
+    }
+
+    /// 組版のエンジンが `bi` 番目のブロックから作った段落 `made`（コードブロックの行）の節：ブロックを包む節。
+    pub fn adopt(&mut self, made: &Paragraph, bi: usize) {
+        let base = self.by_block.get(bi).copied().flatten();
+        self.by_para.insert(made as *const Paragraph, ParaSpecials { base, inline: vec![None; made.inlines.len()] });
     }
 
     /// ブロックの外部オブジェクト `o` を包む一番内側の節。

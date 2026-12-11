@@ -7,7 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# `waritsuke-render` でコードブロックを色分けする（同梱の文法。Tree-sitter は Rust 1.90 が要る）。
+highlight = ["dep:waritsuke-highlight"]
+
 [dependencies]
 waritsuke-core.workspace = true
+waritsuke-highlight = { path = "../waritsuke-highlight", features = ["languages"], optional = true }
 waritsuke-texlike = { path = "../waritsuke-texlike" }
 read-fonts = "0.47"

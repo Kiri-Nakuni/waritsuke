@@ -1,0 +1,128 @@
+---
+direction = yoko
+fontsize = 10pt
+chars = 30
+lines = 24
+baselineskip = 17pt
+paper = 148mm x 210mm
+head = 18mm
+gutter = 16mm
+binding = left
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = mono latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyrecursor-regular.otf
+---
+\heading{level=2}ブロックの入れ子
+
+引用の中に、段落のほか、引用・コードブロック・表・空き行・区切りを置ける。入れ子の引用は字の大きさを掛け合わせ、字下げを足す。
+
+\begin{quote}
+外側の引用。本文より小さく、二字下げて組む。
+
+\begin{quote}[start=2zw]
+内側の引用。外側の下げに、さらに二字を足す。
+\end{quote}
+
+\begin{code}[lang=rust]
+fn main() {
+    println!("引用の中のコード");
+}
+\end{code}
+
+\separator
+
+区切りの後ろの段落。
+\end{quote}
+
+\begin{itemize}
+\item 箇条書きの項目の中のコードブロックは、項目の下げに置く。
+\begin{code}[lang=js]
+let x = 1;
+\end{code}
+\item 次の項目。
+\end{itemize}
+
+\heading{level=2}囲み
+
+\begin{framed}
+囲みの中の段落。囲みは本文と同じ大きさで組み、罫の内側に二分の空きを取る。
+
+\begin{quote}[start=1zw, frame=true, background=lightgray, rule=none]
+囲みの中の、背景だけの囲み。
+\end{quote}
+\end{framed}
+
+\separator[lines=2, length=6zw, rule=0.4pt]
+
+ページをまたぐ囲みは、分かれたそれぞれを四辺の罫で閉じる。
+
+\begin{framed}
+囲みの中の第1段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第2段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第3段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第4段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第5段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第6段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第7段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第8段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第9段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第10段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第11段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第12段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第13段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+囲みの中の第14段落。ページをまたぐ長い囲みの見本として、同じ文を繰り返し置いている。
+
+\end{framed}
+
+囲みの後ろの本文。
+
+\begin{framed}
+囲みの中の、ページをまたぐ表。
+
+\begin{table}[cols="l l", rules=grid]
+項目1 & 値1 \\
+項目2 & 値2 \\
+項目3 & 値3 \\
+項目4 & 値4 \\
+項目5 & 値5 \\
+項目6 & 値6 \\
+項目7 & 値7 \\
+項目8 & 値8 \\
+項目9 & 値9 \\
+項目10 & 値10 \\
+項目11 & 値11 \\
+項目12 & 値12 \\
+項目13 & 値13 \\
+項目14 & 値14 \\
+項目15 & 値15 \\
+項目16 & 値16 \\
+項目17 & 値17 \\
+項目18 & 値18 \\
+項目19 & 値19 \\
+項目20 & 値20 \\
+項目21 & 値21 \\
+項目22 & 値22 \\
+項目23 & 値23 \\
+項目24 & 値24 \\
+項目25 & 値25 \\
+項目26 & 値26 \\
+項目27 & 値27 \\
+項目28 & 値28 \\
+項目29 & 値29 \\
+項目30 & 値30 \\
+\end{table}
+\end{framed}
