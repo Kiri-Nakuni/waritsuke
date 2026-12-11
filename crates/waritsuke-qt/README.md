@@ -34,7 +34,8 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtu
 
 `CMakeLists.txt` が C++ の Qt 6 のアプリへの入口。Rust のクレートは、cxx-qt の CMake の補助（cxx-qt-cmake 0.10.0。
 手元に `CxxQt` のパッケージがなければ、構成のときに GitHub から取ってくる）と Corrosion で cargo を呼んで、
-静的ライブラリとしてビルドする。要るのは Qt 6、CMake 3.24 以上、Rust のツールチェーン、上の `lld`。
+静的ライブラリとしてビルドする。要るのは Qt 6、CMake 3.24 以上、Rust のツールチェーン（1.90 以上。コードブロックの
+色分けの Tree-sitter が要る）、上の `lld`。同梱の文法の著作権の表示は NOTICE にある。
 
 ```cmake
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Svg)

@@ -124,6 +124,13 @@ fn load(src: &str) -> waritsuke_core::Document {
     };
     let fonts = waritsuke_texlike::SystemFonts::new();
     match manuscript.into_document(|f| fonts.load(f, base)) {
+        #[cfg(feature = "highlight")]
+        Ok(mut doc) => {
+            let (ts, theme) = (waritsuke_highlight::TreeSitter::bundled(), waritsuke_highlight::Theme::light());
+            waritsuke_highlight::highlight_blocks(&mut doc.blocks, &ts, &theme);
+            doc
+        }
+        #[cfg(not(feature = "highlight"))]
         Ok(doc) => doc,
         Err(e) => {
             eprintln!("{src}: フォント：{e}");

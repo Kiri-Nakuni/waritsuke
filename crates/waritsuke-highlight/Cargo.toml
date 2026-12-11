@@ -10,10 +10,28 @@ publish = false
 [features]
 # Tree-sitter（tree-sitter-highlight）で色分けする `TreeSitter`。tree-sitter-highlight 0.27 は Rust 1.90 が要る。
 tree-sitter = ["dep:tree-sitter-highlight"]
+# 同梱の文法（どれも MIT）：Rust・C・C++・Python・JavaScript・Bash・JSON。`TreeSitter::bundled` で登録する。
+languages = [
+  "tree-sitter",
+  "dep:tree-sitter-rust",
+  "dep:tree-sitter-c",
+  "dep:tree-sitter-cpp",
+  "dep:tree-sitter-python",
+  "dep:tree-sitter-javascript",
+  "dep:tree-sitter-bash",
+  "dep:tree-sitter-json",
+]
 
 [dependencies]
 waritsuke-core.workspace = true
 tree-sitter-highlight = { version = "0.27", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-bash = { version = "0.25", optional = true }
+tree-sitter-json = { version = "0.24", optional = true }
 
 [dev-dependencies]
 tree-sitter-rust = "0.24"

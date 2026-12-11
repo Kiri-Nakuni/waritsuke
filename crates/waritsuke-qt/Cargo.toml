@@ -13,6 +13,8 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 waritsuke-core.workspace = true
 waritsuke-texlike = { path = "../waritsuke-texlike" }
+# コードブロックの色分け（同梱の MIT の文法。Tree-sitter は Rust 1.90 が要る）。
+waritsuke-highlight = { path = "../waritsuke-highlight", features = ["languages"] }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }

@@ -17,7 +17,7 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtur
 | `demo-floats-yoko.tex`・`demo-floats-tate.tex` | 浮動体：天地（`top`・`bottom`・`topbottom`）、回り込み（`wrap`）、版面からの位置（`headoffset`・`sideoffset`）、全面（`page`）、見開き（`spread`）、窓（`window`）、`\floatbarrier`、分割禁止のまとまり（`keep`）、長さで指定する行取り（`height`）、位置に依存する文言（`\placeref`）、ページ参照の書式 |
 | `demo-table-yoko.tex`・`demo-table-tate.tex` | 表：JLReq の例の罫、小数点・数値のそろえ、本体の行のまとまり（`\hline`）、格子の罫、隅のこま、列の合成・行の合成、背景の色、斜めの線、キャプション、ヘッダー行の繰り返し（縦組の偶数ページ）、縦組の本の中の横組の表、こまの中の注（表の注）、入れ子の表 |
 | `demo-columns-yoko.tex` | 二段組、段抜きの見出し、脚注、改段・偶数ページからの改ページ、ローマ数字のノンブルと開始番号 |
-| `demo-blocks-yoko.tex` | ブロックの入れ子（引用の中の引用・コードブロック・区切り、箇条書きの項目の中のコードブロック）、囲み（`framed`、背景だけの囲み、ページで分かれた囲み、囲みの中の分けた表）、区切り（`\separator`） |
+| `demo-blocks-yoko.tex` | ブロックの入れ子（引用の中の引用・コードブロック・区切り、箇条書きの項目の中のコードブロック）、囲み（`framed`、背景だけの囲み、ページで分かれた囲み、囲みの中の分けた表）、区切り（`\separator`）、言語を指定したコードブロック（`waritsuke-render --features highlight` か Qt で色分けする） |
 | `demo-contents-yoko.tex` | 目次（`\tableofcontents`、目次に載せない見出し）、索引（`\index`・下位の項目・`\printindex`）、行番号（`linenumbers`） |
 | `demo-paper-yoko.tex` | 二段組の論文：段抜きの表題の欄（`titleblock`）と要旨（`abstract`）、定理・補題・証明（行末の □）、手書きの参考文献（番号順と著者・年）と `\cite`、URL（`\url`）、定義リスト（`description`）、二段組の行番号（左の段は左、右の段は右） |
 | `sample-tate.tex`・`sample-yoko.tex`・`sample-tate-noto.tex` | 縦組・横組の基本（ルビ、縦中横、割注、ぶら下げ） |

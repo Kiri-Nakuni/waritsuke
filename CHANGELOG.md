@@ -23,7 +23,11 @@
   前後はベタ）、量記号は後ろの後置省略記号との間で改行せず空けない（附属書 C.2 の注 11、E.2 の注 10）。
   `Rules::break_before_unit`（既定 `true`）を切ると、数字・量記号と単位記号の間で改行しない。
 - 新しいクレート `waritsuke-highlight`：構文の色分け（`Highlighter`）と `Theme` からコードブロックを作る `code_block`。
-  feature `tree-sitter` で Tree-sitter の `TreeSitter`。
+  feature `tree-sitter` で Tree-sitter の `TreeSitter`、feature `languages` で同梱の文法（どれも MIT：Rust・C・C++・
+  Python・JavaScript・Bash・JSON。`TreeSitter::bundled`、言語の別名 `TreeSitter::alias`）。既定の表
+  `Theme::light`。組んだ文書のコードブロックを後から色分けする `highlight_blocks`。
+- Qt の層のプレビューとエディタで、コードブロックを色分けする（同梱の文法と `Theme::light`）。`waritsuke-render` は
+  feature `highlight` で色分けする。
 - テスト用の記法：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`、フロントマターの `unitbreak`。
 - 段抜きの引用 `Quote::span`：段組のとき、引用をすべての段にわたって置く（論文の要旨・表題の欄）。前の本文は
   段抜きの見出しと同じに折り返し、引用の中の注は後ろの段の脚注に回す。

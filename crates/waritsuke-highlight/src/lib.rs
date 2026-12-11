@@ -8,14 +8,18 @@
 //! 使うなら、`operator` の様式の `features` に `calt`（フォントによっては `liga`）を入れる。整形は要素ごとなので、
 //! 合字は演算子の範囲の中だけでできる。
 //!
-//! feature `tree-sitter` で、Tree-sitter で色分けする [`TreeSitter`] を使える。
+//! 組んだ文書（原稿の解析の結果など）のコードブロックを後から色分けするなら [`highlight_blocks`]（`&mut doc.blocks`）。
+//!
+//! feature `tree-sitter` で、Tree-sitter で色分けする [`TreeSitter`] を使える。feature `languages` は MIT の文法を
+//! いくつか同梱する（[`TreeSitter::bundled`]）。既定の表は [`Theme::light`]。
 
 #![forbid(unsafe_code)]
 
 use std::ops::Range;
 
 use waritsuke_core::{
-    CodeBlock, CodeLine, CodeStyle, Fill, FontFeature, FontShape, FontWeight, Inline, InlineKind, InlineStyle,
+    Block, CodeBlock, CodeLine, CodeStyle, Color, Fill, FontFeature, FontShape, FontWeight, Inline, InlineKind,
+    InlineStyle, Scaled,
 };
 
 #[cfg(feature = "tree-sitter")]
@@ -87,6 +91,31 @@ impl Theme {
         self
     }
 
+    /// 明るい地の既定の表。字の色だけを変える（太字・斜体の書体がない等幅のフォントでも、書体の代替の診断が
+    /// 出ない）。
+    pub fn light() -> Theme {
+        let rgb = |r: u8, g: u8, b: u8| {
+            let c = |v: u8| Scaled(i32::from(v) * 65536 / 255);
+            Style { fill: Some(Fill::new(Color::Srgb { r: c(r), g: c(g), b: c(b) })), ..Style::default() }
+        };
+        let mut t = Theme::new();
+        for (names, style) in [
+            (&["comment"][..], rgb(0x6a, 0x73, 0x7d)),
+            (&["keyword", "conditional", "repeat", "include", "exception"][..], rgb(0xb3, 0x1d, 0x28)),
+            (&["string", "character"][..], rgb(0x03, 0x2f, 0x62)),
+            (&["string.escape", "string.special", "escape"][..], rgb(0x22, 0x86, 0x3a)),
+            (&["number", "float", "boolean", "constant", "constant.builtin"][..], rgb(0x00, 0x5c, 0xc5)),
+            (&["function", "function.method", "function.macro", "constructor"][..], rgb(0x6f, 0x42, 0xc1)),
+            (&["type", "type.builtin", "module", "namespace"][..], rgb(0x95, 0x45, 0x00)),
+            (&["attribute", "label", "tag", "property", "variable.builtin"][..], rgb(0x00, 0x5c, 0xc5)),
+        ] {
+            for n in names {
+                t.set(*n, style.clone());
+            }
+        }
+        t
+    }
+
     /// 名前 `name` の様式（点で区切った前の部分へさかのぼる）。
     pub fn get(&self, name: &str) -> Option<&Style> {
         let mut key = name;
@@ -112,6 +141,54 @@ pub fn code_block(
         (Some(l), Some(h)) => h.highlight(l, source),
         _ => Vec::new(),
     };
+    let lines = split_lines(source, &highlights, theme, |_| InlineStyle::default());
+    CodeBlock::new(lines, lang.map(str::to_owned), style)
+}
+
+/// ブロックの並び（[`waritsuke_core::Document::blocks`] など）の中のコードブロック（引用・表のこまの中も）のうち、言語の名前があり、
+/// `highlighter` がその言語を色分けするものを色分けし直す。行ごとの元の字の様式（行の最初の要素の様式）は残し、
+/// その上に様式を当てる。色分けしない言語のコードブロックは変えない。
+pub fn highlight_blocks(blocks: &mut [Block], highlighter: &dyn Highlighter, theme: &Theme) {
+    for b in blocks {
+        match b {
+            Block::Code(code) => highlight_code(code, highlighter, theme),
+            Block::Quote(q) => highlight_blocks(&mut q.blocks, highlighter, theme),
+            Block::Table(t) => {
+                let rows = t.head.iter_mut().chain(t.body.iter_mut().flatten()).chain(t.foot.iter_mut());
+                for cell in rows.flat_map(|r| r.cells.iter_mut()) {
+                    highlight_blocks(&mut cell.blocks, highlighter, theme);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn highlight_code(code: &mut CodeBlock, highlighter: &dyn Highlighter, theme: &Theme) {
+    let Some(lang) = code.lang.as_deref() else { return };
+    let line_text = |l: &CodeLine| -> String {
+        l.inlines
+            .iter()
+            .filter_map(|i| if let InlineKind::Text(t) = &i.kind { Some(t.as_str()) } else { None })
+            .collect()
+    };
+    let source = code.lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    let highlights = highlighter.highlight(lang, &source);
+    if highlights.is_empty() {
+        return;
+    }
+    let base: Vec<InlineStyle> =
+        code.lines.iter().map(|l| l.inlines.first().map(|i| i.style.clone()).unwrap_or_default()).collect();
+    code.lines = split_lines(&source, &highlights, theme, |n| base[n].clone());
+}
+
+/// 元の文字列を行に分け、色分けの単位ごとの字の要素にする。`base(n)` は n 行目の字の様式の元。
+fn split_lines(
+    source: &str,
+    highlights: &[Highlight],
+    theme: &Theme,
+    base: impl Fn(usize) -> InlineStyle,
+) -> Vec<CodeLine> {
     // バイトごとの、一番内側の色分け（`highlights` の番号）。
     let mut owner: Vec<Option<usize>> = vec![None; source.len()];
     let mut order: Vec<usize> = (0..highlights.len()).collect();
@@ -124,12 +201,12 @@ pub fn code_block(
     }
     let mut lines = Vec::new();
     let mut at = 0;
-    for raw in source.split('\n') {
+    for (n, raw) in source.split('\n').enumerate() {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         let mut inlines = Vec::new();
         let mut start = 0;
         let style_of = |k: Option<usize>| {
-            let mut s = InlineStyle::default();
+            let mut s = base(n);
             if let Some(st) = k.and_then(|k| theme.get(&highlights[k].name)) {
                 st.apply(&mut s);
             }
@@ -151,7 +228,7 @@ pub fn code_block(
     if source.ends_with('\n') {
         lines.pop();
     }
-    CodeBlock::new(lines, lang.map(str::to_owned), style)
+    lines
 }
 
 fn text(t: &str, style: InlineStyle) -> Inline {
@@ -198,5 +275,40 @@ mod tests {
             .collect();
         assert_eq!(parts, [("fn", true, false), (" f() ", false, false), ("->", false, true), (" u8 {", false, false)]);
         assert_eq!(b.lang.as_deref(), Some("rust"));
+    }
+
+    /// 文書の色分け：引用の中のコードブロックも色分けし、行の元の様式（ファミリー）は残す。言語のないもの・
+    /// 色分けしない言語のものは変えない。
+    #[test]
+    fn document_keeps_base_style() {
+        let mut theme = Theme::new();
+        theme.set("keyword", Style { weight: Some(FontWeight::BOLD), ..Style::default() });
+        let line = |t: &str| {
+            let mut i = text(t, InlineStyle::default());
+            i.style.family = "mono".into();
+            CodeLine::new(vec![i])
+        };
+        let code = |lang: Option<&str>| {
+            Block::Code(CodeBlock::new(vec![line("fn a()"), line("x")], lang.map(String::from), CodeStyle::default()))
+        };
+        let mut quote = waritsuke_core::Quote::default();
+        quote.blocks.push(code(Some("rust")));
+        let mut blocks = vec![Block::Quote(quote), code(None), code(Some("unknown"))];
+        let before = blocks[1..].to_vec();
+        struct RustOnly;
+        impl Highlighter for RustOnly {
+            fn highlight(&self, lang: &str, source: &str) -> Vec<Highlight> {
+                if lang == "rust" { Words.highlight(lang, source) } else { Vec::new() }
+            }
+        }
+        highlight_blocks(&mut blocks, &RustOnly, &theme);
+        let Block::Quote(q) = &blocks[0] else { panic!() };
+        let Block::Code(c) = &q.blocks[0] else { panic!() };
+        let first = &c.lines[0].inlines;
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|i| i.style.family == "mono"));
+        assert_eq!((first[0].style.weight, first[1].style.weight), (FontWeight::BOLD, InlineStyle::default().weight));
+        assert_eq!(c.lines.len(), 2);
+        assert_eq!(blocks[1..], before[..]);
     }
 }
