@@ -636,6 +636,27 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.blank_lines(n);
             Ok(())
         }
+        "tableofcontents" | "printindex" => {
+            let opts = read_option(sc)?.unwrap_or_default();
+            let block = if name == "tableofcontents" {
+                contents_options(&opts).map(Block::Contents)
+            } else {
+                index_options(&opts).map(Block::Index)
+            }
+            .map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() || !b.lists.is_empty() {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注・扉・箇条書きの中に置けない")));
+            }
+            b.end_paragraph();
+            b.blocks.push(block);
+            Ok(())
+        }
+        "index" => {
+            let arg = read_arg(sc, false)?.pieces.concat();
+            let entry = index_entry(&arg).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            b.push_inline(InlineKind::IndexEntry(entry), span(at, sc.pos), None, None);
+            Ok(())
+        }
         "separator" => {
             let opts = read_option(sc)?.unwrap_or_default();
             let sep = separator(&opts, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?;
@@ -2038,6 +2059,7 @@ impl Builder {
                         lines_after_heading: h.afterlines,
                         cut_in_lines: h.textlines,
                         offset: h.offset,
+                        contents: h.contents,
                     })
                 }
             });
@@ -2263,6 +2285,93 @@ fn quote_options(env: QuoteEnv, arg: &str, colors: &ColorTable) -> Result<(Quote
         }
     }
     Ok((q, title))
+}
+
+/// `\tableofcontents[depth=3, leader=…]`（`leader=none` でリーダーを置かない）。
+fn contents_options(arg: &str) -> Result<waritsuke_core::Contents, String> {
+    let mut c = waritsuke_core::Contents::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), crate::object::unquote(value.trim()));
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "depth" => {
+                c.depth =
+                    value.parse().ok().filter(|&d: &u8| d >= 1).ok_or(format!("`depth` は 1 以上の整数：`{value}`"))?
+            }
+            "leader" if value == "none" => c.leader = None,
+            "leader" => {
+                let mut chars = value.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => c.leader = Some(waritsuke_core::Leader::Char(ch)),
+                    _ => return Err(format!("`leader` は一字か `none`：`{value}`")),
+                }
+            }
+            _ => return Err(format!("`\\tableofcontents` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(c)
+}
+
+/// `\printindex[groups=true, latin=after, gap=1zw, separator=", ", range=–]`。
+fn index_options(arg: &str) -> Result<waritsuke_core::IndexSpec, String> {
+    let mut s = waritsuke_core::IndexSpec::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, raw) = (key.trim(), value.trim());
+        let value = crate::object::unquote(raw);
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "groups" => {
+                s.groups = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`groups` は `true`・`false` のどちらか：`{value}`")),
+                }
+            }
+            "latin" => {
+                s.latin_first = match value {
+                    "before" => true,
+                    "after" => false,
+                    _ => return Err(format!("`latin` は `before`・`after` のどちらか：`{value}`")),
+                }
+            }
+            "gap" => s.gap = parse_length(value)?,
+            "separator" => s.separator = value.to_owned(),
+            "range" => s.range = value.to_owned(),
+            _ => return Err(format!("`\\printindex` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(s)
+}
+
+/// `\index{読み@表記!読み@表記}`（makeindex と同じ形。`!` で下位の項目、`@` の前が読み。`@` がなければ表記を読みに
+/// する）。
+fn index_entry(arg: &str) -> Result<waritsuke_core::IndexEntry, String> {
+    let mut path = Vec::new();
+    for level in arg.split('!') {
+        let (key, text) = match level.split_once('@') {
+            Some((k, t)) => (k.trim(), t.trim()),
+            None => ("", level.trim()),
+        };
+        if text.is_empty() {
+            return Err(format!("索引の項目の表記が空：`{arg}`"));
+        }
+        path.push(waritsuke_core::IndexTerm { key: key.to_owned(), text: text.to_owned() });
+    }
+    Ok(waritsuke_core::IndexEntry { path })
 }
 
 /// `\separator[lines=1, length=10zw, rule=0.1mm, color=黒]` を読む（`rule=none` で罫を置かない）。

@@ -413,6 +413,8 @@ impl<'a> Sequence<'a> {
         for (bi, b) in doc.blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(_) if joined.contains(&bi) => doc_para += 1,
+                // 目次・索引は組む前に置き換えるので、ここには来ない（一番外にないものは組まない）。
+                Block::Contents(_) | Block::Index(_) => {}
                 Block::Paragraph(p) => {
                     section(&mut seq.order);
                     seq.para(Source::new(p, Kind::Body, Some(doc_para)));

@@ -51,11 +51,13 @@ pub fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(crat
                 }
                 (None, Some(_)) => r.after.clone(),
             },
+            InlineKind::PageList(r) => page_list(r, &find, missing),
             _ => return,
         };
         let slot = match k {
             InlineKind::PageRef(r) => &mut r.text,
             InlineKind::PlaceRef(r) => &mut r.text,
+            InlineKind::PageList(r) => &mut r.text,
             _ => return,
         };
         if slot.as_ref() != Some(&text) {
@@ -66,12 +68,46 @@ pub fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(crat
     changed
 }
 
+/// ページ番号の並び（[`crate::PageList`]）の字：同じページは一つにまとめて昇順に並べ、三つ以上続くページを範囲に
+/// する。
+fn page_list<'l>(
+    r: &crate::PageList,
+    find: &dyn Fn(&str) -> Option<&'l crate::AnchorPlace>,
+    missing: &mut Vec<(crate::ReferenceKind, String)>,
+) -> String {
+    let mut pages: Vec<(usize, String)> = Vec::new();
+    for name in &r.names {
+        match find(name) {
+            Some(a) => pages.push((a.page, a.folio.map_or((a.page + 1).to_string(), |f| f.label()))),
+            None => missing.push((crate::ReferenceKind::Page, name.clone())),
+        }
+    }
+    pages.sort();
+    pages.dedup_by_key(|p| p.0);
+    let mut parts = Vec::new();
+    let mut k = 0;
+    while k < pages.len() {
+        let mut j = k;
+        while j + 1 < pages.len() && pages[j + 1].0 == pages[j].0 + 1 {
+            j += 1;
+        }
+        if j >= k + 2 {
+            parts.push(format!("{}{}{}", pages[k].1, r.range, pages[j].1));
+        } else {
+            parts.extend(pages[k..=j].iter().map(|p| p.1.clone()));
+        }
+        k = j + 1;
+    }
+    if parts.is_empty() { "??".into() } else { parts.join(&r.separator) }
+}
+
 /// 文書のページ参照の番号の字と位置に依存する文言（[`visit_inlines`] の順）。
 pub fn ref_texts(doc: &mut Document) -> Vec<Option<String>> {
     let mut texts = Vec::new();
     visit_inlines(doc, &mut |k, _| match k {
         InlineKind::PageRef(r) => texts.push(r.text.clone()),
         InlineKind::PlaceRef(r) => texts.push(r.text.clone()),
+        InlineKind::PageList(r) => texts.push(r.text.clone()),
         _ => {}
     });
     texts
@@ -80,7 +116,8 @@ pub fn ref_texts(doc: &mut Document) -> Vec<Option<String>> {
 /// 解決していないページ参照があるか（[`visit_inlines`] と同じ範囲を、書き換えずに調べる）。
 pub fn has_unresolved_refs(doc: &Document) -> bool {
     any_inline(doc, &|k| {
-        matches!(k, InlineKind::PlaceRef(_)) || matches!(k, InlineKind::PageRef(r) if r.text.is_none())
+        matches!(k, InlineKind::PlaceRef(_) | InlineKind::PageList(_))
+            || matches!(k, InlineKind::PageRef(r) if r.text.is_none())
     })
 }
 

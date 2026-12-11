@@ -178,6 +178,8 @@ pub struct Body<'a> {
     pub headings: Vec<HeadingMark>,
     /// 段の末尾の注の領域（[`emit_notes`] が足す）。
     pub note_regions: Vec<Vec<(Region, Rect)>>,
+    /// ページごとの、行番号を数える行（置いた順）：（段、段抜きか、行頭の位置、行の中心の位置）。
+    pub numbered: Vec<Vec<(usize, bool, Sp, Sp)>>,
 }
 
 /// 図版と一緒に置くキャプションの行。`origin` は行頭、`first` は最初の行の中心。
@@ -220,6 +222,7 @@ pub fn emit_body<'a>(
         named: HashMap::new(),
         headings: Vec::new(),
         note_regions: vec![Vec::new(); page_count],
+        numbered: vec![Vec::new(); page_count],
     };
     let nests = stacked.flow.nests();
     // 囲みの中の要素を段の先頭に置いたら、ページ組版で取った囲みの罫と空き（`frame_inset`）の分だけ下げる。
@@ -448,6 +451,9 @@ pub fn emit_body<'a>(
                         });
                     }
                     let (origin, center) = geometry.line_origin(page_no, column, start + at);
+                    if piece.float.is_none() {
+                        out.numbered[page_no].push((column, piece.span, origin, center));
+                    }
                     for (inline, rect) in
                         emit.line(para, p, set, (origin + e.indent, center), size, (page_no, &mut *items))
                     {
@@ -488,6 +494,9 @@ pub fn emit_body<'a>(
                     lines.iter().map(|l| (*pi, l)).chain(sub.iter().flat_map(|(si, l)| l.iter().map(|l| (*si, l))));
                 for ((k, set), (c, size)) in all.zip(centers) {
                     let center = Sp(mid.0 + sign * (c - extent.half()).0);
+                    if piece.float.is_none() {
+                        out.numbered[page_no].push((column, piece.span, origin, center));
+                    }
                     let e = &cx.entries[k];
                     emit.line(
                         e.para,
@@ -557,6 +566,44 @@ fn frames(
         ] {
             emit.rule(edge, Some(&paint), items);
         }
+    }
+}
+
+/// 行番号を置く（[`crate::LineNumbers`]）。`counted` は前のページまでに数えた行の数（ページごとに数え直すなら
+/// 使わない）。
+fn line_numbers(
+    cx: &Cx<'_>,
+    numbers: &crate::LineNumbers,
+    lines: &[(usize, bool, Sp, Sp)],
+    counted: &mut u32,
+    canvas: &mut Canvas<'_>,
+) {
+    let geometry = cx.geometry;
+    if numbers.per_page {
+        *counted = 0;
+    }
+    let step = numbers.step.max(1);
+    let gap = cx.resolve(numbers.gap);
+    let columns = geometry.columns();
+    for &(column, span, origin, center) in lines {
+        *counted += 1;
+        if !counted.is_multiple_of(step) {
+            continue;
+        }
+        let text =
+            canvas.typeset(&counted.to_string(), crate::TextStyle { direction: Direction::Yoko, size: numbers.size });
+        let (len, thick) = (text.length(), text.thickness());
+        let at = match cx.s.direction {
+            Direction::Yoko => {
+                // 二段以上の組の最後の段は右に、ほかは左に置く。
+                let measure = if span { geometry.span_measure() } else { geometry.measure() };
+                let right = !span && columns > 1 && column + 1 == columns;
+                let x = if right { origin + measure + gap } else { origin - gap - len };
+                (x, center - thick.half())
+            }
+            Direction::Tate => (center - len.half(), origin - gap - thick),
+        };
+        canvas.put(&text, at);
     }
 }
 
@@ -668,6 +715,8 @@ pub fn pages(
     // 本文の層の名前（インライン・ブロックの外部オブジェクトの名前。重なりの順で本文の層を指す）。
     let text_names: HashSet<&str> = body.named.keys().copied().collect();
     let mut pages = Vec::with_capacity(marks.count);
+    // 行番号：前のページまでに数えた行。
+    let mut counted = 0u32;
     for (page_no, (mut items, mut note_regions)) in body.items.into_iter().zip(body.note_regions).enumerate() {
         let mut decorations = Vec::new();
         let (width, height) = geometry.page_size(marks.used[page_no]);
@@ -703,6 +752,9 @@ pub fn pages(
                 leading: geometry.leading(),
                 headings: &body.headings,
             };
+            if let Some(numbers) = &pagination.line_numbers {
+                line_numbers(cx, numbers, &body.numbered[page_no], &mut counted, &mut canvas);
+            }
             decorate.decorate(&info, &mut canvas);
             let (decor_layers, named_regions) = canvas.finish();
             layers.extend(decor_layers.into_iter().map(|(i, name, l)| (true, i, name, l)));

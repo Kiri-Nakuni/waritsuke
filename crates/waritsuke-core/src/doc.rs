@@ -99,6 +99,10 @@ pub enum Block {
     Quote(Quote),
     /// 区切り（[`Separator`]）：行取りの領域の中央に罫を置く。
     Separator(Separator),
+    /// 目次（[`crate::Contents`]）：組む前に、文書の見出しから作ったブロックの並びに置き換える。
+    Contents(crate::Contents),
+    /// 索引（[`crate::IndexSpec`]）：組む前に、文書の索引の項目から作ったブロックの並びに置き換える。
+    Index(crate::IndexSpec),
     /// コードブロック（[`crate::CodeBlock`]）。
     Code(crate::CodeBlock),
     /// 表（[`crate::Table`]、JLReq §4.4）。
@@ -658,6 +662,8 @@ pub struct Heading {
     /// `None` は行取りの中央に置く（収まらなければ始めにそろえる）。見出しが行取りからはみ出すなら、はみ出させて
     /// 後ろに重ねる（行取りは増やさない）。長さの `zw` は本文の字の大きさ。ほかの形では使わない。
     pub offset: Option<Length>,
+    /// 目次（[`Block::Contents`]）に載せるか。
+    pub contents: bool,
 }
 
 /// 見出しの中の、始め括弧類（cl-01）の前と、終わり括弧類（cl-02）・読点類（cl-07）の後ろの空き。見出しは字が
@@ -712,6 +718,7 @@ impl Default for Heading {
             lines_after_heading: None,
             cut_in_lines: None,
             offset: None,
+            contents: true,
         }
     }
 }
@@ -1145,6 +1152,10 @@ pub enum InlineKind {
     /// ここでは改行しない。この空きのある行は、ほかの字間を伸ばさない（詰めはする）。一行に二つあれば等分する。
     /// 段落の先頭・末尾に書いたものは無視する。証明の終わりの印（∎）を行末に置くのに使う。
     Fill,
+    /// 索引の項目（[`crate::IndexEntry`]）：組版では何も置かず、置いた位置のページを索引のページ番号にする。
+    IndexEntry(crate::IndexEntry),
+    /// ページ番号の並び（[`crate::PageList`]）。
+    PageList(crate::PageList),
     /// 縦中横。縦組では中身を横書きにして一字分に収める。横組では普通の文字列として組む。
     /// 中身に置けるのは [`TcyPart`]（文字列、ルビ、添え字）だけ（入れ子の制約を型で課す）。
     TateChuYoko(Vec<TcyPart>),

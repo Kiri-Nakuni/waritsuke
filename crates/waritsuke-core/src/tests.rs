@@ -6631,3 +6631,150 @@ fn url_breaks() {
     let plain = build(&s, &para_of(vec![text("https://www.ex-ample.org/a_b?x=1&y=2")]));
     assert!(plain.units.len() < 14);
 }
+
+/// 目次・索引を置いた試験の文書：目次、改ページ、見出し「甲」と本文（犬）、改ページ、見出し「乙」（階層 2）と本文
+/// （犬・猫・Apple）、改ページ、索引。
+fn contents_doc(f: FontSet, lines: u32) -> Document {
+    use crate::{IndexEntry, IndexTerm, PageBreak};
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, lines);
+    let entry = |key: &str, t: &str| {
+        let path = vec![IndexTerm { key: key.into(), text: t.into() }];
+        Inline::new(InlineKind::IndexEntry(IndexEntry { path }), SourceSpan::default())
+    };
+    let heading = |t: &str, level| {
+        Block::Heading(crate::Heading { paragraph: para_of(vec![text(t)]), level, ..Default::default() })
+    };
+    let blocks = vec![
+        Block::Contents(crate::Contents::default()),
+        Block::PageBreak(PageBreak::Page),
+        heading("甲", 1),
+        Block::Paragraph(para_of(vec![entry("いぬ", "犬"), text("本文")])),
+        Block::PageBreak(PageBreak::Page),
+        heading("乙", 2),
+        Block::Paragraph(para_of(vec![entry("ねこ", "猫"), entry("いぬ", "犬"), entry("", "Apple"), text("本文")])),
+        Block::PageBreak(PageBreak::Page),
+        Block::Index(crate::IndexSpec::default()),
+    ];
+    Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() }
+}
+
+/// ページの字を、空白とリーダー（…）を除いてつないだもの。
+fn page_text(l: &crate::Layout, page: usize) -> String {
+    l.pages[page]
+        .all_items()
+        .filter_map(|i| if let crate::DisplayItem::Glyphs(g) = i { Some(g.text.clone()) } else { None })
+        .collect::<String>()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '…')
+        .collect()
+}
+
+/// 目次と索引：目次は見出しとページ番号を、索引は読みの順にまとまりの見出しと重なりを除いたページ番号を置く。
+#[test]
+fn contents_and_index() {
+    let Some(f) = fonts() else { return };
+    let l = Engine::new().layout(&contents_doc(f, 10), Mode::Preview { focus: None });
+    // 試験のフォントには太字がない（目次の階層 1 と索引のまとまりの見出しは太字）。
+    let faces =
+        |l: &crate::Layout| l.diagnostics.iter().all(|d| matches!(d.message, crate::Message::FaceMissing { .. }));
+    assert!(faces(&l), "{:?}", l.diagnostics);
+    assert_eq!(l.pages.len(), 4);
+    let toc = page_text(&l, 0);
+    assert_eq!(toc, "甲2乙3");
+    let index = page_text(&l, 3);
+    // 仮名（あ行の犬、な行の猫）の後ろに欧文。犬は 2 ページと 3 ページ。
+    assert_eq!(index, "あ犬2,3な猫3AApple3");
+}
+
+/// 目次・索引の作り方の差し替え（[`crate::Generate`]）：差し替えた方だけを使い、ほかは既定のまま。
+#[test]
+fn generate_callback() {
+    struct Count;
+    impl crate::Generate for Count {
+        fn index(&self, _: &crate::IndexSpec, entries: &[crate::IndexItem], _: &Settings) -> Vec<Block> {
+            vec![Block::Paragraph(para_of(vec![text(&format!("項目数{}", entries.len()))]))]
+        }
+    }
+    let Some(f) = fonts() else { return };
+    let mut engine = Engine::new();
+    engine.set_generate(Count);
+    let l = engine.layout(&contents_doc(f, 10), Mode::Preview { focus: None });
+    assert!(
+        l.diagnostics.iter().all(|d| matches!(d.message, crate::Message::FaceMissing { .. })),
+        "{:?}",
+        l.diagnostics
+    );
+    assert!(page_text(&l, 0).contains("2乙"), "目次は既定");
+    assert_eq!(page_text(&l, 3), "項目数4");
+}
+
+/// 読みの比べ方：濁音・小書き・長音・片仮名を一段目でそろえ（「きっと」は「きつと」として「きつね」の前）、二段目で
+/// 清音・濁音の順。まとまりは行の頭。
+#[test]
+fn index_reading_order() {
+    use crate::{IndexTerm, index_group, index_order};
+    let t = |k: &str| IndexTerm { key: k.into(), text: k.into() };
+    let mut v =
+        vec![t("ばす"), t("はす"), t("パス"), t("カード"), t("かあど"), t("きっと"), t("きつね"), t("Zeta"), t("1番")];
+    v.sort_by(|a, b| index_order(a, b, false));
+    let order: Vec<&str> = v.iter().map(|x| x.text.as_str()).collect();
+    assert_eq!(order, ["1番", "かあど", "カード", "きっと", "きつね", "はす", "ばす", "パス", "Zeta"]);
+    assert_eq!(
+        ["きつね", "ぱす", "ヨット", "zeta", "1番"].map(|k| index_group(&t(k))),
+        ["か", "は", "や", "Z", "記号・数字"].map(String::from)
+    );
+}
+
+/// 行番号：本文の行を 5 行ごとに、横組は行の左に、縦組は行の上に置く。ページごとに数え直す。
+#[test]
+fn line_numbers() {
+    let Some(f) = fonts() else { return };
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let mut s = settings(f.clone(), direction, 4);
+        paged(&mut s, direction, 12);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        if let PageMode::Paged { pagination, .. } = &mut s.page.mode {
+            pagination.line_numbers = Some(crate::LineNumbers::default());
+        }
+        // 4 字ずつの 16 行：12 行のページと 4 行のページ。
+        let body = "あいうえ".repeat(16);
+        let doc = Document {
+            counters: vec![],
+            settings: s,
+            blocks: vec![Block::Paragraph(para_of(vec![text(&body)]))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!(l.pages.len(), 2);
+        let numbers = |page: usize| -> Vec<(String, Sp, Sp)> {
+            l.pages[page]
+                .all_items()
+                .filter_map(|i| match i {
+                    crate::DisplayItem::Glyphs(g) if g.text.trim().chars().all(|c| c.is_ascii_digit()) => {
+                        Some((g.text.trim().to_owned(), g.glyphs[0].x, g.glyphs[0].y))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = numbers(0);
+        let labels: Vec<&str> = first.iter().map(|n| n.0.as_str()).collect();
+        assert_eq!(labels, ["5", "10"], "{direction:?}");
+        assert!(numbers(1).is_empty(), "ページごとに数え直す（4 行）");
+        // 本文の字の位置と比べる：横組は左、縦組は上。
+        let body_glyph = l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                crate::DisplayItem::Glyphs(g) if g.text.contains('あ') => Some((g.glyphs[0].x, g.glyphs[0].y)),
+                _ => None,
+            })
+            .expect("本文");
+        match direction {
+            Direction::Yoko => assert!(first.iter().all(|n| n.1 < body_glyph.0)),
+            Direction::Tate => assert!(first.iter().all(|n| n.2 < body_glyph.1 - Sp(5 * 65536))),
+        }
+    }
+}

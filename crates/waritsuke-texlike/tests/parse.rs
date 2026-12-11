@@ -1659,3 +1659,54 @@ fn description_and_url() {
         (k..k + 1, &Special::new(SpecialRole::Link, String::from("https://example.org/a_%b#c")))
     );
 }
+
+/// 目次・索引・行番号：`\tableofcontents`・見出しの `toc`・`\index`（makeindex の形）・`\printindex`、
+/// フロントマターの `linenumbers`。
+#[test]
+fn contents_index_line_numbers() {
+    use waritsuke_core::{IndexEntry, IndexTerm, Leader, LineNumbers, PageMode};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks(
+        "\\tableofcontents[depth=2, leader=・]\\heading{level=1, toc=false}題\\printindex[groups=false, latin=before]",
+    );
+    let Block::Contents(c) = &b[0] else { panic!("{b:?}") };
+    assert_eq!((c.depth, &c.leader), (2, &Some(Leader::Char('・'))));
+    let Block::Heading(h) = &b[1] else { panic!() };
+    assert!(!h.contents);
+    let Block::Index(i) = &b[2] else { panic!() };
+    assert_eq!((i.groups, i.latin_first), (false, true));
+    let b = blocks("本\\index{とうけい@統計!きじゅつ@記述統計}文\\index{Unicode}");
+    let p = paragraph(&b[0]).expect("段落");
+    let entries: Vec<&IndexEntry> =
+        p.inlines.iter().filter_map(|i| if let InlineKind::IndexEntry(e) = &i.kind { Some(e) } else { None }).collect();
+    let term = |k: &str, t: &str| IndexTerm { key: k.into(), text: t.into() };
+    assert_eq!(entries[0].path, vec![term("とうけい", "統計"), term("きじゅつ", "記述統計")]);
+    assert_eq!(entries[1].path, vec![term("", "Unicode")]);
+    for bad in [
+        "\\index{よみ@}",
+        "\\tableofcontents[depth=0]",
+        "\\tableofcontents[leader=ab]",
+        "\\begin{quote}\\printindex\\end{quote}",
+    ] {
+        assert!(!body_err(bad).is_empty(), "{bad}");
+    }
+
+    let paged = |extra: &str| {
+        let src = format!(
+            "---\ndirection = yoko\njafont = ja.otf\nfont = latin.otf\npaper = 148mm x 210mm\nchars = 30\nleading = 0.75zw\nlines = 20\nhead = 20mm\ngutter = 20mm\n{extra}---\n本文"
+        );
+        parse(&src).map(|m| {
+            let d = m.into_document(|f| Ok::<_, ()>(waritsuke_core::FontData::new(spec_bytes(f)))).unwrap();
+            match d.settings.page.mode {
+                PageMode::Paged { pagination, .. } => pagination.line_numbers,
+                _ => panic!("ページあり"),
+            }
+        })
+    };
+    assert_eq!(paged("").unwrap(), None);
+    let n = paged("linenumbers = step=1, restart=document, gap=2zw\n").unwrap().expect("行番号");
+    let d = LineNumbers::default();
+    assert_eq!((n.step, n.per_page, n.size, n.gap), (1, false, d.size, Length::Zw(Scaled(2 * 65536))));
+    assert_eq!(paged("linenumbers = none\n").unwrap(), None);
+    assert!(paged("linenumbers = step=0\n").is_err());
+}

@@ -99,6 +99,8 @@ struct Raw {
     gutter: Option<Sp>,
     binding: Option<Binding>,
     first_page: Option<u32>,
+    /// `linenumbers`（`none` は `Some(None)`）。
+    line_numbers: Option<Option<waritsuke_core::LineNumbers>>,
     folio_start: Option<u32>,
     folio_style: Option<FolioStyle>,
     folio_order: Option<FolioOrder>,
@@ -342,6 +344,7 @@ impl Raw {
                 n => put(&mut self.columns, n, dup),
             },
             "columngap" => put(&mut self.column_gap, parse_length(value).map_err(&err)?, dup),
+            "linenumbers" => put(&mut self.line_numbers, line_numbers(value).map_err(&err)?, dup),
             "columnbalance" => put(
                 &mut self.column_balance,
                 choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
@@ -677,6 +680,7 @@ impl Raw {
                     let mut p = default;
                     p.binding = self.binding.unwrap_or(p.binding);
                     (p.first_page, p.folio, p.folio_marks) = (first_page, folio, folio_marks);
+                    p.line_numbers = self.line_numbers.clone().flatten();
                     p
                 },
                 columns: Columns {
@@ -705,6 +709,7 @@ impl Raw {
                 (self.columns.is_some(), "columns"),
                 (self.column_gap.is_some(), "columngap"),
                 (self.column_balance.is_some(), "columnbalance"),
+                (self.line_numbers.is_some(), "linenumbers"),
             ];
             for (_, name) in given.iter().filter(|(set, _)| *set) {
                 report(format!("`mode = unpaged` では `{name}` を指定できない"));
@@ -808,4 +813,44 @@ fn parse_link(value: &str) -> Result<FamilyLink, String> {
     };
     let name = |n: &str| if n == "rm" { String::new() } else { n.to_owned() };
     Ok(FamilyLink { family: name(family), script, to: name(to) })
+}
+
+/// `linenumbers = step=5, restart=page|document, size=0.7, gap=1zw`（`none` で置かない。値を省いたキーは既定）。
+fn line_numbers(value: &str) -> Result<Option<waritsuke_core::LineNumbers>, String> {
+    if value.trim() == "none" {
+        return Ok(None);
+    }
+    let mut n = waritsuke_core::LineNumbers::default();
+    let mut seen = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((k, v)) = item.split_once('=') else {
+            return Err(format!("`linenumbers` は `キー=値` を `,` で区切って書く：`{item}`"));
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if seen.contains(&k) {
+            return Err(format!("`{k}` が二度指定された"));
+        }
+        seen.push(k);
+        match k {
+            "step" => {
+                n.step = v.parse().ok().filter(|&s: &u32| s >= 1).ok_or(format!("`step` は 1 以上の整数：`{v}`"))?
+            }
+            "restart" => {
+                n.per_page = match v {
+                    "page" => true,
+                    "document" => false,
+                    _ => return Err(format!("`restart` は `page`・`document` のどちらか：`{v}`")),
+                }
+            }
+            "size" => {
+                n.size = parse_scaled(v)?;
+                if n.size.0 <= 0 {
+                    return Err(format!("`size` は正の数：`{v}`"));
+                }
+            }
+            "gap" => n.gap = parse_length(v)?,
+            _ => return Err(format!("`linenumbers` の知らないキー：`{k}`")),
+        }
+    }
+    Ok(Some(n))
 }

@@ -19,6 +19,7 @@ mod display;
 mod doc;
 mod engine;
 mod font;
+mod generate;
 mod jlreq;
 mod length;
 mod line;
@@ -55,6 +56,10 @@ pub use doc::{
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
+pub use generate::{
+    Contents, ContentsEntry, Generate, IndexEntry, IndexItem, IndexSpec, IndexTerm, PageList, default_contents,
+    default_index, index_group, index_order,
+};
 pub use jlreq::{KinsokuLevel, Reduction};
 pub use length::{Length, Scaled, Sp};
 pub use message::{FaceRequest, Localize, Message, ReferenceKind};
@@ -62,10 +67,10 @@ pub use numbering::{NUMBER_TOKENS, format_number};
 pub use settings::{
     Binding, BracketOverhang, Columns, CompilePenalties, CompileStyle, Direction, FamilyLink, FigureLines, FolioMark,
     FolioOrder, FolioPosition, FolioStyle, FontRule, FontSet, FontShape, FontWeight, FontWidth, GroupRubySpacing,
-    HeadingLineGap, HeadingRules, JukugoMethod, LineAdjust, LineBreaking, LineSpacing, MarkPlacement, NoteNumberStyle,
-    NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination, PaperSize,
-    ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script, Settings,
-    SidenoteSide, StyledFont, TcyFit,
+    HeadingLineGap, HeadingRules, JukugoMethod, LineAdjust, LineBreaking, LineNumbers, LineSpacing, MarkPlacement,
+    NoteNumberStyle, NoteNumbering, NoteReset, NoteSettings, NoteStyle, Numbering, PageMode, PageSpec, Pagination,
+    PaperSize, ParallelArea, ParallelNotes, Relayout, RubyLineEdge, RubyOverhang, RubyReach, RubyRules, Rules, Script,
+    Settings, SidenoteSide, StyledFont, TcyFit,
 };
 pub use special::{BlockSpan, InlineSpan, Special, SpecialItem, SpecialRole};
 pub use table::{

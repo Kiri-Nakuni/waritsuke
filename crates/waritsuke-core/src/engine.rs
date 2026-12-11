@@ -80,6 +80,8 @@ pub struct Engine {
     relayout: crate::Relayout,
     /// 独自の色空間の言い換え（[`Engine::set_custom_colors`]）。
     custom_colors: Option<Box<crate::color::CustomColors>>,
+    /// 目次・索引の作り方（[`Engine::set_generate`]）。`None` は既定の作り方。
+    generate: Option<Box<dyn crate::Generate + Send + Sync>>,
 }
 
 /// 書き出したキャッシュのヘッダー（[`Engine::save_cache`]）。
@@ -141,6 +143,12 @@ impl Engine {
         f: impl Fn(&str, &[crate::Scaled]) -> Option<crate::Color> + Send + Sync + 'static,
     ) {
         self.custom_colors = Some(Box::new(f));
+    }
+
+    /// 目次（[`crate::Block::Contents`]）・索引（[`crate::Block::Index`]）の作り方を決める（[`crate::Generate`]）。
+    /// 作ったブロックは組む前に文書に入るので、作り方を替えれば次の組版から組み方が変わる。
+    pub fn set_generate(&mut self, generate: impl crate::Generate + Send + Sync + 'static) {
+        self.generate = Some(Box::new(generate));
     }
 
     /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
@@ -217,6 +225,13 @@ impl Engine {
             crate::counters::resolve_counters(doc.to_mut(), &mut diagnostics);
         } else if !doc.counters.is_empty() {
             crate::counters::validate_declarations(&doc.counters, &mut diagnostics);
+        }
+        if crate::generate::needed(&doc) {
+            let generate: &dyn crate::Generate = match &self.generate {
+                Some(g) => g.as_ref(),
+                None => &crate::generate::Defaults,
+            };
+            crate::generate::expand(doc.to_mut(), generate);
         }
         if !has_unresolved_refs(&doc) {
             let mut layout = self.layout_once(&doc, mode, decorate);

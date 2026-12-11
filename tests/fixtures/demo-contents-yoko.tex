@@ -1,0 +1,50 @@
+---
+direction = yoko
+head = 20mm
+gutter = 18mm
+binding = left
+fontsize = 10pt
+chars = 32
+lines = 24
+baselineskip = 17pt
+paper = 148mm x 210mm
+foliopos = center-bottom
+linenumbers = step=5, restart=page
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading1 = family=gothic, weight=bold, lines=2
+heading2 = family=gothic, weight=bold
+---
+\heading{level=1, toc=false}目次
+
+\tableofcontents[depth=2]
+
+\newpage
+\heading{level=1}\step{章}第\counter{章}章　序論
+
+\index{ぎょうどり@行取り}行取りと\index{だんぐみ@段組}段組の基本を述べる。\index{Unicode}Unicode の文字クラスにも触れる。本文が長くなると行番号が五行ごとに振られることを確かめるため、同じ文を繰り返す。本文が長くなると行番号が五行ごとに振られることを確かめるため、同じ文を繰り返す。
+
+\heading{level=2}\counter{章}.\step{節}\counter{節}　用語
+
+\index{きんそく@禁則!ぎょうとう@行頭禁則}行頭禁則と\index{きんそく@禁則!ぎょうまつ@行末禁則}行末禁則を区別する。\index{カーニング}カーニングは欧文の字間の調整である。
+
+\heading{level=2}\counter{章}.\step{節}\counter{節}　組み方の例
+
+\index{ぎょうどり@行取り}見出しの行取りは、本文の行の何行分を取るかで決める。本文が長くなると行番号が五行ごとに振られることを確かめるため、同じ文を繰り返す。本文が長くなると行番号が五行ごとに振られることを確かめるため、同じ文を繰り返す。本文が長くなると行番号が五行ごとに振られることを確かめるため、同じ文を繰り返す。
+
+\newpage
+\heading{level=1}\step{章}第\counter{章}章　段組
+
+\index{だんぐみ@段組}段組の段間は二字分を取ることが多い。\index{ぎょうどり@行取り}段抜きの見出しの行取りも同じに数える。\index{abc}欧文の項目は仮名の後ろに置く。
+
+\newpage
+\heading{level=1}索引
+
+\printindex

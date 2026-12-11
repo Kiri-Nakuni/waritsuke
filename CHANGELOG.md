@@ -37,10 +37,19 @@
   （Markdown の水平線）。
 - URL の字 `TextRole::Url`：ハイフネーションをせず、ハイフンを足さずに The Chicago Manual of Style の位置
   （`//` の後ろ、`/`・`.`・`-`・`_`・`?` などの前、`=`・`&` の前後）で改行する。
+- 目次 `Block::Contents`（`Contents`）と索引 `Block::Index`（`IndexSpec`）：組む前に、文書の見出しと索引の項目
+  （`InlineKind::IndexEntry`・`IndexEntry`・`IndexTerm`）からブロックを作り、ページ番号は組んだ結果から決めて
+  組み直す。作り方は `Engine::set_generate`（`Generate`。目次は `ContentsEntry`、索引は `IndexItem` を受け取る）で
+  差し替えられ、既定は `default_contents`・`default_index`。読みの比べ方 `index_order` とまとまり `index_group`。
+  ページ番号の並び `InlineKind::PageList`（`PageList`：同じページをまとめ、三つ以上続くページを範囲にする）。
+  目次に載せるか `Heading::contents`。
+- 行番号 `Pagination::line_numbers`（`LineNumbers`）：本文の流れに置いた字の行を数え、段の外に番号を置く。
 - カウンタの値の縦中横 `CounterText::tcy`・`CounterRefText::tcy`：縦組で、値の中の半角の英数字の並びを縦中横にする。
 - テスト用の記法：論文の部品。`\begin{titleblock}`（表題の欄）・`\begin{abstract}`（要旨）と `quote` の `span=all`、
   `\newtheorem` と定理の類の環境・`\begin{proof}`（行末の □）、`\hfill`、手書きの参考文献
   （`\begin{thebibliography}[style=number|author]`・`\bibitem`・`\cite`）、`\counter`・`\counterref` の `tcy`。
+- テスト用の記法：`\tableofcontents[depth, leader]`・見出しの `toc`、`\index{読み@表記!…}`・
+  `\printindex[groups, latin, gap, separator, range]`、フロントマターの `linenumbers`。
 - テスト用の記法：`\url{…}`（URL の字をリンクの構造の節で包む）、定義リスト `\begin{description}[width, gap]` と
   `\item[見出し語]`。
 - テスト用の記法：引用（`quote`・`abstract`・`titleblock`）の中の入れ子の引用・コードブロック・表・図版・空き行、
@@ -89,6 +98,7 @@
 
 ### 変更（互換を壊す）
 
+- `Pagination` に `line_numbers`、`Heading` に `contents` を足した（構造体の式で作る所は直す）。
 - `Quote::paragraphs`（段落の並び）を `Quote::blocks`（ブロックの並び）に替えた。段落だけの引用は
   `Quote::of_paragraphs` で作り、中の段落は `Quote::paragraphs()` でたどる。
 

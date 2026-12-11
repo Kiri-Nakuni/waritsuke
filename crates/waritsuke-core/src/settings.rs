@@ -676,6 +676,31 @@ pub struct Pagination {
     /// ノンブル、隠しノンブルなど。§2.6.3）。これ以外の飾り（柱、罫、画像など）は
     /// [`crate::Engine::layout_with`] の [`crate::Decorate`] で置く。
     pub folio_marks: Vec<FolioMark>,
+    /// 行番号（投稿原稿などの、本文の行の外に置く番号）。`None` は置かない。
+    pub line_numbers: Option<LineNumbers>,
+}
+
+/// 行番号：本文の流れに置いた字の行（段落・見出し・引用・コードの行）を数え、`step` 行ごとに番号を置く。浮動体・
+/// 注・表の中・キャプション・空き行・区切りは数えない。横組は段の左（二段以上の組の最後の段は右）に、縦組は段の
+/// 上に横書きで、行の中心に番号の中心を合わせて置く。番号は算用数字。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct LineNumbers {
+    /// 何行ごとに番号を置くか（1 は全部の行。0 は 1 と同じ）。
+    pub step: u32,
+    /// ページごとに 1 から数え直すか（`false` は文書の通し）。
+    pub per_page: bool,
+    /// 字の大きさ（本文の字の大きさに対する比）。
+    pub size: Scaled,
+    /// 版面（段）との空き。`zw` は本文の字の大きさ。
+    pub gap: crate::Length,
+}
+
+impl Default for LineNumbers {
+    /// 5 行ごと、ページごとに数え直し、字の大きさは 0.7、空きは 1zw。
+    fn default() -> LineNumbers {
+        LineNumbers { step: 5, per_page: true, size: Scaled(65536 * 7 / 10), gap: crate::Length::Zw(Scaled(65536)) }
+    }
 }
 
 impl Pagination {
@@ -686,7 +711,7 @@ impl Pagination {
             crate::Direction::Tate => Binding::Right,
             crate::Direction::Yoko => Binding::Left,
         };
-        Pagination { binding, first_page: 1, folio: Numbering::default(), folio_marks: Vec::new() }
+        Pagination { binding, first_page: 1, folio: Numbering::default(), folio_marks: Vec::new(), line_numbers: None }
     }
 }
 

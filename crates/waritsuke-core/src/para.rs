@@ -600,7 +600,8 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
             _ if verbatim.is_some() => {}
             InlineKind::Counter(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
             InlineKind::CounterRef(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
-            InlineKind::Step { .. } => {}
+            InlineKind::Step { .. } | InlineKind::IndexEntry(_) => {}
+            InlineKind::PageList(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Anchor(_) | InlineKind::Reference(_) => {
                 let next = b.atoms() as usize;
