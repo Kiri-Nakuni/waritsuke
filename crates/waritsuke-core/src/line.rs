@@ -158,8 +158,12 @@ fn forced(p: &Para, last: usize) -> bool {
     p.seams.get(last).is_some_and(|s| s.forced)
 }
 
-/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と強制改行の前の行、行頭・中央・行末そろえの行は揃えない。
-fn stretches(p: &Para, last: usize) -> bool {
+/// 行を空ける処理で行長に揃えるか。両端揃えの最終行と強制改行の前の行、行頭・中央・行末そろえの行、行末寄せの
+/// 空きのある行は揃えない。
+fn stretches(p: &Para, start: usize, last: usize) -> bool {
+    if (start..last).any(|u| p.seams[u].fill) {
+        return false;
+    }
     match p.align {
         Align::Justify => last + 1 < p.units.len() && !forced(p, last),
         Align::Distribute => true,
@@ -248,7 +252,7 @@ fn break_penalty(p: &Para, last: usize, hyphen: bool) -> u64 {
 /// 行 `start..=last` の費用の内訳：（行ごとの費用、適合の組、ハイフンで終わるか）。収まらなければ `None`。
 fn line_cost(p: &Para, pre: &Prefix, start: usize, last: usize, measure: Sp) -> Option<(u64, u8, bool)> {
     let s = pre.line(p, start, last, measure);
-    let (badness, fitness) = line_badness(&s, measure, stretches(p, last))?;
+    let (badness, fitness) = line_badness(&s, measure, stretches(p, start, last))?;
     let hyphen = last + 1 < p.units.len() && p.seams[last].hyphen;
     let mut d = line_demerits(badness, if last + 1 < p.units.len() { break_penalty(p, last, hyphen) } else { 0 });
     // 段落末尾処理：最終行が短すぎる（行が二行以上のとき）。
@@ -531,7 +535,7 @@ pub(crate) fn single_line_cost(p: &Para, measure: Sp, start: usize, last: usize)
 /// `None`（試験用：悪さの単調性を確かめる）。
 #[cfg(test)]
 pub(crate) fn single_line_badness(p: &Para, measure: Sp, start: usize, last: usize) -> Option<(u64, Sp)> {
-    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) || !stretches(p, last) {
+    if !can_end(p, last) || (start..last).any(|u| forced(p, u)) || !stretches(p, start, last) {
         return None;
     }
     let s = Prefix::new(p).line(p, start, last, measure);
@@ -817,8 +821,18 @@ pub(crate) fn set_line(p: &Para, start: usize, last: usize, measure: Sp) -> SetL
         }
         rest = -need;
     }
+    // 行末寄せの空き：残りをすべて入れる（そろえより先）。
+    let fills: Vec<usize> = (start..last).filter(|&u| p.seams[u].fill).map(|u| u - start + 1).collect();
+    if rest > Sp::ZERO && !fills.is_empty() {
+        let each = Sp(rest.0 / fills.len() as i64);
+        for &k in &fills {
+            widths[k] += each;
+        }
+        widths[*fills.last().expect("空でない")] += rest - Sp(each.0 * fills.len() as i64);
+        rest = Sp::ZERO;
+    }
     // 空ける（両端揃えの最終行と、行頭・中央・行末そろえの行は空けない）。
-    if rest > Sp::ZERO && stretches(p, last) {
+    if rest > Sp::ZERO && stretches(p, start, last) {
         let mut need = rest;
         for k in 0..STRETCH_STAGES {
             let caps: Vec<Sp> = gaps.iter().map(|g| p.glue(*g).stretch[k]).collect();

@@ -351,7 +351,12 @@ pub fn stack<'a>(
                     let gap = if first && j == 0 { geometry.leading() } else { leading };
                     let extra = geometry.block_extent(line_lines(para, e.source.paragraph, &set, geometry).0 as usize)
                         - geometry.ja_size();
-                    flow.push(Row::Line(i, set), Piece { extent: size + extra, gap, on_grid: false, ..body }, notes);
+                    let span = e.source.kind.spans(geometry);
+                    flow.push(
+                        Row::Line(i, set),
+                        Piece { extent: size + extra, gap, on_grid: false, span, ..body },
+                        notes,
+                    );
                 }
             }
             Kind::Caption(..) => unreachable!("キャプションは図版と一緒に置く"),

@@ -43,6 +43,8 @@ pub struct CounterText {
     pub format: String,
     /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
     pub text: Option<String>,
+    /// 縦組で、組んだ文字列の中の ASCII の英数字の並びを縦中横にする（`図12` の `12`）。横組では使わない。
+    pub tcy: bool,
 }
 
 /// ラベルの位置でのカウンタの値を組む書式。
@@ -53,6 +55,8 @@ pub struct CounterRefText {
     pub format: String,
     /// 入力では `None`。組版前に `resolve_counters` が埋める。未解決のまま組むと「??」。
     pub text: Option<String>,
+    /// [`CounterText::tcy`] と同じ。
+    pub tcy: bool,
 }
 
 impl Document {
@@ -501,6 +505,10 @@ pub struct Quote {
     /// これに足す。
     pub start_indent: Length,
     pub end_indent: Length,
+    /// 段抜き：段組のとき、すべての段にわたって置く（論文の要旨・著者の欄など）。前の本文は引用の前で折り返し、
+    /// 各段の行数を揃える（[`HeadingSpan::All`] の見出しと同じ）。引用の中の注は、引用の後ろの段の脚注の領域に
+    /// 置く。1 段組では使わない。
+    pub span: bool,
 }
 
 impl Default for Quote {
@@ -512,12 +520,13 @@ impl Default for Quote {
             leading: None,
             start_indent: Length::default(),
             end_indent: Length::default(),
+            span: false,
         }
     }
 }
 
 /// 別行見出し（JLReq §4.1）。行取り（§4.1.6）で組む：本文の `lines` 行分の領域を占め、見出しの行をその中央に
-/// 置く。見出しが `lines` 行の領域に収まらなければ、収まるまで行取りを増やす。
+/// 置く。見出しが `lines` 行の領域に収まらなくても行取りは増やさず、行取りの始めにそろえて後ろに重ねる。
 ///
 /// 見出しの文字列は段落と同じに組む（字の大きさだけ違う）。字下げ・字上げ（`style.start_indent`・`end_indent`）は
 /// 本文の字の大きさで解決する（JLReq は見出しの字下げを本文の字の大きさの整数倍にするのを勧める）。
@@ -1033,6 +1042,10 @@ pub enum InlineKind {
     Kern(Length),
     /// 強制空白。欧文の語間と同じ伸び縮みを持ち、和欧間の空きがあればそれに足される。
     Space,
+    /// 行末寄せの空き（TeX の `\hfill`）：この字間に、行の残りの空きをすべて入れる（後ろの字を行末にそろえる）。
+    /// ここでは改行しない。この空きのある行は、ほかの字間を伸ばさない（詰めはする）。一行に二つあれば等分する。
+    /// 段落の先頭・末尾に書いたものは無視する。証明の終わりの印（∎）を行末に置くのに使う。
+    Fill,
     /// 縦中横。縦組では中身を横書きにして一字分に収める。横組では普通の文字列として組む。
     /// 中身に置けるのは [`TcyPart`]（文字列、ルビ、添え字）だけ（入れ子の制約を型で課す）。
     TateChuYoko(Vec<TcyPart>),

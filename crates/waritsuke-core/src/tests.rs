@@ -2286,6 +2286,30 @@ fn columns() {
     b.extend(paras("後"));
     let l = layout(Direction::Yoko, 3, b);
     assert_eq!((at(&l, "見").0, at(&l, "見").2), (1, at(&l, "一").2));
+
+    // 段抜きの引用（論文の要旨）：見出しと同じに、前の本文を折り返し、版面の全体の幅で置く。引用の中の注は
+    // 後ろの段の脚注に回す。
+    let quote = Block::Quote(crate::Quote {
+        paragraphs: vec![para_of(vec![text("要旨")]), para_of(vec![text("続")])],
+        span: true,
+        ..Default::default()
+    });
+    let mut b = paras("一二三四");
+    b.push(quote);
+    b.extend(paras("後"));
+    let l = layout(Direction::Yoko, 6, b);
+    let (one, yo, zoku, after) = (at(&l, "一"), at(&l, "要"), at(&l, "続"), at(&l, "後"));
+    assert_eq!((yo.0, yo.1, yo.2), (0, one.1, one.2 + Sp(2 * pitch)));
+    assert_eq!((zoku.1, zoku.2), (one.1, one.2 + Sp(3 * pitch)));
+    assert_eq!((after.1, after.2), (one.1, one.2 + Sp(4 * pitch)));
+    // 段の幅（3 字）より長い要旨も、版面の全体の幅（8 字）で一行に組む。
+    let quote = Block::Quote(crate::Quote {
+        paragraphs: vec![para_of(vec![text("長長長長長長長末")])],
+        span: true,
+        ..Default::default()
+    });
+    let l = layout(Direction::Yoko, 6, vec![quote]);
+    assert_eq!(at(&l, "末").2, at(&l, "長").2, "一行に収まる");
 }
 
 /// 上書きのフォント：範囲の字は上書きのフォントで組み、そのフォントに字形がなければ主のフォントに戻る。
@@ -5088,7 +5112,7 @@ fn counter_cache_after_heading_insert() {
     let step = Inline::new(InlineKind::Step { counter: "章".into(), label: None }, SourceSpan::default());
     let heading = Block::Heading(crate::Heading { paragraph: para_of(vec![step, text("章")]), ..Default::default() });
     let number = Inline::new(
-        InlineKind::Counter(crate::CounterText { counter: "章".into(), format: "一".into(), text: None }),
+        InlineKind::Counter(crate::CounterText { counter: "章".into(), format: "一".into(), text: None, tcy: false }),
         SourceSpan::default(),
     );
     let mut doc = Document {
@@ -6393,4 +6417,66 @@ fn unit_symbols() {
     assert_eq!(y2, yk, "数字と単位記号を分けない");
     let (y2, yk) = lines(true);
     assert!(y2 < yk, "数字と単位記号の間で改行してよい");
+}
+
+/// 行末寄せの空き：後ろの字を行末にそろえ、ここでは改行しない（収まらなければ前の字と一緒に次の行へ）。
+#[test]
+fn fill_pushes_to_line_end() {
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let layout = |t: &str| {
+        let mut s = settings(f.clone(), Direction::Yoko, 10);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        let p = para_of(vec![text(t), Inline::new(InlineKind::Fill, Default::default()), text("終")]);
+        let doc = Document {
+            counters: vec![],
+            settings: s,
+            blocks: vec![Block::Paragraph(p)],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        Engine::new().layout(&doc, Mode::Preview { focus: None })
+    };
+    // 一行に収まる：「終」は行末（10 字目）。
+    let l = layout("あい");
+    let (a, end) = (glyph_of(&l, "あ"), glyph_of(&l, "終"));
+    assert_eq!((end.1 - a.1, end.2), (Sp(90 * pt), a.2));
+    // 行が満ちている：「終」は前の字と一緒に次の行の末尾。
+    let l = layout("一二三四五六七八九十");
+    let (one, ten, end) = (glyph_of(&l, "一"), glyph_of(&l, "十"), glyph_of(&l, "終"));
+    assert_eq!(ten.2, end.2, "前の字と同じ行");
+    assert!(ten.2 > one.2, "次の行");
+    assert_eq!(end.1 - one.1, Sp(90 * pt));
+}
+
+/// カウンタの値の縦中横：縦組では、値の中の ASCII の英数字の並びを縦中横（立てた字）にする。指定がなければ
+/// 縦組の欧文と同じに回す。
+#[test]
+fn counter_tate_chu_yoko() {
+    use crate::display::Rotation;
+    let Some(f) = fonts() else { return };
+    let layout = |tcy: bool| {
+        let s = settings(f.clone(), Direction::Tate, 20);
+        let mut inlines: Vec<Inline> = (0..12)
+            .map(|_| Inline::new(InlineKind::Step { counter: "c".into(), label: None }, Default::default()))
+            .collect();
+        inlines.push(text("図"));
+        let counter = crate::CounterText { counter: "c".into(), format: "1".into(), text: None, tcy };
+        inlines.push(Inline::new(InlineKind::Counter(counter), Default::default()));
+        let doc = Document {
+            counters: vec![crate::CounterDef::new("c", None)],
+            settings: s,
+            blocks: vec![Block::Paragraph(para_of(inlines))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        Engine::new().layout(&doc, Mode::Preview { focus: None })
+    };
+    let (zu, one) = {
+        let l = layout(true);
+        (glyph_of(&l, "図"), glyph_of(&l, "1"))
+    };
+    assert_eq!(one.4, Rotation::Upright, "縦中横は立てる");
+    assert!(one.2 > zu.2, "図の下");
+    assert_eq!(glyph_of(&layout(false), "1").4, Rotation::Clockwise90, "指定がなければ回す");
 }

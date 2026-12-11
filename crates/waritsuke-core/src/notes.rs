@@ -357,5 +357,6 @@ fn note_block<'a>(
         leading: style.leading,
         start_indent: Length::Abs(start),
         end_indent: Length::Abs(end),
+        span: false,
     })
 }

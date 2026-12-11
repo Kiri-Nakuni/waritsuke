@@ -23,6 +23,14 @@
 - 新しいクレート `waritsuke-highlight`：構文の色分け（`Highlighter`）と `Theme` からコードブロックを作る `code_block`。
   feature `tree-sitter` で Tree-sitter の `TreeSitter`。
 - テスト用の記法：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`、フロントマターの `unitbreak`。
+- 段抜きの引用 `Quote::span`：段組のとき、引用をすべての段にわたって置く（論文の要旨・表題の欄）。前の本文は
+  段抜きの見出しと同じに折り返し、引用の中の注は後ろの段の脚注に回す。
+- 行末寄せの空き `InlineKind::Fill`（TeX の `\hfill`）：行の残りの空きをすべてここに入れる。ここでは改行せず、
+  この空きのある行はほかの字間を伸ばさない。
+- カウンタの値の縦中横 `CounterText::tcy`・`CounterRefText::tcy`：縦組で、値の中の半角の英数字の並びを縦中横にする。
+- テスト用の記法：論文の部品。`\begin{titleblock}`（表題の欄）・`\begin{abstract}`（要旨）と `quote` の `span=all`、
+  `\newtheorem` と定理の類の環境・`\begin{proof}`（行末の □）、`\hfill`、手書きの参考文献
+  （`\begin{thebibliography}[style=number|author]`・`\bibitem`・`\cite`）、`\counter`・`\counterref` の `tcy`。
 - テスト用の記法：`\begin{code}[lang=…, numbers=…, wrap=…, tab=…, jawidth=…, background=…, keep=…, features=…]`、
   `\code{…}`、フロントマターの `codefamily`、`\textstyle{features=+calt -liga}`。
 - 表 `Block::Table`（`Table`・`TableColumn`・`TableRow`・`TableCell`・`Corner`・`TableStyle`・`TableRules`・`TableRule`・

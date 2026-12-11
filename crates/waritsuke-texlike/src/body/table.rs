@@ -110,8 +110,8 @@ pub(super) fn table(
 
 const BEGIN: &str = "\\begin{table}";
 const END: &str = "\\end{table}";
-const CODE_BEGIN: &str = "\\begin{code}";
-const CODE_END: &str = "\\end{code}";
+pub(super) const CODE_BEGIN: &str = "\\begin{code}";
+pub(super) const CODE_END: &str = "\\end{code}";
 
 /// `src[from..]` の、入れ子の `\begin{table}` と組にして残る最初の `\end{table}` の位置。コードブロックの中身は
 /// 読み飛ばす（[`split`] と同じ）。
@@ -205,6 +205,7 @@ fn blocks_in(src: &str, (from, to): (usize, usize), b: &mut Builder, errors: &mu
         levels: b.levels.clone(),
         colors: b.colors.clone(),
         code_family: b.code_family.clone(),
+        bib: b.bib.clone(),
         ..Builder::default()
     };
     run(&mut inner, &mut nb, errors);

@@ -33,9 +33,14 @@ pub struct InTable<'a> {
 }
 
 impl Kind<'_> {
-    /// 段抜きの見出しか（段組のときだけ）。
+    /// 段抜きの見出し・引用か（段組のときだけ）。
     pub fn spans(self, geometry: &Geometry<'_>) -> bool {
-        matches!(self, Kind::Heading(h) | Kind::Subtitle(h) if h.span == HeadingSpan::All) && geometry.columns() > 1
+        let span = match self {
+            Kind::Heading(h) | Kind::Subtitle(h) => h.span == HeadingSpan::All,
+            Kind::Quote(q) => q.span,
+            _ => false,
+        };
+        span && geometry.columns() > 1
     }
 
     /// 本文に対する字の大きさの比（0 以下の指定は本文と同じ）。

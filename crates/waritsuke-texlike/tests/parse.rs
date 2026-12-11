@@ -561,6 +561,7 @@ fn quotes() {
             leading: None,
             start_indent: Length::Zw(Scaled(2 * 65536)),
             end_indent: Length::Abs(Sp::ZERO),
+            span: false,
         }
     );
     let b = blocks("\\begin{quote}[size=0.75, leading=0.5zw, start=3zw, end=1zw]引\\end{quote}");
@@ -1490,4 +1491,84 @@ fn table() {
     assert!(!body_err("\\begin{table}\na & b\n").is_empty());
     assert!(!body_err("\\begin{table}[cols=q]\na\n\\end{table}").is_empty());
     assert!(!body_err("\\begin{table}\n\\cell[cols=0]{a}\n\\end{table}").is_empty());
+}
+
+/// 論文の部品：カウンタの縦中横、表題の欄・要旨（段抜き）、定理・証明、手書きの参考文献。
+#[test]
+fn paper_parts() {
+    use waritsuke_core::{InlineKind, LabelContent, LabelPart};
+    // カウンタの縦中横。
+    let d = doc(&format!("{FRONT}\\newcounter{{図}}\\step{{図}}図\\counter[tcy=true]{{図}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    assert!(p.inlines.iter().any(|i| matches!(&i.kind, InlineKind::Counter(c) if c.tcy)));
+    assert!(!body_err("\\step[tcy=true]{a}").is_empty(), "`\\step` に tcy はない");
+
+    // 表題の欄と要旨：段抜きの引用。要旨の題は既定で「要旨」。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{titleblock}}表題\n\n著者\\end{{titleblock}}\\begin{{abstract}}本文\\end{{abstract}}\\begin{{abstract}}[title=]本文\\end{{abstract}}"
+    ));
+    let quotes: Vec<_> = d.blocks.iter().filter_map(|b| if let Block::Quote(q) = b { Some(q) } else { None }).collect();
+    assert_eq!(quotes.len(), 3);
+    assert!(quotes.iter().all(|q| q.span));
+    assert_eq!(quotes[0].paragraphs.len(), 2);
+    assert_eq!(quotes[0].paragraphs[0].style.align, waritsuke_core::Align::Center);
+    assert_eq!(quotes[1].paragraphs.len(), 2, "題と本文");
+    assert_eq!(quotes[1].paragraphs[0].inlines[0].kind, t("要旨"));
+    assert_eq!(quotes[2].paragraphs.len(), 1, "題なし");
+    assert!(!body_err("\\begin{abstract}a\\end{quote}").is_empty());
+
+    // 定理：見出し（語・番号・注記・全角の空き）を最初の段落の頭に置き、字下げしない。証明は行末に □。
+    let d = doc(&format!(
+        "{FRONT}\\newtheorem{{thm}}{{定理}}\\newtheorem[counter=thm]{{lem}}{{補題}}\
+         \\begin{{thm}}[title=主定理, label=main]内容\\end{{thm}}\\begin{{lem}}次\\end{{lem}}\
+         \\begin{{proof}}明らか。\n\n続き\\end{{proof}}"
+    ));
+    let paras: Vec<_> = d.blocks.iter().filter_map(paragraph).collect();
+    let kinds = |n: usize| paras[n].inlines.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    let k = kinds(0);
+    assert_eq!(k[0], t("定理"));
+    assert!(matches!(&k[1], InlineKind::Step { counter, label: Some(l) } if counter == "thm" && l == "main"));
+    assert!(matches!(&k[2], InlineKind::Counter(c) if c.counter == "thm"));
+    assert_eq!(k[3], t("（主定理）"));
+    assert!(matches!(k[4], InlineKind::Kern(_)));
+    assert_eq!(k[5], t("内容"));
+    assert_eq!(paras[0].style.first_indent, Some(waritsuke_core::Length::default()));
+    assert!(paras[0].inlines[0].style.weight > paras[0].inlines[5].style.weight, "見出しは太字");
+    let k = kinds(1);
+    assert!(matches!(&k[1], InlineKind::Step { counter, .. } if counter == "thm"), "番号を共有");
+    assert_eq!(kinds(2)[0], t("証明"));
+    let last = kinds(3);
+    assert_eq!(last[last.len() - 2..], [InlineKind::Fill, t("□")], "最後の段落の行末に □");
+    assert_eq!(d.counters.iter().filter(|c| c.name == "thm").count(), 1);
+    assert!(!body_err("\\begin{thm}a\\end{thm}").is_empty(), "決めていない環境");
+    assert!(!body_err("\\newtheorem{thm}{定理}\\begin{thm}a").is_empty(), "閉じていない");
+
+    // 参考文献：引用は一覧より前にも書ける。番号順は「[1, 2]」、著者・年は「（山田 2020）」。
+    let d = doc(&format!(
+        "{FRONT}\\cite{{a,b}}\\cite[p. 3]{{a}}\\cite{{y}}\n\n\
+         \\begin{{thebibliography}}\\bibitem{{a}}文献A\\bibitem{{b}}文献B\\end{{thebibliography}}\
+         \\begin{{thebibliography}}[style=author]\\bibitem[山田 2020]{{y}}山田太郎\\end{{thebibliography}}"
+    ));
+    let paras: Vec<_> = d.blocks.iter().filter_map(paragraph).collect();
+    let cites: Vec<_> = paras[0].inlines.iter().map(|i| i.kind.clone()).collect();
+    assert_eq!(cites, vec![t("[1, 2]"), t("[1, p. 3]"), t("（山田 2020）")]);
+    let label = |n: usize| match &paras[n].inlines[0].kind {
+        InlineKind::ListLabel(l) => match &l.content {
+            LabelContent::Text(parts) => parts.iter().map(LabelPart::text).collect::<String>(),
+            c => panic!("{c:?}"),
+        },
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((label(1), label(2)), ("[1]".into(), "[2]".into()));
+    assert_eq!(
+        paras[3].style.first_indent,
+        Some(waritsuke_core::Length::Zw(waritsuke_core::Scaled(-65536))),
+        "ぶら下げ"
+    );
+    assert!(!body_err("\\cite{z}").is_empty(), "ない鍵");
+    assert!(
+        !body_err("\\begin{thebibliography}\\bibitem{a}x\\bibitem{a}y\\end{thebibliography}").is_empty(),
+        "鍵が二度"
+    );
+    assert!(!body_err("\\begin{thebibliography}[style=author]\\bibitem{a}x\\end{thebibliography}").is_empty());
 }

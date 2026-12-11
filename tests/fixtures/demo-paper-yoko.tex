@@ -1,0 +1,75 @@
+---
+direction = yoko
+fontsize = 9pt
+chars = 22
+lines = 30
+columns = 2
+columngap = 2zw
+baselineskip = 15pt
+paper = 182mm x 257mm
+head = 20mm
+gutter = 18mm
+binding = left
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+face = gothic ja /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Medium.otf
+face = gothic ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiGothic-Bold.otf
+face = sans latin /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-regular.otf
+face = sans latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf
+face = rm latin bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-bold.otf
+face = rm latin italic /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-italic.otf
+face = rm ja bold /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Bold.otf
+heading1 = family=gothic, weight=bold, lines=2
+heading2 = family=gothic, weight=bold
+---
+\begin{titleblock}
+\textstyle{size=1.6, family=gothic, weight=bold}{論文の部品の見本}
+
+見本太郎\footnote{見本大学　理学部。}・見本花子
+
+\textstyle{size=0.9}{見本大学}
+\end{titleblock}
+\begin{abstract}
+二段組の論文の、表題の欄と要旨を段抜きで組み、定理・証明・参考文献を使う見本。要旨は左右を二字ずつ下げ、本文より小さい字で組む\cite{knuth}。
+\end{abstract}
+\begin{abstract}[title=キーワード]
+組版，定理，参考文献
+\end{abstract}
+\newtheorem[parent=節]{thm}{定理}
+\newtheorem[counter=thm]{lem}{補題}
+\newcounter{節}
+
+\heading{level=1}\step{節}\counter{節}　はじめに
+
+日本語の論文を組むには、表題の欄と要旨を段抜きにし\cite{jlreq}、定理と証明を番号付きで書き、参考文献を引けることが要る\cite[p. 3]{knuth,jlreq}。社会系の論文では著者・年で引く\cite{yamada}。
+
+\heading{level=1}\step{節}\counter{節}　結果
+
+\begin{lem}[label=lem1]
+任意の自然数nについて、nとn+1の一方は偶数である。
+\end{lem}
+
+\begin{proof}
+nが偶数でなければ、n+1は偶数である。
+\end{proof}
+
+\begin{thm}[title=主定理, label=main]
+補題\counterref{lem1}{thm}から、連続する二つの自然数の積は偶数である。
+\end{thm}
+
+\begin{proof}[title=定理の証明]
+補題\counterref{lem1}{thm}による。ここでは行の末尾まで本文を書き、証明の終わりの印が行末にそろうことを見る。
+
+二つ目の段落。
+\end{proof}
+
+\heading{level=1}参考文献
+
+\begin{thebibliography}
+\bibitem{knuth} D. E. Knuth, The TeXbook, Addison-Wesley, 1984.
+\bibitem{jlreq} W3C, 日本語組版処理の要件, 2020.
+\end{thebibliography}
+
+\begin{thebibliography}[style=author]
+\bibitem[山田 2020]{yamada} 山田太郎（2020）『見本の社会学』見本出版。行が長くなったときに二行目から一字下がることを見るため、書名の後ろに説明を足す。
+\end{thebibliography}

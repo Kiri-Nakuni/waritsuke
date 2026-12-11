@@ -792,7 +792,11 @@ impl PageState {
             None => {}
         }
         if piece.span && g.columns > 1 {
-            return self.place_span(cx, n, piece, next, out);
+            self.place_span(cx, n, piece, next, out);
+            // 段抜きの行（引用）の注は、後ろの段の脚注の領域に回す。
+            self.carry.extend(notes.iter().flat_map(|&note| (0..cx.foot.lines[note]).map(move |line| (note, line))));
+            self.pull_carry(cx);
+            return;
         }
         if piece.push && self.end.is_some() {
             self.next_column(cx, !piece.keep_with_body, out.as_deref_mut());

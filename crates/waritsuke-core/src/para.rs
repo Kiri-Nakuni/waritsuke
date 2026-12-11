@@ -81,6 +81,8 @@ pub(crate) struct Seam {
     /// 任意の改行位置（[`Para::discs`] の番号）。ここで改行すると、前の箱の代わりに [`Disc::pre`] を、次の行の
     /// 先頭に [`Disc::post`] を置く。幅の差は `end`・`head` の `kern` に入れてある。
     pub disc: Option<u32>,
+    /// 行末寄せの空き（[`crate::InlineKind::Fill`]）。
+    pub fill: bool,
 }
 
 /// 任意の改行位置（[`crate::InlineKind::Discretionary`]）の、改行したときの字形。字形は [`Para::glyphs`] の範囲で、
@@ -549,6 +551,8 @@ enum Piece {
     Tab,
     /// 決まった空き：字間の空きを数えず、伸び縮みせず、改行しない（箇条書きのラベルの後ろ）。
     Hard(Sp),
+    /// 行末寄せの空き。
+    Fill,
 }
 
 /// 段落の中間表現を作る。
@@ -594,8 +598,8 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
             },
             // 空白を残して組む段落は字だけを組む。
             _ if verbatim.is_some() => {}
-            InlineKind::Counter(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
-            InlineKind::CounterRef(r) => b.text(r.text.as_deref().unwrap_or("??"), idx),
+            InlineKind::Counter(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
+            InlineKind::CounterRef(r) => b.counter_text(r.text.as_deref().unwrap_or("??"), r.tcy, idx),
             InlineKind::Step { .. } => {}
             InlineKind::Ruby(r) => b.ruby(r, idx),
             InlineKind::Anchor(_) | InlineKind::Reference(_) => {
@@ -622,6 +626,7 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
             }
             InlineKind::Kern(l) => b.pieces.push(Piece::Kern(cx.resolve(*l))),
             InlineKind::Space => b.space(),
+            InlineKind::Fill => b.pieces.push(Piece::Fill),
             InlineKind::LineBreak => {
                 b.pieces.push(Piece::Break);
                 b.separator = Some('\n');
@@ -773,6 +778,25 @@ impl<'b> Builder<'b> {
             role: style.role,
             ..base
         };
+    }
+
+    /// カウンタの値の文字列。`tcy` なら、縦組では ASCII の英数字の並びを縦中横にする。
+    fn counter_text(&mut self, text: &str, tcy: bool, idx: u32) {
+        if !tcy || self.cx.direction != Direction::Tate {
+            return self.text(text, idx);
+        }
+        let mut rest = text;
+        while !rest.is_empty() {
+            let alnum = rest.starts_with(|c: char| c.is_ascii_alphanumeric());
+            let end = rest.find(|c: char| c.is_ascii_alphanumeric() != alnum).unwrap_or(rest.len());
+            let (part, tail) = rest.split_at(end);
+            if alnum {
+                self.tcy(&[TcyPart::Text(part.to_owned())], idx);
+            } else {
+                self.text(part, idx);
+            }
+            rest = tail;
+        }
     }
 
     /// 欧文の語 `word` のクラス：役割があればそのクラス、なければ連数字か欧文用文字。
@@ -2151,7 +2175,7 @@ impl<'b> Builder<'b> {
         let j = k.checked_add_signed(step)?;
         match self.pieces.get(j)? {
             Piece::Atom(a) => Some((j, a)),
-            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab | Piece::Hard(_) => None,
+            Piece::Kern(_) | Piece::Space | Piece::Break | Piece::Tab | Piece::Hard(_) | Piece::Fill => None,
         }
     }
 
@@ -2457,6 +2481,7 @@ impl<'b> Builder<'b> {
             let mut forced = false;
             let mut tabs = 0;
             let mut hard = None;
+            let mut fill = false;
             for p in &self.pieces[k + 1..k2] {
                 match p {
                     Piece::Kern(s) => kern += *s,
@@ -2464,6 +2489,7 @@ impl<'b> Builder<'b> {
                     Piece::Break => forced = true,
                     Piece::Tab => tabs += 1,
                     Piece::Hard(s) => hard = Some(hard.unwrap_or(Sp::ZERO) + *s),
+                    Piece::Fill => fill = true,
                     Piece::Atom(_) => unreachable!(),
                 }
             }
@@ -2508,6 +2534,11 @@ impl<'b> Builder<'b> {
                 seam.breakable = jlreq::can_break(ca, cb, cx.rules.kinsoku);
                 seam.hyphen = false;
                 seam.tabs = tabs;
+            }
+            if fill && !forced {
+                seam.fill = true;
+                seam.breakable = false;
+                seam.hyphen = false;
             }
             // 任意の改行位置：`nobreak` の箱の前では改行せず、後ろではいつでも改行してよい（禁則によらない）。
             if b.disc.is_some() {
@@ -2794,6 +2825,7 @@ impl<'b> Builder<'b> {
                 forced: false,
                 tabs: 0,
                 disc: None,
+                fill: false,
             };
         }
         let method = cx.rules.reduction;
@@ -2893,6 +2925,7 @@ impl<'b> Builder<'b> {
             forced: false,
             tabs: 0,
             disc: None,
+            fill: false,
         }
     }
 }

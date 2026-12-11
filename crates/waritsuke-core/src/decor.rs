@@ -45,7 +45,7 @@ impl HeadingMark {
                 InlineKind::Counter(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
                 InlineKind::CounterRef(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
                 InlineKind::Ruby(r) => push_base(&mut t, &r.kind),
-                InlineKind::Space => t.push(' '),
+                InlineKind::Space | InlineKind::Fill => t.push(' '),
                 InlineKind::TateChuYoko(parts) => {
                     for part in parts {
                         match part {

@@ -106,6 +106,7 @@ pub(super) fn settle(para: &mut Para, soft: Vec<bool>, v: crate::Verbatim, first
         forced: false,
         tabs: 0,
         disc: None,
+        fill: false,
     });
     for u in &mut para.units {
         u.hang = Sp::ZERO;
