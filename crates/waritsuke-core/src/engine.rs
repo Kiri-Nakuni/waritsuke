@@ -322,8 +322,10 @@ impl Engine {
             for (k, n) in needs.into_iter().enumerate().rev() {
                 let t = &seq.tables[k];
                 // 本文の中の表は、段の行長（本文と組方向が違えば段の行送り方向の大きさ）を使える。
+                // 引用の中の表は、引用の字下げ・字上げの間を使える。
+                let nested = t.nest.map_or(Sp::ZERO, |n| n.start + n.end);
                 let avail = avails[k].unwrap_or(if t.direction == s.direction {
-                    geometry.measure()
+                    geometry.measure() - nested
                 } else {
                     geometry.capacity()
                 });
@@ -614,6 +616,7 @@ impl Cx<'_> {
             head: Sp::ZERO,
             head_verso: false,
             split_top: Sp::ZERO,
+            frame_inset: Sp::ZERO,
         }
     }
 

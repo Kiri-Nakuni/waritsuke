@@ -64,7 +64,7 @@ pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed]) -> Vec<crate::A
                     in_lines(i, &[set], at, &mut add);
                 }
             }
-            Row::Blank => {}
+            Row::Blank | Row::Separator(_) => {}
         }
     }
     anchors
@@ -221,11 +221,37 @@ pub fn emit_body<'a>(
         headings: Vec::new(),
         note_regions: vec![Vec::new(); page_count],
     };
+    let nests = stacked.flow.nests();
+    // 囲みの中の要素を段の先頭に置いたら、ページ組版で取った囲みの罫と空き（`frame_inset`）の分だけ下げる。
+    let shift = |n: usize| {
+        let first = n == 0 || (placed[n - 1].page, placed[n - 1].column) != (placed[n].page, placed[n].column);
+        if first { stacked.flow.pieces()[n].frame_inset } else { Sp::ZERO }
+    };
+    frames(cx, stacked, placed, &shift, emit, &mut out.items);
     let rows = stacked.flow.rows().iter().zip(stacked.flow.pieces()).zip(placed);
     for (n, ((row, piece), &Placed { page: page_no, column, start })) in rows.enumerate() {
         let items = &mut out.items[page_no];
+        let start = start + shift(n);
+        // 引用の中の要素の、行長の始め・終わりからの下げ。
+        let (indent, outdent) = nests[n].map_or((Sp::ZERO, Sp::ZERO), |x| (x.start, x.end));
         match row {
             Row::Blank => {}
+            Row::Separator(sep) => {
+                let Some(rule) = &sep.rule else { continue };
+                let measure = if piece.span { geometry.span_measure() } else { geometry.measure() };
+                let avail = (measure - indent - outdent).max(Sp::ZERO);
+                let length = cx.resolve(sep.length).min(avail);
+                let t = cx.resolve(rule.width);
+                let rect = geometry.area(
+                    page_no,
+                    column,
+                    start + (piece.extent - t).half(),
+                    t,
+                    indent + (avail - length).half(),
+                    length,
+                );
+                emit.rule(rect, Some(&crate::Fill { color: rule.color.clone(), alpha: rule.alpha }), items);
+            }
             Row::Table(part) => {
                 // 前の部分と別の段・ページに置いた部分は、段の先頭でヘッダー行を繰り返す（ページ組版と同じ判断）。
                 let split = !part.first
@@ -309,6 +335,8 @@ pub fn emit_body<'a>(
                     }
                     _ => geometry.measure(),
                 };
+                // 引用の中の図版は、引用の字下げ・字上げの間に置く。
+                let measure = measure - indent - outdent;
                 let wrap = piece.float.filter(|f| f.wraps(s.direction));
                 let default_length = if wrap.is_some() { measure.half() } else { measure };
                 let mut length = o.length.map_or(default_length, |l| cx.resolve(l));
@@ -338,7 +366,7 @@ pub fn emit_body<'a>(
                     (None, crate::Align::Center) => (measure - length).half(),
                     (None, crate::Align::End) => measure - length,
                     _ => Sp::ZERO,
-                };
+                } + indent;
                 if let Some(c) = cap {
                     let (origin, center) =
                         geometry.line_origin(page_no, column, start + c.caption_start + s.ja_font_size().half());
@@ -396,7 +424,8 @@ pub fn emit_body<'a>(
                 if let Some((fill, pitch)) = code_fill {
                     for &(_, at) in &lines {
                         let (origin, center) = geometry.line_origin(page_no, column, start + at);
-                        let measure = geometry.measure();
+                        // 引用の中のコードブロックは、引用の字下げ・字上げの間を塗る。
+                        let (origin, measure) = (origin + indent, geometry.measure() - indent - outdent);
                         let rect = match s.direction {
                             Direction::Yoko => {
                                 Rect { x: origin, y: center - pitch.half(), width: measure, height: pitch }
@@ -473,6 +502,62 @@ pub fn emit_body<'a>(
         }
     }
     out
+}
+
+/// 囲み（[`crate::Frame`]）を、段・ページで分かれたそれぞれについて、背景と四辺の罫にする（中身より前に描く）。
+/// 囲みの辺は、段の中の最初の要素の前と最後の要素の後ろに、その囲みと内側の囲みの罫と空きの分だけ離す。
+fn frames(
+    cx: &Cx<'_>,
+    stacked: &Stacked<'_>,
+    placed: &[Placed],
+    shift: &dyn Fn(usize) -> Sp,
+    emit: &Emit<'_>,
+    items: &mut [Vec<DisplayItem>],
+) {
+    let geometry = cx.geometry;
+    // 段ごとの囲みの部分：（ページ、段、囲み）→（囲み、始めの辺、終わりの辺、段抜きか）。現れた順。
+    type Part<'f> = ((usize, usize, *const crate::Frame), (super::sequence::FrameBox<'f>, Sp, Sp, bool));
+    let mut parts: Vec<Part<'_>> = Vec::new();
+    for (n, (piece, nest)) in stacked.flow.pieces().iter().zip(stacked.flow.nests()).enumerate() {
+        let Some(nest) = nest else { continue };
+        let Placed { page, column, start } = placed[n];
+        let top = start + shift(n);
+        let bottom = top + piece.extent;
+        for (k, f) in nest.frames.iter().enumerate() {
+            let inset: Sp = nest.frames[k..].iter().map(|f| f.inset()).sum();
+            let key = (page, column, f.frame as *const crate::Frame);
+            match parts.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, (_, a, b, _))) => {
+                    *a = (*a).min(top - inset);
+                    *b = (*b).max(bottom + inset);
+                }
+                None => parts.push((key, (*f, top - inset, bottom + inset, piece.span))),
+            }
+        }
+    }
+    for ((page, column, _), (f, a, b, span)) in parts {
+        let measure = if span { geometry.span_measure() } else { geometry.measure() };
+        let rect = geometry.area(page, column, a, b - a, f.start, (measure - f.start - f.end).max(Sp::ZERO));
+        let items = &mut items[page];
+        if let Some(bg) = &f.frame.background {
+            emit.fill(bg, rect, None, items);
+        }
+        let Some(rule) = &f.frame.rule else { continue };
+        let t = f.rule;
+        if t <= Sp::ZERO {
+            continue;
+        }
+        let paint = crate::Fill { color: rule.color.clone(), alpha: rule.alpha };
+        let Rect { x, y, width, height } = rect;
+        for edge in [
+            Rect { x, y, width, height: t },
+            Rect { x, y: y + height - t, width, height: t },
+            Rect { x, y, width: t, height },
+            Rect { x: x + width - t, y, width: t, height },
+        ] {
+            emit.rule(edge, Some(&paint), items);
+        }
+    }
 }
 
 /// 注の領域の表示リスト：脚注の区切りの罫（行長の 1/3、段の行頭に揃える）と脚注の行（本文の後ろ。文字の選択は

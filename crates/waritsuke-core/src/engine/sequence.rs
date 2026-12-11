@@ -66,11 +66,13 @@ pub struct Source<'a> {
     pub doc_para: Option<usize>,
     /// コードブロックの行なら、そのコードブロック。
     pub code: Option<&'a crate::CodeBlock>,
+    /// 引用の中のブロックなら、包む引用の置き方。
+    pub nest: Option<&'a Nest<'a>>,
 }
 
 impl<'a> Source<'a> {
     fn new(paragraph: &'a Paragraph, kind: Kind<'a>, doc_para: Option<usize>) -> Self {
-        Source { paragraph, kind, doc_para, code: None }
+        Source { paragraph, kind, doc_para, code: None, nest: None }
     }
 
     /// 行長と行頭の字下げ（字下げ・字上げ、JLReq §3.5.2。見出し・引用も本文の字の大きさで解決する。引用の段落は
@@ -85,7 +87,9 @@ impl<'a> Source<'a> {
             start += resolve(q.start_indent);
             end += resolve(q.end_indent);
         }
+        let nested = self.nest.map_or(Sp::ZERO, |n| n.start + n.end);
         let measure = match self.kind {
+            // 引用の中の図版のキャプション：図版と同じに、引用の字下げ・字上げの間に置く（行頭の位置は図版が決める）。
             Kind::Caption(o, _) => {
                 let wide = o.float.is_some_and(|f| matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread));
                 let wrap = !wide && o.float.is_some_and(|f| f.wrap.is_some() || s.direction == Direction::Tate);
@@ -97,6 +101,7 @@ impl<'a> Source<'a> {
                     _ if wide => geometry.span_measure(),
                     _ => geometry.measure(),
                 };
+                let measure = measure - nested;
                 o.length.map_or(if wrap { measure.half() } else { measure }, resolve).min(measure)
             }
             kind if kind.spans(geometry) => geometry.span_measure(),
@@ -126,12 +131,14 @@ pub enum Slot<'a> {
     OverlayEnd(&'a str),
     /// 重ねて描くもの（次の要素のページ）。
     Overlay(&'a crate::Overlay),
-    /// ブロックの外部オブジェクトと、キャプションの段落の番号。
-    Object(&'a crate::BlockObject, Option<usize>),
+    /// ブロックの外部オブジェクトと、キャプションの段落の番号と、包む引用（引用の中に置くもの）。
+    Object(&'a crate::BlockObject, Option<usize>, Option<&'a Nest<'a>>),
     /// 表（[`Sequence::tables`] の番号）。
     Table(usize),
-    /// 空き行の数。
-    Blank(u32),
+    /// 空き行の数と、包む引用。
+    Blank(u32, Option<&'a Nest<'a>>),
+    /// 区切りと、包む引用。
+    Separator(&'a crate::Separator, Option<&'a Nest<'a>>),
     /// 改ページ。
     Break(PageBreak),
 }
@@ -142,8 +149,121 @@ pub struct Derived<'d> {
     pub notes: crate::notes::Prepared<'d>,
     cut_ins: HashMap<usize, CutIn>,
     run_ins: HashMap<usize, (Paragraph, bool)>,
-    codes: HashMap<usize, Quote>,
-    tables: HashMap<usize, TablePrep<'d>>,
+    /// コードブロックごとの、行の段落の引用（引用の中なら、包む引用の大きさと字下げを重ねたもの）と、文書の
+    /// いちばん外のブロックの番号。
+    codes: HashMap<*const crate::CodeBlock, (Quote, usize)>,
+    /// 表ごとの組み方と、いちばん外のブロックの番号。
+    tables: HashMap<*const crate::Table, (TablePrep<'d>, usize)>,
+    /// 引用ごとの、中の段落の組み方（外側の引用の大きさ・字下げを重ねた、中身のない引用）と置き方。
+    nests: HashMap<*const Quote, (Quote, Nest<'d>)>,
+}
+
+/// 引用の中のブロックの置き方：外側から重ねた字下げ・字上げと、囲み（字の大きさは引用の組み方が持つ）。
+#[derive(Clone, Debug)]
+pub struct Nest<'a> {
+    /// 行長の始め・終わりからの、中身の下げ（外側の引用の字下げ・字上げと囲みの罫と空きの和）。
+    pub start: Sp,
+    pub end: Sp,
+    /// 囲み（外側から順）。
+    pub frames: Vec<FrameBox<'a>>,
+}
+
+/// 囲みの一つ：罫の外側の、行長の始め・終わりからの距離と、罫の太さ・罫と中身の間。
+#[derive(Clone, Copy, Debug)]
+pub struct FrameBox<'a> {
+    pub frame: &'a crate::Frame,
+    pub start: Sp,
+    pub end: Sp,
+    pub rule: Sp,
+    pub padding: Sp,
+}
+
+impl FrameBox<'_> {
+    /// 罫の外側から中身までの距離（罫の太さと空き）。
+    pub fn inset(&self) -> Sp {
+        self.rule + self.padding
+    }
+}
+
+/// [`Derived::new`] がブロックをたどるときの持ち物。
+struct Walk<'d, 'f, 'g, R> {
+    s: &'d Settings,
+    faces: &'f Fonts<'g>,
+    resolve: R,
+    diagnostics: &'f mut Vec<Diagnostic>,
+    codes: HashMap<*const crate::CodeBlock, (Quote, usize)>,
+    tables: HashMap<*const crate::Table, (TablePrep<'d>, usize)>,
+    nests: HashMap<*const Quote, (Quote, Nest<'d>)>,
+}
+
+impl<'d, R: Fn(Length) -> Sp> Walk<'d, '_, '_, R> {
+    /// ブロック `b`（いちばん外のブロックの番号 `bi`）の、コードブロック・表・引用の組み方を作る。`outer` は包む
+    /// 引用の組み方と置き方。
+    fn block(&mut self, b: &'d Block, bi: usize, outer: Option<&(Quote, Nest<'d>)>) {
+        match b {
+            Block::Code(c) => {
+                let mut q = crate::code::quote(c, self.faces);
+                if let Some((oq, on)) = outer {
+                    q.size = scale_of(oq.size).scale_by(scale_of(q.size));
+                    q.start_indent = Length::Abs(on.start + (self.resolve)(q.start_indent));
+                    q.end_indent = Length::Abs(on.end + (self.resolve)(q.end_indent));
+                    q.span = oq.span;
+                }
+                self.codes.insert(c as *const crate::CodeBlock, (q, bi));
+            }
+            Block::Table(t) => {
+                let d = t.style.direction.unwrap_or(self.s.direction);
+                let prep = TablePrep::new(t, d, self.s, self.faces, self.diagnostics);
+                self.tables.insert(&**t as *const crate::Table, (prep, bi));
+            }
+            Block::Quote(q) => {
+                let (start, end) = outer.map_or((Sp::ZERO, Sp::ZERO), |(_, n)| (n.start, n.end));
+                let (start, end) = (start + (self.resolve)(q.start_indent), end + (self.resolve)(q.end_indent));
+                let mut frames = outer.map_or_else(Vec::new, |(_, n)| n.frames.clone());
+                if let Some(f) = &q.frame {
+                    let rule = f.rule.as_ref().map_or(Sp::ZERO, |r| (self.resolve)(r.width));
+                    frames.push(FrameBox { frame: f, start, end, rule, padding: (self.resolve)(f.padding) });
+                }
+                let inset = q.frame.as_ref().map_or(Sp::ZERO, |_| frames.last().expect("足した").inset());
+                let scale = outer.map_or(Scaled::ONE, |(o, _)| scale_of(o.size)).scale_by(scale_of(q.size));
+                let nest = Nest { start: start + inset, end: end + inset, frames };
+                let flat = Quote {
+                    size: scale,
+                    leading: q.leading,
+                    start_indent: Length::Abs(nest.start),
+                    end_indent: Length::Abs(nest.end),
+                    span: q.span || outer.is_some_and(|(o, _)| o.span),
+                    ..Quote::default()
+                };
+                let here = (flat, nest);
+                for inner in &q.blocks {
+                    match inner {
+                        Block::Paragraph(_)
+                        | Block::Quote(_)
+                        | Block::Code(_)
+                        | Block::Table(_)
+                        | Block::Object(_)
+                        | Block::Separator(_)
+                        | Block::BlankLines(_) => {}
+                        // 見出しは見出しの段落を引用の段落として組む。
+                        _ => self.diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::Input,
+                            source: SourceSpan::default(),
+                            message: crate::Message::BlockInQuote,
+                        }),
+                    }
+                    self.block(inner, bi, Some(&here));
+                }
+                self.nests.insert(q as *const Quote, here);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 字の大きさの比（0 以下は本文と同じ）。
+fn scale_of(s: Scaled) -> Scaled {
+    if s.0 > 0 { s } else { Scaled::ONE }
 }
 
 impl<'d> Derived<'d> {
@@ -153,7 +273,7 @@ impl<'d> Derived<'d> {
         doc: &'d Document,
         faces: &Fonts<'_>,
         measure: Sp,
-        resolve: impl Fn(Length) -> Sp,
+        resolve: impl Fn(Length) -> Sp + Copy,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> (Derived<'d>, crate::special::SpecialPlan) {
         let s = &doc.settings;
@@ -170,28 +290,21 @@ impl<'d> Derived<'d> {
             .collect();
         // 同行見出し（JLReq §4.1.9）と窓見出しは、すぐ後ろの段落と一つの段落にして組む。
         let run_ins = run_in_paragraphs(doc, &cut_ins);
-        // コードブロックは、元の行ごとの段落の引用にして組む。
-        let codes: HashMap<usize, Quote> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(bi, b)| match b {
-                Block::Code(c) => Some((bi, crate::code::quote(c, faces))),
-                _ => None,
-            })
-            .collect();
-        let tables: HashMap<usize, TablePrep<'d>> = doc
-            .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(bi, b)| match b {
-                Block::Table(t) => {
-                    Some((bi, TablePrep::new(t, t.style.direction.unwrap_or(s.direction), s, faces, diagnostics)))
-                }
-                _ => None,
-            })
-            .collect();
-        let mut derived = Derived { notes, cut_ins, run_ins, codes, tables };
+        // コードブロックは元の行ごとの段落の引用にして組む。表と引用（入れ子も）の組み方も作る。
+        let mut walk = Walk {
+            s,
+            faces,
+            resolve,
+            diagnostics: &mut *diagnostics,
+            codes: HashMap::new(),
+            tables: HashMap::new(),
+            nests: HashMap::new(),
+        };
+        for (bi, b) in doc.blocks.iter().enumerate() {
+            walk.block(b, bi, None);
+        }
+        let Walk { codes, tables, nests, .. } = walk;
+        let mut derived = Derived { notes, cut_ins, run_ins, codes, tables, nests };
         let specials = derived.specials(doc, diagnostics);
         derived.join_notes(doc);
         (derived, specials)
@@ -200,12 +313,12 @@ impl<'d> Derived<'d> {
     /// 構造の節。エンジンが作った段落（窓見出し・同行見出し・注の本文）の節は、元の段落から作る。
     fn specials(&self, doc: &Document, diagnostics: &mut Vec<Diagnostic>) -> crate::special::SpecialPlan {
         let mut specials = crate::special::SpecialPlan::new(doc, diagnostics);
-        for (bi, q) in &self.codes {
-            for p in &q.paragraphs {
+        for (q, bi) in self.codes.values() {
+            for p in q.paragraphs() {
                 specials.adopt(p, *bi);
             }
         }
-        for t in self.tables.values() {
+        for (t, _) in self.tables.values() {
             t.specials(&mut specials);
         }
         for (bi, (p, with_next)) in &self.run_ins {
@@ -242,7 +355,7 @@ impl<'d> Derived<'d> {
             k += match b {
                 Block::Paragraph(_) => 1,
                 Block::Heading(h) => h.paragraphs().count(),
-                Block::Quote(q) => q.paragraphs.len(),
+                Block::Quote(q) => q.paragraphs().count(),
                 Block::TitlePage(t) => t.paragraphs().count(),
                 _ => 0,
             };
@@ -329,25 +442,15 @@ impl<'a> Sequence<'a> {
                 }
                 Block::Quote(q) => {
                     section(&mut seq.order);
-                    for p in &q.paragraphs {
-                        seq.para(Source::new(p, Kind::Quote(q), Some(doc_para)));
-                        doc_para += 1;
-                    }
+                    seq.nested(q, doc, derived, &mut doc_para, &mut caption_note);
                 }
-                // コードブロックの行は文書の段落に数えない（注・焦点の番号を持たない）。
                 Block::Code(c) => {
                     section(&mut seq.order);
-                    let q = &derived.codes[&bi];
-                    let keep = c.lines.len() > 1 && c.lines.len() <= c.style.keep_lines as usize;
-                    if keep {
-                        seq.order.push(Slot::KeepStart(true));
-                    }
-                    for p in &q.paragraphs {
-                        seq.para(Source { code: Some(c), ..Source::new(p, Kind::Quote(q), None) });
-                    }
-                    if keep {
-                        seq.order.push(Slot::KeepEnd);
-                    }
+                    seq.code(c, derived, None);
+                }
+                Block::Separator(sep) => {
+                    section(&mut seq.order);
+                    seq.order.push(Slot::Separator(sep, None));
                 }
                 Block::Endnotes => {
                     section(&mut seq.order);
@@ -358,7 +461,7 @@ impl<'a> Sequence<'a> {
                 }
                 Block::BlankLines(n) => {
                     section(&mut seq.order);
-                    seq.order.push(Slot::Blank(*n))
+                    seq.order.push(Slot::Blank(*n, None))
                 }
                 Block::PageBreak(b) => seq.order.push(Slot::Break(*b)),
                 Block::NoFolio => seq.order.push(Slot::NoFolio),
@@ -370,11 +473,11 @@ impl<'a> Sequence<'a> {
                 Block::OverlayEnd(name) => seq.order.push(Slot::OverlayEnd(name)),
                 Block::Object(o) => {
                     section(&mut seq.order);
-                    seq.object(o, &mut caption_note);
+                    seq.object(o, &mut caption_note, None);
                 }
                 Block::Table(t) => {
                     section(&mut seq.order);
-                    seq.table(t, &derived.tables[&bi], &doc.settings);
+                    seq.table(t, &derived.tables[&(&**t as *const crate::Table)].0, &doc.settings, None);
                 }
                 Block::TitlePage(t) => {
                     seq.order.push(Slot::Break(PageBreak::Recto));
@@ -386,8 +489,8 @@ impl<'a> Sequence<'a> {
                                 seq.para(Source::new(p, Kind::Body, Some(doc_para)));
                                 doc_para += 1;
                             }
-                            crate::TitleItem::BlankLines(n) => seq.order.push(Slot::Blank(*n)),
-                            crate::TitleItem::Object(o) => seq.object(o, &mut caption_note),
+                            crate::TitleItem::BlankLines(n) => seq.order.push(Slot::Blank(*n, None)),
+                            crate::TitleItem::Object(o) => seq.object(o, &mut caption_note, None),
                             crate::TitleItem::Overlay(o) => seq.order.push(Slot::Overlay(o)),
                         }
                     }
@@ -405,7 +508,7 @@ impl<'a> Sequence<'a> {
             .iter()
             .map(|(_, q)| {
                 let from = seq.sources.len();
-                seq.sources.extend(q.paragraphs.iter().map(|p| Source::new(p, Kind::Quote(q), None)));
+                seq.sources.extend(q.paragraphs().map(|p| Source::new(p, Kind::Quote(q), None)));
                 from..seq.sources.len()
             })
             .collect();
@@ -420,8 +523,57 @@ impl<'a> Sequence<'a> {
 
     /// 注の本文（エンジンが作った引用）の段落を足す。
     fn quote(&mut self, q: &'a Quote) {
-        for p in &q.paragraphs {
+        for p in q.paragraphs() {
             self.para(Source::new(p, Kind::Quote(q), None));
+        }
+    }
+
+    /// 文書の引用 `q` の中のブロックを、入れ子も順に足す（[`Derived`] の組み方で）。
+    fn nested(
+        &mut self,
+        q: &'a Quote,
+        doc: &'a Document,
+        derived: &'a Derived<'_>,
+        doc_para: &mut usize,
+        caption_note: &mut usize,
+    ) {
+        let (flat, nest) = &derived.nests[&(q as *const Quote)];
+        let para = |seq: &mut Self, p: &'a Paragraph, doc_para: &mut usize| {
+            seq.para(Source { nest: Some(nest), ..Source::new(p, Kind::Quote(flat), Some(*doc_para)) });
+            *doc_para += 1;
+        };
+        for b in &q.blocks {
+            match b {
+                Block::Paragraph(p) => para(self, p, doc_para),
+                Block::Heading(h) => h.paragraphs().for_each(|p| para(self, p, doc_para)),
+                Block::Quote(inner) => self.nested(inner, doc, derived, doc_para, caption_note),
+                Block::Code(c) => self.code(c, derived, Some(nest)),
+                Block::Table(t) => {
+                    let prep = &derived.tables[&(&**t as *const crate::Table)].0;
+                    // 浮動体の表は引用の外の浮動体として置く。
+                    let nest = (!matches!(t.placement, crate::TablePlacement::Float(_))).then_some(nest);
+                    self.table(t, prep, &doc.settings, nest);
+                }
+                Block::Object(o) => self.object(o, caption_note, o.float.is_none().then_some(nest)),
+                Block::Separator(sep) => self.order.push(Slot::Separator(sep, Some(nest))),
+                Block::BlankLines(n) => self.order.push(Slot::Blank(*n, Some(nest))),
+                _ => {}
+            }
+        }
+    }
+
+    /// コードブロックの行を足す（文書の段落に数えない。注・焦点の番号を持たない）。短いものは分割禁止のまとまりにする。
+    fn code(&mut self, c: &'a crate::CodeBlock, derived: &'a Derived<'_>, nest: Option<&'a Nest<'a>>) {
+        let (q, _) = &derived.codes[&(c as *const crate::CodeBlock)];
+        let keep = c.lines.len() > 1 && c.lines.len() <= c.style.keep_lines as usize;
+        if keep {
+            self.order.push(Slot::KeepStart(true));
+        }
+        for p in q.paragraphs() {
+            self.para(Source { code: Some(c), nest, ..Source::new(p, Kind::Quote(q), None) });
+        }
+        if keep {
+            self.order.push(Slot::KeepEnd);
         }
     }
 
@@ -436,8 +588,9 @@ impl<'a> Sequence<'a> {
     }
 
     /// 表を足す：こまの中身・隅の見出し・キャプション・表の注の段落は、行の並びには入れず、表と一緒に置く。
-    fn table(&mut self, t: &'a crate::Table, prep: &'a TablePrep<'a>, s: &Settings) {
+    fn table(&mut self, t: &'a crate::Table, prep: &'a TablePrep<'a>, s: &Settings, nest: Option<&'a Nest<'a>>) {
         let k = self.table_seq(t, prep, prep, t.style.direction.unwrap_or(s.direction));
+        self.tables[k].nest = nest;
         self.order.push(Slot::Table(k));
     }
 
@@ -476,7 +629,7 @@ impl<'a> Sequence<'a> {
                     Block::Paragraph(p) => blocks.push(CellBlock::Para(add(&mut self.sources, p, cell))),
                     Block::Quote(q) => {
                         let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
-                        for p in &q.paragraphs {
+                        for p in q.paragraphs() {
                             let i = add(&mut self.sources, p, InTable { scale, quote: Some(q), ..cell });
                             blocks.push(CellBlock::Para(i));
                         }
@@ -484,7 +637,7 @@ impl<'a> Sequence<'a> {
                     Block::Code(c) => {
                         let q = prep.code(c);
                         let scale = if q.size.0 > 0 { size.scale_by(q.size) } else { size };
-                        for p in &q.paragraphs {
+                        for p in q.paragraphs() {
                             let i = add(&mut self.sources, p, InTable { scale, align: None, quote: Some(q), ..cell });
                             self.sources[i].code = Some(c);
                             blocks.push(CellBlock::Para(i));
@@ -517,18 +670,18 @@ impl<'a> Sequence<'a> {
         }
         let note = InTable { scale: note_size, ..plain };
         let notes = t.notes.iter().chain(prep.notes()).map(|p| add(&mut self.sources, p, note)).collect();
-        self.tables.push(TableSeq { table: t, prep, direction, cells, caption, notes });
+        self.tables.push(TableSeq { table: t, prep, direction, cells, caption, notes, nest: None });
         self.tables.len() - 1
     }
 
     /// ブロックの外部オブジェクトと、キャプションの段落（行の並びには入れず、図版と一緒に置く）を足す。
-    fn object(&mut self, o: &'a crate::BlockObject, next_note: &mut usize) {
+    fn object(&mut self, o: &'a crate::BlockObject, next_note: &mut usize, nest: Option<&'a Nest<'a>>) {
         let caption = o.caption.as_ref().map(|c| {
             let i = self.sources.len();
-            self.sources.push(Source::new(&c.paragraph, Kind::Caption(o, *next_note), None));
+            self.sources.push(Source { nest, ..Source::new(&c.paragraph, Kind::Caption(o, *next_note), None) });
             *next_note += 1;
             i
         });
-        self.order.push(Slot::Object(o, caption));
+        self.order.push(Slot::Object(o, caption, nest));
     }
 }

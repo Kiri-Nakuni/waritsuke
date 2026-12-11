@@ -4,7 +4,7 @@
 //! [`stack`] で、違うのは決めた改行の位置（[`Overrides`]）だけ。
 
 use super::emit::line_discs;
-use super::sequence::{Kind, Sequence, Slot};
+use super::sequence::{Kind, Nest, Sequence, Slot};
 use super::*;
 
 /// 確定した行の並び（ページに分ける前）。
@@ -21,6 +21,8 @@ pub enum Row<'a> {
     Object(&'a crate::BlockObject, Option<CaptionLines>),
     /// 表の部分。
     Table(super::table::TablePart),
+    /// 区切り：行取りの領域の中央に罫を置く。
+    Separator(&'a crate::Separator),
 }
 
 /// 図版と一緒に配置するキャプションの行と、図版・キャプションの行送り方向の位置。
@@ -38,6 +40,10 @@ pub struct Flow<'a> {
     rows: Vec<Row<'a>>,
     pieces: Vec<Piece>,
     notes: Vec<Vec<usize>>,
+    /// 要素ごとの、包む引用（引用の中の要素）。
+    nests: Vec<Option<&'a Nest<'a>>>,
+    /// 次に足す要素の、包む引用。
+    nest: Option<&'a Nest<'a>>,
 }
 
 impl<'a> Flow<'a> {
@@ -45,6 +51,34 @@ impl<'a> Flow<'a> {
         self.rows.push(row);
         self.pieces.push(piece);
         self.notes.push(notes);
+        self.nests.push(self.nest);
+    }
+
+    /// 要素ごとの、包む引用。
+    pub fn nests(&self) -> &[Option<&'a Nest<'a>>] {
+        &self.nests
+    }
+
+    /// 囲みの空き：囲みに入る要素の前と、囲みを出た後ろの要素の前に、罫と空きの分を足す。段の先頭・末尾に置いた
+    /// ときに取る、開いている囲みの全部の罫と空き（`frame_inset`）も決める。
+    fn frame_gaps(&mut self) {
+        let chain = |nest: Option<&Nest<'a>>| nest.map_or(Vec::new(), |n| n.frames.clone());
+        let mut prev = Vec::new();
+        for (piece, nest) in self.pieces.iter_mut().zip(&self.nests) {
+            let cur = chain(*nest);
+            let common = cur
+                .iter()
+                .zip(&prev)
+                .take_while(|(a, b): &(&super::sequence::FrameBox, &super::sequence::FrameBox)| {
+                    std::ptr::eq(a.frame, b.frame)
+                })
+                .count();
+            let exited: Sp = prev[common..].iter().map(|f: &super::sequence::FrameBox| f.inset()).sum();
+            let entered: Sp = cur[common..].iter().map(|f| f.inset()).sum();
+            piece.gap += exited + entered;
+            piece.frame_inset = cur.iter().map(|f| f.inset()).sum();
+            prev = cur;
+        }
     }
 
     /// 要素の数（次に足す要素の番号）。
@@ -224,6 +258,7 @@ pub fn stack<'a>(
                     flow.rows.insert(title_start, Row::Blank);
                     flow.pieces.insert(title_start, body);
                     flow.notes.insert(title_start, Vec::new());
+                    flow.nests.insert(title_start, None);
                 }
                 for (n, _) in out.overlays.iter_mut().filter(|(n, _)| *n >= title_start) {
                     *n += k;
@@ -288,29 +323,45 @@ pub fn stack<'a>(
                 out.overlays.push((flow.len(), Err(name)));
                 continue;
             }
-            Slot::Object(o, caption) => {
+            Slot::Object(o, caption, nest) => {
                 let (row, piece, notes) = object(cx, o, caption, mode, overrides, diagnostics);
+                flow.nest = nest;
                 flow.push(row, piece, notes);
+                flow.nest = None;
                 continue;
             }
             Slot::Table(k) => {
+                flow.nest = seq.tables[k].nest;
                 for (row, piece) in cx.tables[k].pieces(cx, &seq.tables[k], mode, diagnostics) {
                     flow.push(row, piece, Vec::new());
                 }
+                flow.nest = None;
+                continue;
+            }
+            Slot::Separator(sep, nest) => {
+                // 引用の中の区切りは、引用の行と同じに基本版面の行の位置に揃えない。
+                let piece =
+                    Piece { extent: geometry.block_extent(sep.lines.max(1) as usize), on_grid: nest.is_none(), ..body };
+                flow.nest = nest;
+                flow.push(Row::Separator(sep), piece, Vec::new());
+                flow.nest = None;
                 continue;
             }
             Slot::Break(b) => {
                 breaks.push((flow.len(), b));
                 continue;
             }
-            Slot::Blank(n) => {
+            Slot::Blank(n, nest) => {
+                flow.nest = nest;
                 for _ in 0..n {
-                    flow.push(Row::Blank, body, Vec::new());
+                    flow.push(Row::Blank, Piece { on_grid: nest.is_none(), ..body }, Vec::new());
                 }
+                flow.nest = None;
                 continue;
             }
         };
         let e = &cx.entries[i];
+        flow.nest = e.source.nest;
         let set_lines = cx.set_lines(i, overrides, diagnostics);
         // 行ごとの、合印のある脚注。
         let para = e.para;
@@ -378,6 +429,8 @@ pub fn stack<'a>(
         }
     }
 
+    out.flow.nest = None;
+    out.flow.frame_gaps();
     let pieces = &mut out.flow.pieces;
     // 続けて書いた改ページは後のものを使う。改段だけは続けた数を数える。
     for (n, b) in breaks {

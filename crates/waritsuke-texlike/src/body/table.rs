@@ -104,7 +104,7 @@ pub(super) fn table(
         t.caption = Some(c);
     }
     b.end_paragraph();
-    b.blocks.push(Block::Table(Box::new(t)));
+    b.push_block(Block::Table(Box::new(t)));
     Ok(())
 }
 
@@ -210,7 +210,7 @@ fn blocks_in(src: &str, (from, to): (usize, usize), b: &mut Builder, errors: &mu
     };
     run(&mut inner, &mut nb, errors);
     nb.end_paragraph();
-    if nb.quote.is_some() {
+    while nb.quote.is_some() {
         nb.end_quote();
     }
     b.counters.append(&mut nb.counters);

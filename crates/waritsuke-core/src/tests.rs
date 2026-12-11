@@ -1961,7 +1961,10 @@ fn quotes() {
         };
         let mut blocks: Vec<Block> = before.iter().map(|t| Block::Paragraph(para_of(vec![text(t)]))).collect();
         blocks.push(Block::Quote(crate::Quote {
-            paragraphs: vec![para_of(vec![text("引")]), para_of(vec![text("用")])],
+            blocks: vec![para_of(vec![text("引")]), para_of(vec![text("用")])]
+                .into_iter()
+                .map(Block::Paragraph)
+                .collect(),
             size: Scaled(65536 * 4 / 5),
             start_indent: Length::Zw(Scaled(2 * 65536)),
             ..crate::Quote::default()
@@ -2163,7 +2166,7 @@ fn page_breaks() {
     // 直前のページの末尾は空けておく：引用を版面の末尾へ送らない。
     let quote = || {
         Block::Quote(crate::Quote {
-            paragraphs: vec![para_of(vec![text("引")])],
+            blocks: vec![para_of(vec![text("引")])].into_iter().map(Block::Paragraph).collect(),
             size: Scaled(65536 * 4 / 5),
             ..crate::Quote::default()
         })
@@ -2290,7 +2293,10 @@ fn columns() {
     // 段抜きの引用（論文の要旨）：見出しと同じに、前の本文を折り返し、版面の全体の幅で置く。引用の中の注は
     // 後ろの段の脚注に回す。
     let quote = Block::Quote(crate::Quote {
-        paragraphs: vec![para_of(vec![text("要旨")]), para_of(vec![text("続")])],
+        blocks: vec![para_of(vec![text("要旨")]), para_of(vec![text("続")])]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect(),
         span: true,
         ..Default::default()
     });
@@ -2304,7 +2310,7 @@ fn columns() {
     assert_eq!((after.1, after.2), (one.1, one.2 + Sp(4 * pitch)));
     // 段の幅（3 字）より長い要旨も、版面の全体の幅（8 字）で一行に組む。
     let quote = Block::Quote(crate::Quote {
-        paragraphs: vec![para_of(vec![text("長長長長長長長末")])],
+        blocks: vec![para_of(vec![text("長長長長長長長末")])].into_iter().map(Block::Paragraph).collect(),
         span: true,
         ..Default::default()
     });
@@ -6479,4 +6485,131 @@ fn counter_tate_chu_yoko() {
     assert_eq!(one.4, Rotation::Upright, "縦中横は立てる");
     assert!(one.2 > zu.2, "図の下");
     assert_eq!(glyph_of(&layout(false), "1").4, Rotation::Clockwise90, "指定がなければ回す");
+}
+
+/// 引用の入れ子・囲み・区切り：入れ子の引用は字下げを足し、引用の中の区切りは引用の字下げの間の中央に置く。
+/// 囲みは罫の内側に空きを取って中身を置き、ページで分かれたら、分かれたそれぞれを四辺の罫で閉じる。
+#[test]
+fn nested_quotes_frames_separators() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    let pt = 65536;
+    let zw2 = Length::Zw(Scaled(2 * 65536));
+    let layout = |lines_per_page, blocks: Vec<Block>| {
+        let mut s = settings(f.clone(), Direction::Yoko, 20);
+        s.rules.indent = Length::Abs(Sp::ZERO);
+        s.page.mode = PageMode::Paged {
+            paper: crate::PaperSize { width: Sp(300 * pt), height: Sp(300 * pt) },
+            lines_per_page,
+            head: Sp(10 * pt),
+            gutter: Sp(10 * pt),
+            pagination: crate::Pagination::for_direction(Direction::Yoko),
+            columns: crate::Columns::default(),
+        };
+        Engine::new().layout(
+            &Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() },
+            Mode::Preview { focus: None },
+        )
+    };
+    let p = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    let rules = |l: &crate::Layout, page: usize| -> Vec<crate::Rect> {
+        l.pages[page]
+            .all_items()
+            .filter_map(|i| if let DisplayItem::Rule(r) = i { Some(r.rect) } else { None })
+            .collect()
+    };
+
+    // 入れ子：外の引用は 2 字、内の引用はさらに 2 字下げる。引用の中の区切り（10 字）は、引用の字下げの間の中央。
+    let inner = Block::Quote(crate::Quote { blocks: vec![p("内")], start_indent: zw2, ..Default::default() });
+    let sep = Block::Separator(crate::Separator::default());
+    let outer = crate::Quote { blocks: vec![p("外"), inner, sep], start_indent: zw2, ..Default::default() };
+    let l = layout(20, vec![p("本"), Block::Quote(outer)]);
+    let (hon, soto, uchi) = (glyph_of(&l, "本"), glyph_of(&l, "外"), glyph_of(&l, "内"));
+    assert_eq!((soto.1 - hon.1, uchi.1 - hon.1), (Sp(20 * pt), Sp(40 * pt)));
+    let r = rules(&l, 0);
+    assert_eq!(r.len(), 1, "区切りの罫");
+    assert_eq!((r[0].x - hon.1, r[0].width), (Sp(20 * pt + 40 * pt), Sp(100 * pt)), "（180 − 100）/ 2 = 40");
+    assert!(r[0].y > uchi.2, "内の後ろ");
+
+    // 囲み：四辺の罫。中身は罫と空き（二分）の内側。後ろの本文は囲みの下の罫より後ろ。
+    let framed = |paras: &[&str]| {
+        Block::Quote(crate::Quote {
+            blocks: paras.iter().map(|t| p(t)).collect(),
+            frame: Some(crate::Frame::default()),
+            ..Default::default()
+        })
+    };
+    let l = layout(20, vec![p("本"), framed(&["囲"]), p("後")]);
+    let (hon, kakoi, ato) = (glyph_of(&l, "本"), glyph_of(&l, "囲"), glyph_of(&l, "後"));
+    let r = rules(&l, 0);
+    assert_eq!(r.len(), 4, "{r:?}");
+    let rule = Sp(18647);
+    assert_eq!(kakoi.1 - hon.1, rule + Sp(5 * pt), "罫と空きの内側");
+    let (top, bottom) = (r[0], r[1]);
+    assert_eq!((top.x, top.width), (hon.1, Sp(200 * pt)), "行長いっぱい");
+    assert!(top.y > hon.2 && top.y + rule < kakoi.2 - Sp(5 * pt), "上の罫は前の本文と中身の間");
+    assert!(bottom.y > kakoi.2 && bottom.y + rule < ato.2 - Sp(5 * pt), "下の罫は中身と後ろの本文の間");
+
+    // ページで分かれた囲み：どのページも四辺の罫で閉じ、そのページの中身を囲む。
+    let many: Vec<String> = (0..12).map(|k| char::from_u32('あ' as u32 + k).unwrap().to_string()).collect();
+    let names: Vec<&str> = many.iter().map(String::as_str).collect();
+    let l = layout(5, vec![framed(&names)]);
+    assert!(l.pages.len() >= 3, "{}", l.pages.len());
+    for (k, page) in l.pages.iter().enumerate() {
+        let r = rules(&l, k);
+        assert_eq!(r.len(), 4, "ページ {k}");
+        let (top, bottom) = (r[0], r[1]);
+        let glyphs = page.all_items().filter_map(|i| if let DisplayItem::Glyphs(g) = i { Some(g) } else { None });
+        for g in glyphs {
+            for at in &g.glyphs {
+                assert!(top.y + rule < at.y && at.y < bottom.y, "ページ {k} の字は囲みの中");
+            }
+        }
+    }
+}
+
+/// 囲みの中の、分けてヘッダー行を繰り返す表：後ろのページの先頭では、囲みの罫と空きの分を取ってからヘッダー行と
+/// 本体の行を置き、行どうしが重ならない。
+#[test]
+fn framed_table_split_keeps_rows_apart() {
+    use crate::display::DisplayItem;
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 8);
+    let rows: Vec<Vec<String>> = (0..12).map(|k| vec![format!("行{k}"), "値".into()]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|s| s.as_str()).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
+    let mut doc = table_doc(s, &["見出", "値"], &rows, |t| {
+        let body = std::mem::take(&mut t.body).concat();
+        t.body = body.into_iter().map(|r| vec![r]).collect();
+    });
+    let table = doc.blocks.remove(1);
+    doc.blocks.insert(
+        1,
+        Block::Quote(crate::Quote { blocks: vec![table], frame: Some(crate::Frame::default()), ..Default::default() }),
+    );
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    assert!(l.pages.len() >= 2);
+    // どの行の送りも同じ（罫の太さの差は 1 pt に収まる）。
+    let mut pitches = Vec::new();
+    for k in 0..l.pages.len() {
+        // 一列目の字（「見出」と「行…」）の行の位置。
+        let mut ys: Vec<Sp> = l.pages[k]
+            .all_items()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs(g) if g.text.trim_start().starts_with('行') || g.text.contains("見出") => {
+                    Some(g.glyphs[0].y)
+                }
+                _ => None,
+            })
+            .collect();
+        ys.sort();
+        ys.dedup();
+        pitches.extend(ys.windows(2).map(|w| w[1] - w[0]));
+        let frame_top = rules_of(&l, k).iter().map(|r| r.y).min().expect("囲みの罫");
+        assert!(ys.first().is_none_or(|&y| y > frame_top), "ページ {k}");
+    }
+    let (lo, hi) = (pitches.iter().min().unwrap(), pitches.iter().max().unwrap());
+    assert!(*hi - *lo <= Sp(65536), "行が重なる：{pitches:?}");
 }

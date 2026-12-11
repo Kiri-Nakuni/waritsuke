@@ -67,7 +67,7 @@ impl Document {
             match b {
                 Block::Paragraph(p) => Box::new(std::iter::once(p)),
                 Block::Heading(h) => Box::new(h.paragraphs()),
-                Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                Block::Quote(q) => q.paragraphs(),
                 Block::TitlePage(t) => Box::new(t.paragraphs()),
                 _ => Box::new(std::iter::empty()),
             }
@@ -95,8 +95,10 @@ pub enum Block {
     BlankLines(u32),
     /// 別行見出し（JLReq §4.1.2）。
     Heading(Heading),
-    /// 別行の引用（JLReq §4.5.3）。
+    /// 別行の引用（JLReq §4.5.3）。中にブロックを入れ子にでき、囲み（[`Frame`]）にもなる。
     Quote(Quote),
+    /// 区切り（[`Separator`]）：行取りの領域の中央に罫を置く。
+    Separator(Separator),
     /// コードブロック（[`crate::CodeBlock`]）。
     Code(crate::CodeBlock),
     /// 表（[`crate::Table`]、JLReq §4.4）。
@@ -488,14 +490,20 @@ pub enum HeadingSpan {
     All,
 }
 
-/// 別行の引用：本文より字を小さくし、行間を狭めて組む段落の並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と同じ）。
+/// 別行の引用：本文より字を小さくし、行間を狭めて組むブロックの並び（JLReq §4.5.3。行の配置は後注 §4.2.4 と
+/// 同じ）。字下げした入れ物として、箇条書きの項目の中のブロック（Markdown の入れ子）や囲みにも使う。
 ///
 /// 引用の行は基本版面の行の位置に揃えない。前後の本文との間には、少なくとも基本版面の行間を取る。引用の後ろの
 /// 本文は基本版面の行の位置に戻し、行送り方向の半端は引用の後ろに取る。引用が版面の末尾に来たときは、末尾に
 /// 接するように送り、半端は引用の前に取る。
+///
+/// 中に置けるのは段落・引用（入れ子。字の大きさは掛け合わせ、字下げ・字上げは足し合わせる）・コードブロック・
+/// その場に置く表と外部オブジェクト（引用の字下げ・字上げの間に置く。字の大きさは変えない）・区切り・空き行。
+/// 浮動体はふつうの浮動体として置く。見出しは見出しの段落を引用の段落として組み、ほかのブロックは無視する
+/// （どちらも [`crate::Message::BlockInQuote`] を返す）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    pub paragraphs: Vec<Paragraph>,
+    pub blocks: Vec<Block>,
     /// 字の大きさ（本文の字の大きさに対する比。和文・欧文とも）。
     pub size: Scaled,
     /// 引用の中の行間（引用の字の大きさで解決する。段落の間も同じ）。`None` は基本版面の行間を `size` の比で
@@ -509,18 +517,105 @@ pub struct Quote {
     /// 各段の行数を揃える（[`HeadingSpan::All`] の見出しと同じ）。引用の中の注は、引用の後ろの段の脚注の領域に
     /// 置く。1 段組では使わない。
     pub span: bool,
+    /// 囲み：引用の字下げ・字上げの間を罫で囲み、背景を塗る。
+    pub frame: Option<Frame>,
+}
+
+impl Quote {
+    /// 段落だけの引用（ほかは既定）。
+    pub fn of_paragraphs(paragraphs: Vec<Paragraph>) -> Quote {
+        Quote { blocks: paragraphs.into_iter().map(Block::Paragraph).collect(), ..Quote::default() }
+    }
+
+    /// 段落の番号（[`Document::numbered_paragraphs`]）を持つ段落を並びの順に：段落、見出しの段落、入れ子の引用の
+    /// 段落。
+    pub fn paragraphs(&self) -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+        Box::new(self.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &Paragraph> + '_> {
+            match b {
+                Block::Paragraph(p) => Box::new(std::iter::once(p)),
+                Block::Heading(h) => Box::new(h.paragraphs()),
+                Block::Quote(q) => q.paragraphs(),
+                _ => Box::new(std::iter::empty()),
+            }
+        }))
+    }
+
+    /// [`Quote::paragraphs`] と同じ段落を `f` に渡す。
+    pub(crate) fn paragraphs_mut(&mut self, f: &mut dyn FnMut(&mut Paragraph)) {
+        for b in &mut self.blocks {
+            match b {
+                Block::Paragraph(p) => f(p),
+                Block::Heading(h) => {
+                    f(&mut h.paragraph);
+                    if let Some(s) = &mut h.subtitle {
+                        f(&mut s.paragraph);
+                    }
+                }
+                Block::Quote(q) => q.paragraphs_mut(f),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 囲み（[`Quote::frame`]）：引用の字下げ・字上げの間を、罫で囲む矩形。罫の内側に `padding` を空けて中身を置く
+/// （行送り方向の前後の空きは前後の要素との間に足す）。段・ページで分かれたら、分かれたそれぞれを四辺の罫で
+/// 閉じ、分かれた後ろの部分の先頭にも罫と空きを取る（JLReq に定めがないので処理系定義）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// 罫（太さは本文の字の大きさで解決する）。`None` は罫を引かない（背景だけ）。
+    pub rule: Option<crate::Stroke>,
+    /// 背景の塗り。
+    pub background: Option<crate::Fill>,
+    /// 罫と中身の間（本文の字の大きさで解決する。四辺とも）。
+    pub padding: Length,
+}
+
+impl Default for Frame {
+    /// 0.1 mm の黒の罫で囲み、二分空ける。
+    fn default() -> Frame {
+        Frame {
+            rule: Some(crate::Stroke::new(crate::Color::BLACK, Length::Abs(crate::Sp(18647)))),
+            background: None,
+            padding: Length::Zw(Scaled(32768)),
+        }
+    }
+}
+
+/// 区切り（Markdown の thematic break、JLReq の「区切り」）：本文の `lines` 行分の行取りの領域を占め、その中央に
+/// 罫を置く。罫がなければ空き行と同じ。「＊」などの字の区切りは、中央そろえの段落で書く。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Separator {
+    /// 行取りの行数（0 は 1 と同じ）。
+    pub lines: u32,
+    /// 罫（太さは本文の字の大きさで解決する）。
+    pub rule: Option<crate::Stroke>,
+    /// 罫の長さ（本文の字の大きさで解決する）。行長より長ければ行長。罫は行長の中央に置く。
+    pub length: Length,
+}
+
+impl Default for Separator {
+    /// 1 行取りの中央に、行長の 1/3（ここでは 10 字）の 0.1 mm の罫。
+    fn default() -> Separator {
+        Separator {
+            lines: 1,
+            rule: Some(crate::Stroke::new(crate::Color::BLACK, Length::Abs(crate::Sp(18647)))),
+            length: Length::Zw(Scaled(10 * 65536)),
+        }
+    }
 }
 
 impl Default for Quote {
     /// 本文と同じ大きさ・行間の、字下げのない引用。
     fn default() -> Quote {
         Quote {
-            paragraphs: Vec::new(),
+            blocks: Vec::new(),
             size: Scaled::ONE,
             leading: None,
             start_indent: Length::default(),
             end_indent: Length::default(),
             span: false,
+            frame: None,
         }
     }
 }

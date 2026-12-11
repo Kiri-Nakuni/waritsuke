@@ -50,6 +50,8 @@ pub enum Message {
     TableSpanClipped { count: usize },
     /// 表のこまに入れられないブロック（見出し・浮動体・改ページなど。無視した）。
     BlockInTableCell,
+    /// 引用（[`crate::Quote`]）の中に置けないブロック（見出しは段落として組み、ほかは無視した）。
+    BlockInQuote,
     /// 表の幅が行長を超えた（列を最小の幅まで縮めても入らない）。
     TableTooWide { overflow: Sp },
     /// 表の分けられない部分（繰り返すヘッダー行を含む）が、段の行送り方向の大きさを超えた。そのまま置くので、版面から出る。
@@ -180,6 +182,9 @@ impl fmt::Display for Message {
                 )
             }
             BlockInTableCell => f.write_str("表のこまには見出し・浮動体・改ページなどを入れられない（無視した）"),
+            BlockInQuote => f.write_str(
+                "引用の中には見出し・改ページ・扉などを入れられない（見出しは段落として組み、ほかは無視した）",
+            ),
             TableTooWide { overflow } => {
                 write!(f, "表の幅が行長を {:.2} pt 超えた", overflow.0 as f64 / 65536.0)
             }

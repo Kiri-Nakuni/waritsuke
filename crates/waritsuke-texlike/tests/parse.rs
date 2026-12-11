@@ -552,16 +552,17 @@ fn quotes() {
     let b = blocks("前\n\n\\begin{quote}\n引\n\n用\n\\end{quote}\n後");
     assert_eq!(b.len(), 3);
     let Block::Quote(q) = &b[1] else { panic!("{:?}", b[1]) };
-    assert_eq!(q.paragraphs.len(), 2);
+    assert_eq!(q.paragraphs().count(), 2);
     assert_eq!(
-        Quote { paragraphs: vec![], ..q.clone() },
+        Quote { blocks: vec![], ..q.clone() },
         Quote {
-            paragraphs: vec![],
+            blocks: vec![],
             size: Scaled(65536 * 8 / 9),
             leading: None,
             start_indent: Length::Zw(Scaled(2 * 65536)),
             end_indent: Length::Abs(Sp::ZERO),
             span: false,
+            frame: None,
         }
     );
     let b = blocks("\\begin{quote}[size=0.75, leading=0.5zw, start=3zw, end=1zw]引\\end{quote}");
@@ -575,7 +576,6 @@ fn quotes() {
         r"引\end{quote}",
         r"\begin{quote}\begin{quote}引\end{quote}",
         r"\begin{quote}\heading{}引\end{quote}",
-        r"\begin{quote}引\blankline 用\end{quote}",
         r"\begin{quote}[size=0]引\end{quote}",
         r"\begin{quote}[width=1zw]引\end{quote}",
         r"\begin{figure}引\end{quote}",
@@ -890,7 +890,7 @@ fn default_align() {
         .flat_map(|b| match b {
             Block::Paragraph(p) => vec![p.style.align],
             Block::Heading(h) => vec![h.paragraph.style.align],
-            Block::Quote(q) => q.paragraphs.iter().map(|p| p.style.align).collect(),
+            Block::Quote(q) => q.paragraphs().map(|p| p.style.align).collect(),
             _ => vec![],
         })
         .collect();
@@ -975,7 +975,7 @@ fn objects() {
     assert!(t("\\overlay[anchor=column0]{a.png}").is_err());
     assert!(t("\\object[lines=0]{a.png}").is_err());
     assert!(t("\\object{}").is_err());
-    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_err());
+    assert!(t("\\begin{quote}\\blockobject{a.png}\\end{quote}").is_ok(), "引用の中の図版");
     // 位置：領域の辺から。
     let d = doc(&format!("{FRONT}\\overlay[left=textblock.right+3mm, width=2zw, bottom=folio1.top-1zw]{{h.png}}本文"));
     let Block::Overlay(h) = &d.blocks[0] else { panic!("{:?}", d.blocks) };
@@ -1510,11 +1510,11 @@ fn paper_parts() {
     let quotes: Vec<_> = d.blocks.iter().filter_map(|b| if let Block::Quote(q) = b { Some(q) } else { None }).collect();
     assert_eq!(quotes.len(), 3);
     assert!(quotes.iter().all(|q| q.span));
-    assert_eq!(quotes[0].paragraphs.len(), 2);
-    assert_eq!(quotes[0].paragraphs[0].style.align, waritsuke_core::Align::Center);
-    assert_eq!(quotes[1].paragraphs.len(), 2, "題と本文");
-    assert_eq!(quotes[1].paragraphs[0].inlines[0].kind, t("要旨"));
-    assert_eq!(quotes[2].paragraphs.len(), 1, "題なし");
+    assert_eq!(quotes[0].paragraphs().count(), 2);
+    assert_eq!(quotes[0].paragraphs().next().unwrap().style.align, waritsuke_core::Align::Center);
+    assert_eq!(quotes[1].paragraphs().count(), 2, "題と本文");
+    assert_eq!(quotes[1].paragraphs().next().unwrap().inlines[0].kind, t("要旨"));
+    assert_eq!(quotes[2].paragraphs().count(), 1, "題なし");
     assert!(!body_err("\\begin{abstract}a\\end{quote}").is_empty());
 
     // 定理：見出し（語・番号・注記・全角の空き）を最初の段落の頭に置き、字下げしない。証明は行末に □。
@@ -1571,4 +1571,59 @@ fn paper_parts() {
         "鍵が二度"
     );
     assert!(!body_err("\\begin{thebibliography}[style=author]\\bibitem{a}x\\end{thebibliography}").is_empty());
+}
+
+/// ブロックの入れ子：引用の中の引用・コードブロック・表・空き行・区切り、箇条書きの項目の中のブロック（項目の
+/// 下げの引用に包む）、囲み（`framed` と `quote` の `frame`）、区切り（`\separator`）。
+#[test]
+fn nested_blocks() {
+    use waritsuke_core::{Color, Frame, Separator, Sp};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks(
+        "\\begin{quote}外\\begin{quote}[start=1zw]内\\end{quote}\\blankline\\begin{code}\nx\n\\end{code}\\separator\\end{quote}",
+    );
+    assert_eq!(b.len(), 1);
+    let Block::Quote(q) = &b[0] else { panic!("{b:?}") };
+    assert!(matches!(q.blocks[0], Block::Paragraph(_)));
+    assert!(matches!(&q.blocks[1], Block::Quote(i) if i.start_indent == Length::Zw(Scaled(65536))));
+    assert!(matches!(q.blocks[2], Block::BlankLines(1)));
+    assert!(matches!(q.blocks[3], Block::Code(_)));
+    assert!(matches!(q.blocks[4], Block::Separator(_)));
+    assert_eq!(q.paragraphs().count(), 2);
+
+    // 箇条書きの項目の中のコードブロックと引用：項目の下げ（2zw + 0.5zw）の引用に包む。引用の中の段落には箇条書きの
+    // 下げを足さない。
+    let b = blocks(
+        "\\begin{enumerate}\\item 項目\\begin{code}\nx\n\\end{code}\\begin{quote}[start=0zw]引\\end{quote}\\end{enumerate}",
+    );
+    let wrapped: Vec<_> = b[1..]
+        .iter()
+        .map(|x| match x {
+            Block::Quote(w) => (w.start_indent, w.blocks.len()),
+            x => panic!("{x:?}"),
+        })
+        .collect();
+    assert_eq!(wrapped, vec![(Length::Zw(Scaled(5 * 32768)), 1); 2]);
+    let Block::Quote(w) = &b[2] else { panic!() };
+    let Block::Quote(inner) = &w.blocks[0] else { panic!() };
+    assert_eq!(inner.paragraphs().next().unwrap().style.start_indent, Length::default());
+
+    // 囲み。
+    let b =
+        blocks("\\begin{framed}囲\\end{framed}\\begin{quote}[rule=none, background=red, padding=1zw]背\\end{quote}");
+    let Block::Quote(f) = &b[0] else { panic!() };
+    assert_eq!((f.frame.as_ref(), f.size, f.start_indent), (Some(&Frame::default()), Scaled::ONE, Length::default()));
+    let Block::Quote(g) = &b[1] else { panic!() };
+    let g = g.frame.as_ref().expect("囲み");
+    assert_eq!((g.rule.is_none(), g.padding), (true, Length::Zw(Scaled(65536))));
+    assert!(g.background.is_some());
+
+    // 区切り。
+    let b = blocks("前\\separator[lines=2, length=5zw, rule=1pt]後\\separator[rule=none]");
+    let Block::Separator(s) = &b[1] else { panic!("{b:?}") };
+    assert_eq!((s.lines, s.length), (2, Length::Zw(Scaled(5 * 65536))));
+    assert_eq!(s.rule.as_ref().map(|r| (r.color.clone(), r.width)), Some((Color::BLACK, Length::Abs(Sp(65536)))));
+    assert_eq!(b[3], Block::Separator(Separator { rule: None, ..Separator::default() }));
+    assert!(!body_err("\\separator[lines=0]").is_empty());
+    assert!(!body_err("\\begin{framed}a\\end{quote}").is_empty());
 }

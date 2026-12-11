@@ -46,6 +46,8 @@ pub struct TableSeq<'a> {
     pub caption: Option<usize>,
     /// 表の注の段落：表に書いた注の後ろに、こまの注の本文から作ったもの。
     pub notes: Vec<usize>,
+    /// 引用の中に置く表なら、包む引用（字下げ・字上げの間に置く）。
+    pub nest: Option<&'a super::sequence::Nest<'a>>,
 }
 
 /// 組版のエンジンが表から作るもの：こまの並べ方、こまの中のコードブロックの引用、注の番号と表の注の段落、
@@ -129,7 +131,7 @@ impl<'d> TablePrep<'d> {
             for b in &g.cell.blocks {
                 match b {
                     Block::Paragraph(p) => out.push(p),
-                    Block::Quote(q) => out.extend(&q.paragraphs),
+                    Block::Quote(q) => out.extend(q.paragraphs()),
                     Block::Object(o) if o.float.is_none() => out.extend(o.caption.iter().map(|c| &c.paragraph)),
                     Block::Table(inner) => {
                         if let Some(p) = self.nested(inner) {
@@ -247,7 +249,7 @@ impl<'d> TablePrep<'d> {
         for g in &self.grid.cells {
             for b in &g.cell.blocks {
                 if let Block::Code(c) = b {
-                    for p in &self.code(c).paragraphs {
+                    for p in self.code(c).paragraphs() {
                         specials.adopt_in_cell(p, g.cell);
                     }
                 }
@@ -1212,6 +1214,9 @@ impl<'a> TableLayout<'a> {
             Some(f) if matches!(f.area, crate::FloatArea::Page | crate::FloatArea::Spread) => geometry.span_measure(),
             _ => geometry.measure(),
         };
+        // 引用の中の表は、引用の字下げ・字上げの間の中央に置く。
+        let (indent, outdent) = seqs[self.seq].nest.map_or((Sp::ZERO, Sp::ZERO), |n| (n.start, n.end));
+        let measure = measure - indent - outdent;
         let (length, _) = self.box_size(&seqs[self.seq], cx.s.direction);
         // 回り込む表は、本文が避ける側（図版と同じ側）に寄せる。そうでなければ中央に置く。
         let inline = match piece.float.filter(|f| f.wraps(cx.s.direction)) {
@@ -1221,7 +1226,8 @@ impl<'a> TableLayout<'a> {
             }
             None => (measure - length).half(),
         }
-        .max(Sp::ZERO);
+        .max(Sp::ZERO)
+            + indent;
         let rect = geometry.area(page, column, start, piece.extent, inline, length);
         self.draw(cx, seqs, emit, part, (page, rect), flags, items);
     }

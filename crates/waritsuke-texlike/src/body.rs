@@ -57,7 +57,7 @@ pub(crate) fn parse(src: &str, start: usize, defaults: &BodyDefaults, errors: &m
     };
     run(&mut sc, &mut b, errors);
     b.end_paragraph();
-    if let Some(q) = &b.quote {
+    while let Some(q) = &b.quote {
         let env = q.env.name();
         errors.push(ParseError::new(q.at, q.end, format!("`\\begin{{{env}}}` に対応する `\\end{{{env}}}` がない")));
         b.end_quote();
@@ -427,8 +427,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 if name == "end" {
                     return Err(ParseError::new(at, sc.pos, "`\\end{table}` に対応する `\\begin{table}` がない"));
                 }
-                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
-                    return Err(ParseError::new(at, sc.pos, "表は引用・注・扉の中に置けない"));
+                if b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "表は注・扉の中に置けない"));
                 }
                 return table::table(sc, b, at, errors);
             }
@@ -436,8 +436,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 if name == "end" {
                     return Err(ParseError::new(at, sc.pos, "`\\end{code}` に対応する `\\begin{code}` がない"));
                 }
-                if b.quote.is_some() || b.in_note || b.title_page.is_some() {
-                    return Err(ParseError::new(at, sc.pos, "コードブロックは引用・注・扉の中に置けない"));
+                if b.in_note || b.title_page.is_some() {
+                    return Err(ParseError::new(at, sc.pos, "コードブロックは注・扉の中に置けない"));
                 }
                 let opts = read_option(sc)?.unwrap_or_default();
                 let (lang, style) = code_options(&opts, b).map_err(|m| ParseError::new(at, sc.pos, m))?;
@@ -452,7 +452,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 let lines = if body.is_empty() { Vec::new() } else { body.split('\n').map(CodeLine::text).collect() };
                 sc.pos += len + END.len();
                 b.end_paragraph();
-                b.blocks.push(Block::Code(CodeBlock::new(lines, lang, style)));
+                b.push_block(Block::Code(CodeBlock::new(lines, lang, style)));
                 return Ok(());
             }
             if env == "keep" {
@@ -479,7 +479,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     at,
                     sc.pos,
                     format!(
-                        "知らない環境：`{env}`（`quote`・`abstract`・`titleblock`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`・`table`・`thebibliography`・`proof`・`\\newtheorem` で決めた環境）"
+                        "知らない環境：`{env}`（`quote`・`abstract`・`titleblock`・`framed`・`titlepage`・`itemize`・`enumerate`・`keep`・`special`・`code`・`table`・`thebibliography`・`proof`・`\\newtheorem` で決めた環境）"
                     ),
                 ));
             };
@@ -495,9 +495,10 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 return Ok(());
             }
             let opts = read_option(sc)?.unwrap_or_default();
-            let (mut quote, title) = quote_options(kind, &opts).map_err(|m| ParseError::new(at, sc.pos, m))?;
-            if b.quote.is_some() {
-                return Err(ParseError::new(at, sc.pos, "引用の中に引用は書けない"));
+            let (mut quote, title) =
+                quote_options(kind, &opts, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "引用は注・扉の中に置けない"));
             }
             b.end_paragraph();
             if let Some(title) = title.filter(|t| !t.is_empty()) {
@@ -506,9 +507,15 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 inline.style = StyleDelta::shorthand("textbf").expect("太字").apply(&InlineStyle::default());
                 let mut style = ParagraphStyle::default();
                 (style.align, style.first_indent) = (Align::Center, Some(Length::default()));
-                quote.paragraphs.push(Paragraph { inlines: vec![inline], style, tabs: Vec::new(), spans: Vec::new() });
+                let p = Paragraph { inlines: vec![inline], style, tabs: Vec::new(), spans: Vec::new() };
+                quote.blocks.push(Block::Paragraph(p));
             }
-            b.quote = Some(OpenQuote { quote, env: kind, at, end: sc.pos });
+            // 入れ子の引用：外の引用を退け、箇条書きは引用の中では閉じたものとして扱う（引用の全体を項目の下げに置く）。
+            if let Some(outer) = b.quote.take() {
+                b.outer_quotes.push(outer);
+            }
+            let lists = std::mem::take(&mut b.lists);
+            b.quote = Some(OpenQuote { quote, env: kind, at, end: sc.pos, lists });
             Ok(())
         }
         "heading" => {
@@ -587,9 +594,6 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
         "par" => {
             // 段落のないところの `\par`（`\par\par` の二つ目など）は空き行。
             if b.paragraph_is_empty() {
-                if b.quote.is_some() {
-                    return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
-                }
                 b.blank_lines(1);
             } else {
                 b.end_paragraph();
@@ -629,10 +633,17 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     }
                 },
             };
-            if b.quote.is_some() {
-                return Err(ParseError::new(at, sc.pos, "引用の中に空き行は書けない"));
-            }
             b.blank_lines(n);
+            Ok(())
+        }
+        "separator" => {
+            let opts = read_option(sc)?.unwrap_or_default();
+            let sep = separator(&opts, &b.colors).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            if b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "区切りは注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.push_block(Block::Separator(sep));
             Ok(())
         }
         "hfill" => {
@@ -809,11 +820,11 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                 b.push_inline(InlineKind::Object(o.inline()), span(at, sc.pos), None, None);
                 return Ok(());
             }
-            if b.quote.is_some() || b.in_note {
-                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は引用・注の中に置けない")));
+            if b.in_note {
+                return Err(ParseError::new(at, sc.pos, format!("`\\{name}` は注の中に置けない")));
             }
             b.end_paragraph();
-            b.blocks.push(match command {
+            let block = match command {
                 ObjectCommand::Block => {
                     let caption = if let Some(range) = &o.caption_range {
                         let mut inner =
@@ -843,7 +854,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                     Block::Object(o.block(caption))
                 }
                 _ => Block::Overlay(o.overlay()),
-            });
+            };
+            b.push_block(block);
             Ok(())
         }
         "endoverlay" => {
@@ -1722,8 +1734,10 @@ struct Builder {
     lists: Vec<ListLevel>,
     /// `\item` のラベル。次に閉じる段落の先頭に置く。
     pending_label: Option<Inline>,
-    /// 書きかけの引用（`\begin{quote}`・`abstract`・`titleblock`）。段落はここに足す。
+    /// 書きかけの引用（`\begin{quote}`・`abstract`・`titleblock`・`framed`）のいちばん内側。ブロックはここに足す。
     quote: Option<OpenQuote>,
+    /// 書きかけの、外側の引用（外から順）。
+    outer_quotes: Vec<OpenQuote>,
     /// 開いている分割禁止のまとまり（`\begin{keep}` の範囲）。
     keep: Option<(usize, usize)>,
     /// 書きかけの扉（`\begin{titlepage}`）。
@@ -1830,13 +1844,29 @@ impl Builder {
         self.inlines.is_empty()
     }
 
-    /// 今の段落を終え、空き行を `n` 行足す（前も空き行なら、それに足す）。
+    /// 今の段落を終え、空き行を `n` 行足す（前も空き行なら、それに足す）。引用の中なら引用に足す。
     fn blank_lines(&mut self, n: u32) {
         self.end_paragraph();
-        if let Some(Block::BlankLines(k)) = self.blocks.last_mut() {
+        let blocks = match &mut self.quote {
+            Some(q) => &mut q.quote.blocks,
+            None => &mut self.blocks,
+        };
+        if let Some(Block::BlankLines(k)) = blocks.last_mut() {
             *k += n;
         } else {
-            self.blocks.push(Block::BlankLines(n));
+            blocks.push(Block::BlankLines(n));
+        }
+    }
+
+    /// 段落でないブロックを足す：引用の中なら引用に、箇条書きの中なら項目の下げだけ字下げした引用に包んで足す。
+    fn push_block(&mut self, block: Block) {
+        let block = match self.lists.last() {
+            Some(l) => Block::Quote(Quote { blocks: vec![block], start_indent: l.total, ..Quote::default() }),
+            None => block,
+        };
+        match &mut self.quote {
+            Some(q) => q.quote.blocks.push(block),
+            None => self.blocks.push(block),
         }
     }
 
@@ -1911,7 +1941,7 @@ impl Builder {
             }
             let paragraph = Paragraph { inlines, style, tabs: std::mem::take(&mut self.tabs), spans };
             if let Some(q) = &mut self.quote {
-                q.quote.paragraphs.push(paragraph);
+                q.quote.blocks.push(Block::Paragraph(paragraph));
                 return;
             }
             self.blocks.push(match heading {
@@ -1941,13 +1971,15 @@ impl Builder {
 }
 
 impl Builder {
-    /// 引用を終える（中に段落がなければ何も足さない）。
+    /// 引用を終える（中が空なら何も足さない）。入れ子なら外の引用に足す。
     fn end_quote(&mut self) {
         self.end_paragraph();
-        if let Some(q) = self.quote.take()
-            && !q.quote.paragraphs.is_empty()
-        {
-            self.blocks.push(Block::Quote(q.quote));
+        if let Some(q) = self.quote.take() {
+            self.lists = q.lists;
+            self.quote = self.outer_quotes.pop();
+            if !q.quote.blocks.is_empty() {
+                self.push_block(Block::Quote(q.quote));
+            }
         }
     }
 }
@@ -2088,7 +2120,7 @@ fn code_options(arg: &str, b: &Builder) -> Result<(Option<String>, CodeStyle), S
 
 /// `\begin{quote}[…]` の指定（`size`・`leading`・`start`・`end`）を読む。既定は JLReq §4.2.4 の後注の例に
 /// よる：本文 9 ポイントに対して 8 ポイント、本文の字の大きさの 2 字下げ。行間は基本版面の行間を同じ比で縮める。
-fn quote_options(env: QuoteEnv, arg: &str) -> Result<(Quote, Option<String>), String> {
+fn quote_options(env: QuoteEnv, arg: &str, colors: &ColorTable) -> Result<(Quote, Option<String>), String> {
     let small = Scaled(65536 * 8 / 9);
     let two = Length::Zw(Scaled(2 * 65536));
     let (mut q, mut title) = match env {
@@ -2098,6 +2130,7 @@ fn quote_options(env: QuoteEnv, arg: &str) -> Result<(Quote, Option<String>), St
             Some("要旨".into()),
         ),
         QuoteEnv::TitleBlock => (Quote { span: true, ..Quote::default() }, None),
+        QuoteEnv::Framed => (Quote { frame: Some(waritsuke_core::Frame::default()), ..Quote::default() }, None),
     };
     let mut seen = Vec::new();
     for item in arg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -2121,6 +2154,29 @@ fn quote_options(env: QuoteEnv, arg: &str) -> Result<(Quote, Option<String>), St
             "start" => q.start_indent = parse_length(value)?,
             "end" => q.end_indent = parse_length(value)?,
             "title" if env == QuoteEnv::Abstract => title = Some(crate::object::unquote(value).to_owned()),
+            "frame" => {
+                q.frame = match value {
+                    "true" => Some(q.frame.take().unwrap_or_default()),
+                    "false" => None,
+                    _ => return Err(format!("`frame` は `true`・`false`：`{value}`")),
+                }
+            }
+            "rule" | "rulecolor" | "background" | "padding" => {
+                let f = q.frame.get_or_insert_with(waritsuke_core::Frame::default);
+                match key {
+                    "rule" if value == "none" => f.rule = None,
+                    "rule" => {
+                        let color = f.rule.as_ref().map_or(waritsuke_core::Color::BLACK, |r| r.color.clone());
+                        f.rule = Some(waritsuke_core::Stroke::new(color, parse_length(value)?));
+                    }
+                    "rulecolor" => {
+                        let width = f.rule.as_ref().map_or(Length::Abs(waritsuke_core::Sp(18647)), |r| r.width);
+                        f.rule = Some(waritsuke_core::Stroke::new(colors.parse(value)?, width));
+                    }
+                    "background" => f.background = Some(Fill::new(colors.parse(value)?)),
+                    _ => f.padding = parse_length(value)?,
+                }
+            }
             "span" => {
                 q.span = match value {
                     "all" => true,
@@ -2134,6 +2190,42 @@ fn quote_options(env: QuoteEnv, arg: &str) -> Result<(Quote, Option<String>), St
     Ok((q, title))
 }
 
+/// `\separator[lines=1, length=10zw, rule=0.1mm, color=黒]` を読む（`rule=none` で罫を置かない）。
+fn separator(arg: &str, colors: &ColorTable) -> Result<waritsuke_core::Separator, String> {
+    let mut sep = waritsuke_core::Separator::default();
+    let mut seen = Vec::new();
+    for item in crate::object::split_items(arg) {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("`キー=値` の形でない：`{item}`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` が二度指定された"));
+        }
+        seen.push(key);
+        match key {
+            "lines" => {
+                sep.lines =
+                    value.parse().ok().filter(|&n| n >= 1).ok_or(format!("`lines` は 1 以上の整数：`{value}`"))?
+            }
+            "length" => sep.length = parse_length(value)?,
+            "rule" if value == "none" => sep.rule = None,
+            "rule" | "color" => {
+                let r = sep.rule.get_or_insert_with(|| {
+                    waritsuke_core::Stroke::new(waritsuke_core::Color::BLACK, Length::Abs(waritsuke_core::Sp(18647)))
+                });
+                if key == "rule" {
+                    r.width = parse_length(value)?;
+                } else {
+                    r.color = colors.parse(value)?;
+                }
+            }
+            _ => return Err(format!("`\\separator` の知らないキー：`{key}`")),
+        }
+    }
+    Ok(sep)
+}
+
 /// 引用として組む環境。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuoteEnv {
@@ -2143,6 +2235,8 @@ enum QuoteEnv {
     Abstract,
     /// `titleblock`：論文の表題・著者・所属の欄。段組では段抜きにし、段落の既定を中央そろえ・字下げなしにする。
     TitleBlock,
+    /// `framed`：囲み。本文と同じ大きさで、罫で囲む。
+    Framed,
 }
 
 impl QuoteEnv {
@@ -2151,6 +2245,7 @@ impl QuoteEnv {
             "quote" => QuoteEnv::Quote,
             "abstract" => QuoteEnv::Abstract,
             "titleblock" => QuoteEnv::TitleBlock,
+            "framed" => QuoteEnv::Framed,
             _ => return None,
         })
     }
@@ -2160,6 +2255,7 @@ impl QuoteEnv {
             QuoteEnv::Quote => "quote",
             QuoteEnv::Abstract => "abstract",
             QuoteEnv::TitleBlock => "titleblock",
+            QuoteEnv::Framed => "framed",
         }
     }
 }
@@ -2171,6 +2267,8 @@ struct OpenQuote {
     env: QuoteEnv,
     at: usize,
     end: usize,
+    /// 引用の外の箇条書き（引用を閉じたら戻す）。
+    lists: Vec<ListLevel>,
 }
 
 /// 空白の扱いのための、欧文の字の判定（U+0530 より前の、空白でない字）。

@@ -90,22 +90,25 @@ pub fn any_inline(doc: &Document, test: &dyn Fn(&InlineKind) -> bool) -> bool {
             .iter()
             .any(|i| test(&i.kind) || matches!(&i.kind, InlineKind::Note(n) if n.body.iter().any(|p| para(p,test))))
     }
-    let check = |p: &Paragraph| para(p, test);
-    let object = |o: &crate::BlockObject| o.caption.as_ref().is_some_and(|c| check(&c.paragraph));
-    doc.blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => check(p),
-        Block::Heading(h) => h.paragraphs().any(check),
-        Block::Quote(q) => q.paragraphs.iter().any(check),
-        Block::Object(o) => object(o),
-        Block::Table(t) => t.paragraphs().any(check),
-        Block::TitlePage(t) => t.content.iter().any(|item| match item {
-            crate::TitleItem::Heading(h) => h.paragraphs().any(check),
-            crate::TitleItem::Paragraph(p) => check(p),
-            crate::TitleItem::Object(o) => object(o),
+    fn block(b: &Block, test: &dyn Fn(&InlineKind) -> bool) -> bool {
+        let check = |p: &Paragraph| para(p, test);
+        let object = |o: &crate::BlockObject| o.caption.as_ref().is_some_and(|c| check(&c.paragraph));
+        match b {
+            Block::Paragraph(p) => check(p),
+            Block::Heading(h) => h.paragraphs().any(check),
+            Block::Quote(q) => q.blocks.iter().any(|b| block(b, test)),
+            Block::Object(o) => object(o),
+            Block::Table(t) => t.paragraphs().any(check),
+            Block::TitlePage(t) => t.content.iter().any(|item| match item {
+                crate::TitleItem::Heading(h) => h.paragraphs().any(check),
+                crate::TitleItem::Paragraph(p) => check(p),
+                crate::TitleItem::Object(o) => object(o),
+                _ => false,
+            }),
             _ => false,
-        }),
-        _ => false,
-    })
+        }
+    }
+    doc.blocks.iter().any(|b| block(b, test))
 }
 
 /// 文書のすべてのインライン要素（見出し・副題・引用・扉・注の本文の中も）を `f` に渡す。
@@ -126,7 +129,7 @@ pub fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind, Sour
             para(&mut sub.paragraph, f);
         }
     }
-    for b in &mut doc.blocks {
+    fn block(b: &mut Block, f: &mut dyn FnMut(&mut InlineKind, SourceSpan)) {
         match b {
             Block::Object(o) => {
                 if let Some(c) = &mut o.caption {
@@ -135,7 +138,7 @@ pub fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind, Sour
             }
             Block::Paragraph(p) => para(p, f),
             Block::Heading(h) => heading(h, f),
-            Block::Quote(q) => q.paragraphs.iter_mut().for_each(|p| para(p, f)),
+            Block::Quote(q) => q.blocks.iter_mut().for_each(|b| block(b, f)),
             Block::Table(t) => t.paragraphs_mut(&mut |p| para(p, f)),
             Block::TitlePage(t) => {
                 for item in &mut t.content {
@@ -153,5 +156,8 @@ pub fn visit_inlines(doc: &mut Document, f: &mut dyn FnMut(&mut InlineKind, Sour
             }
             _ => {}
         }
+    }
+    for b in &mut doc.blocks {
+        block(b, f);
     }
 }

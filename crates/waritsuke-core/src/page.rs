@@ -101,6 +101,9 @@ pub(crate) struct Piece {
     /// 分けた表の後ろの部分なら、段の先頭に置いてヘッダー行を繰り返さないときに増える大きさ（先頭の罫を表の前の罫に
     /// 替えて太くなる分）。
     pub split_top: Sp,
+    /// 囲みの中の要素の、開いている囲みの罫と空きの合計。段の先頭に置いたら前に、段の末尾に置いたら後ろに、
+    /// この分を取る（分かれた囲みを閉じる辺の分）。
+    pub frame_inset: Sp,
 }
 
 /// 浮動体の要素の置き方。
@@ -552,6 +555,7 @@ impl<'a> Geometry<'a> {
             head: Sp::ZERO,
             head_verso: false,
             split_top: Sp::ZERO,
+            frame_inset: Sp::ZERO,
         }
     }
 }
@@ -815,9 +819,9 @@ impl PageState {
             // 分けた表の後ろの部分は、段の先頭ならヘッダー行（または替えた先頭の罫）の分も取る。
             let piece = match self.end {
                 None if g.repeats_head(&base, self.page, self.column) => {
-                    Piece { extent: base.extent + base.head, ..base }
+                    Piece { extent: base.extent + base.head + base.frame_inset, ..base }
                 }
-                None => Piece { extent: base.extent + base.split_top, ..base },
+                None => Piece { extent: base.extent + base.split_top + base.frame_inset, ..base },
                 Some(_) => base,
             };
             // 注の領域のない段では、注を領域のある段まで回す（段・ページを移るたびに決め直す）。
@@ -827,7 +831,7 @@ impl PageState {
             let end = start + piece.extent;
             let fresh = self.end.is_none() && self.floor.is_none();
             // 脚注の行を `k` 行足しても行が入るか。
-            let fits = |k: usize| self.notes_fit(cx, k, end + self.bottom_used(cx));
+            let fits = |k: usize| self.notes_fit(cx, k, end + piece.frame_inset + self.bottom_used(cx));
             let full = fits(new.len());
             let partial = !full && !new.is_empty() && fits(1);
             let overflow = !fresh && !full && !partial;

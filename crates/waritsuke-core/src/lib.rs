@@ -46,12 +46,12 @@ pub use display::{
 };
 pub use doc::{
     Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Caption, CaptionSide, CounterDef,
-    CounterRefText, CounterText, DiscPart, Document, Edge, Float, FloatArea, FloatOffset, Furiwake, Heading,
+    CounterRefText, CounterText, DiscPart, Document, Edge, Float, FloatArea, FloatOffset, Frame, Furiwake, Heading,
     HeadingForm, HeadingPunctuation, HeadingSpan, Inline, InlineKind, InlineObject, InlineStyle, LabelAlign,
     LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay,
     PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby, RubyKind,
-    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart,
-    TextRole, TitleItem, TitlePage, TitlePageKind, WrapSide,
+    RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Separator, Side, SourceSpan, Subtitle, TabAlign, TabStop,
+    TcyPart, TextRole, TitleItem, TitlePage, TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

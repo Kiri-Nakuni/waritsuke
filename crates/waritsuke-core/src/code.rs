@@ -247,5 +247,11 @@ pub(crate) fn quote(code: &CodeBlock, fonts: &Fonts<'_>) -> Quote {
             }
         })
         .collect();
-    Quote { paragraphs, size, leading: st.leading, start_indent: st.padding, end_indent: st.padding, span: false }
+    Quote {
+        size,
+        leading: st.leading,
+        start_indent: st.padding,
+        end_indent: st.padding,
+        ..Quote::of_paragraphs(paragraphs)
+    }
 }

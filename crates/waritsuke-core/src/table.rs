@@ -486,7 +486,7 @@ impl Table {
             let blocks = c.blocks.iter().flat_map(|b| -> Box<dyn Iterator<Item = &crate::Paragraph> + '_> {
                 match b {
                     Block::Paragraph(p) => Box::new(std::iter::once(p)),
-                    Block::Quote(q) => Box::new(q.paragraphs.iter()),
+                    Block::Quote(q) => q.paragraphs(),
                     Block::Object(o) => Box::new(o.caption.iter().map(|c| &c.paragraph)),
                     Block::Table(t) => t.paragraphs(),
                     _ => Box::new(std::iter::empty()),
@@ -507,7 +507,7 @@ impl Table {
             for b in &mut c.blocks {
                 match b {
                     Block::Paragraph(p) => f(p),
-                    Block::Quote(q) => q.paragraphs.iter_mut().for_each(&mut *f),
+                    Block::Quote(q) => q.paragraphs_mut(f),
                     Block::Object(o) => {
                         if let Some(c) = &mut o.caption {
                             f(&mut c.paragraph);

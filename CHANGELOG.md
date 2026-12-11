@@ -27,10 +27,21 @@
   段抜きの見出しと同じに折り返し、引用の中の注は後ろの段の脚注に回す。
 - 行末寄せの空き `InlineKind::Fill`（TeX の `\hfill`）：行の残りの空きをすべてここに入れる。ここでは改行せず、
   この空きのある行はほかの字間を伸ばさない。
+- ブロックの入れ子：引用 `Quote` の中に、段落のほか、入れ子の引用（字の大きさは掛け合わせ、字下げ・字上げは
+  足す）・コードブロック・その場に置く表・ブロックの外部オブジェクト・区切り・空き行を置ける（引用の字下げ・字上げの
+  間に置く）。浮動体はふつうの浮動体として置き、見出しは引用の段落として組み、ほかのブロックは無視する（どちらも
+  `Message::BlockInQuote`）。`Quote::of_paragraphs`・`Quote::paragraphs`（入れ子の段落をたどる）。
+- 囲み `Quote::frame`（`Frame`：罫・背景の塗り・罫の内側の空き）：中身を罫と空きの内側に置き、前後の要素との間に
+  罫と空きの分を取る。段・ページで分かれたら、分かれたそれぞれを四辺の罫で閉じる（処理系定義）。
+- 区切り `Block::Separator`（`Separator`：行取り・罫・長さ）：行取りの領域の中央に、行長の中央に罫を置く
+  （Markdown の水平線）。
 - カウンタの値の縦中横 `CounterText::tcy`・`CounterRefText::tcy`：縦組で、値の中の半角の英数字の並びを縦中横にする。
 - テスト用の記法：論文の部品。`\begin{titleblock}`（表題の欄）・`\begin{abstract}`（要旨）と `quote` の `span=all`、
   `\newtheorem` と定理の類の環境・`\begin{proof}`（行末の □）、`\hfill`、手書きの参考文献
   （`\begin{thebibliography}[style=number|author]`・`\bibitem`・`\cite`）、`\counter`・`\counterref` の `tcy`。
+- テスト用の記法：引用（`quote`・`abstract`・`titleblock`）の中の入れ子の引用・コードブロック・表・図版・空き行、
+  箇条書きの項目の中のブロック（項目の下げの引用に包む）、囲み `\begin{framed}` と `quote` の
+  `frame`・`rule`・`rulecolor`・`background`・`padding`、区切り `\separator[lines, length, rule, color]`。
 - テスト用の記法：`\begin{code}[lang=…, numbers=…, wrap=…, tab=…, jawidth=…, background=…, keep=…, features=…]`、
   `\code{…}`、フロントマターの `codefamily`、`\textstyle{features=+calt -liga}`。
 - 表 `Block::Table`（`Table`・`TableColumn`・`TableRow`・`TableCell`・`Corner`・`TableStyle`・`TableRules`・`TableRule`・
@@ -71,6 +82,11 @@
   色を付けた矩形 `Canvas::rule_filled`。
 - テスト用の記法：`\begin{table}[…]`（`&`・`\\`・`\hline`）、`\cell[…]{…}`、`\corner{…}{…}`。表の終わりを探すとき、
   区切りを探すときと同じに、コードブロックの中身は読み飛ばす。
+
+### 変更（互換を壊す）
+
+- `Quote::paragraphs`（段落の並び）を `Quote::blocks`（ブロックの並び）に替えた。段落だけの引用は
+  `Quote::of_paragraphs` で作り、中の段落は `Quote::paragraphs()` でたどる。
 
 ### 変更
 

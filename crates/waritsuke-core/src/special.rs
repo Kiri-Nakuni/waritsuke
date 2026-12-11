@@ -129,35 +129,41 @@ impl SpecialPlan {
             }
             let base = open.last().map(|o| o.0);
             plan.by_block.push(base);
-            let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
-                Block::Paragraph(p) => Box::new(std::iter::once(p)),
-                Block::Heading(h) => Box::new(h.paragraphs()),
-                Block::Quote(q) => Box::new(q.paragraphs.iter()),
-                Block::TitlePage(t) => Box::new(t.paragraphs()),
-                _ => Box::new(std::iter::empty()),
-            };
-            for p in paragraphs {
-                plan.paragraph(p, base, doc, diagnostics);
-            }
-            let objects: Box<dyn Iterator<Item = &BlockObject>> = match b {
-                Block::Object(o) => Box::new(std::iter::once(o)),
-                Block::TitlePage(t) => Box::new(t.content.iter().filter_map(|i| match i {
-                    TitleItem::Object(o) => Some(o),
-                    _ => None,
-                })),
-                _ => Box::new(std::iter::empty()),
-            };
-            for o in objects {
-                plan.by_object.insert(o as *const BlockObject, base);
-                if let Some(c) = &o.caption {
-                    plan.paragraph(&c.paragraph, base, doc, diagnostics);
-                }
-            }
-            if let Block::Table(t) = b {
-                plan.table(t, base, doc, diagnostics);
-            }
+            plan.block(b, base, doc, diagnostics);
         }
         plan
+    }
+
+    /// ブロックの段落・外部オブジェクト・表の節（引用の中は入れ子のブロックも）。
+    fn block(&mut self, b: &Block, base: Option<u32>, doc: &Document, diagnostics: &mut Vec<Diagnostic>) {
+        let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match b {
+            Block::Paragraph(p) => Box::new(std::iter::once(p)),
+            Block::Heading(h) => Box::new(h.paragraphs()),
+            Block::TitlePage(t) => Box::new(t.paragraphs()),
+            _ => Box::new(std::iter::empty()),
+        };
+        for p in paragraphs {
+            self.paragraph(p, base, doc, diagnostics);
+        }
+        let objects: Box<dyn Iterator<Item = &BlockObject>> = match b {
+            Block::Object(o) => Box::new(std::iter::once(o)),
+            Block::TitlePage(t) => Box::new(t.content.iter().filter_map(|i| match i {
+                TitleItem::Object(o) => Some(o),
+                _ => None,
+            })),
+            _ => Box::new(std::iter::empty()),
+        };
+        for o in objects {
+            self.by_object.insert(o as *const BlockObject, base);
+            if let Some(c) = &o.caption {
+                self.paragraph(&c.paragraph, base, doc, diagnostics);
+            }
+        }
+        match b {
+            Block::Table(t) => self.table(t, base, doc, diagnostics),
+            Block::Quote(q) => q.blocks.iter().for_each(|b| self.block(b, base, doc, diagnostics)),
+            _ => {}
+        }
     }
 
     /// 表の節：表の中に行、行の中にこま。キャプションと表の注は表の節の中に置く。
@@ -178,7 +184,7 @@ impl SpecialPlan {
             for b in &g.cell.blocks {
                 match b {
                     Block::Paragraph(p) => self.paragraph(p, Some(id), doc, diagnostics),
-                    Block::Quote(q) => q.paragraphs.iter().for_each(|p| self.paragraph(p, Some(id), doc, diagnostics)),
+                    Block::Quote(q) => q.paragraphs().for_each(|p| self.paragraph(p, Some(id), doc, diagnostics)),
                     Block::Object(o) => {
                         self.by_object.insert(o as *const BlockObject, Some(id));
                         if let Some(c) = &o.caption {
