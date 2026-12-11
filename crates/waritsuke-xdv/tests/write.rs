@@ -1,0 +1,126 @@
+//! XDV の書き出し：ファイルの形（前置部・ページのつながり・後置部）、色・リンク・紙の大きさの special、書けない
+//! ものの知らせ。xdvipdfmx があれば PDF にできることも確かめる。
+//!
+//! フォントは TeX Live のパス（`tests/fixtures` と同じ）。読めなければ飛ばす（CI では飛ぶ）。
+
+use std::path::{Path, PathBuf};
+
+use waritsuke_core::{DisplayItem, Engine, Layout, Mode};
+use waritsuke_xdv::{Files, Warning};
+
+const FONTS: &str = "/usr/local/texlive/2026/texmf-dist/fonts/opentype";
+
+/// 横組・ページありの原稿を組む。フォントがなければ `None`。
+fn layout(body: &str) -> Option<Layout> {
+    let ja = format!("{FONTS}/public/haranoaji/HaranoAjiMincho-Regular.otf");
+    let latin = format!("{FONTS}/public/tex-gyre/texgyretermes-regular.otf");
+    if !Path::new(&ja).exists() || !Path::new(&latin).exists() {
+        return None;
+    }
+    let src = format!(
+        "---\ndirection = yoko\nfontsize = 10pt\nchars = 20\nbaselineskip = 16pt\nlines = 10\npaper = 105mm x 148mm\n\
+         head = 15mm\ngutter = 15mm\njafont = {ja}\nfont = {latin}\n---\n{body}"
+    );
+    let fonts = waritsuke_texlike::SystemFonts::new();
+    let doc = waritsuke_texlike::parse(&src).unwrap().into_document(|f| fonts.load(f, Path::new("."))).unwrap();
+    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(layout.diagnostics.is_empty(), "{:?}", layout.diagnostics);
+    Some(layout)
+}
+
+/// 試験ごとの作業のフォルダ。
+fn work_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waritsuke-xdv-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn i32_at(b: &[u8], at: usize) -> i32 {
+    i32::from_be_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// ページの `bop` の位置（後置部から前へたどる）。
+fn pages(b: &[u8]) -> Vec<usize> {
+    let end = b.iter().rposition(|&c| c != 0xDF).unwrap();
+    assert_eq!(b[end], 7, "post_post の版");
+    assert_eq!(b[end - 5], 249, "post_post");
+    let post = i32_at(b, end - 4) as usize;
+    assert_eq!(b[post], 248, "post");
+    let mut out = Vec::new();
+    let mut bop = i32_at(b, post + 1);
+    while bop >= 0 {
+        assert_eq!(b[bop as usize], 139, "bop");
+        out.push(bop as usize);
+        bop = i32_at(b, bop as usize + 41);
+    }
+    out.reverse();
+    out
+}
+
+fn contains(b: &[u8], s: &str) -> usize {
+    b.windows(s.len()).filter(|w| *w == s.as_bytes()).count()
+}
+
+/// ファイルの形と special：ページのつながり、紙の大きさ、色、URI とアンカーへのリンク、ない外部オブジェクト、
+/// 不透明度。
+#[test]
+fn structure_and_specials() {
+    let Some(mut layout) = layout(
+        "\\textcolor{red}{赤}と\\href{https://example.com/}{外}と\\href{x}{内}。\\object[lines=1, length=1zw]{none.png}\n\n\\newpage\n\\label{x}次のページ。",
+    ) else {
+        return;
+    };
+    assert_eq!(layout.pages.len(), 2);
+    let dir = work_dir("structure");
+    let mut files = Files::new(dir.join("fonts"), &dir);
+    let xdv = waritsuke_xdv::write(&layout, &mut files).unwrap();
+    let b = &xdv.bytes;
+    assert_eq!(&b[..2], &[247, 7], "pre と版");
+    assert_eq!(b.len() % 4, 0);
+    assert!(b.len() - b.iter().rposition(|&c| c != 0xDF).unwrap() > 4, "0xDF は 4 個以上");
+    assert_eq!(pages(b).len(), 2);
+    assert_eq!(contains(b, "pdf:pagesize width 298.7"), 2, "105 mm = 298.75 pt");
+    assert_eq!(contains(b, "color push rgb 1 0 0"), 1);
+    assert_eq!(contains(b, "/URI (https://example.com/)"), 1);
+    assert_eq!(contains(b, "/Dest [@page2 "), 1);
+    assert_eq!(xdv.warnings, [Warning::ObjectMissing { page: 0, key: "none.png".into() }]);
+    // 使ったフォント（和文だけ）を書き出す。
+    assert_eq!(std::fs::read_dir(dir.join("fonts")).unwrap().count(), 1);
+
+    // 塗りの不透明度は書かずに知らせる。
+    for item in &mut layout.pages[0].items {
+        if let DisplayItem::Glyphs(run) = item
+            && let Some(p) = &mut run.fill
+        {
+            p.alpha.0 /= 2;
+        }
+    }
+    let xdv = waritsuke_xdv::write(&layout, &mut files).unwrap();
+    assert!(xdv.warnings.contains(&Warning::Transparency { page: 0 }), "{:?}", xdv.warnings);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// xdvipdfmx で PDF にでき、字が取り出せる（xdvipdfmx・pdftotext がなければ飛ばす）。
+#[test]
+fn converts_with_xdvipdfmx() {
+    let has = |cmd: &str| std::process::Command::new(cmd).arg("-v").output().is_ok();
+    if !has("xdvipdfmx") {
+        return;
+    }
+    let Some(layout) = layout("縦横の\\textcolor{blue}{見本}。Waritsuke") else { return };
+    let dir = work_dir("pdf");
+    let mut files = Files::new(dir.join("fonts"), &dir);
+    let xdv = waritsuke_xdv::write(&layout, &mut files).unwrap();
+    assert!(xdv.warnings.is_empty(), "{:?}", xdv.warnings);
+    let (xdv_path, pdf_path) = (dir.join("doc.xdv"), dir.join("doc.pdf"));
+    std::fs::write(&xdv_path, &xdv.bytes).unwrap();
+    let out = std::process::Command::new("xdvipdfmx").arg("-o").arg(&pdf_path).arg(&xdv_path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read(&pdf_path).unwrap().starts_with(b"%PDF"));
+    if has("pdftotext") {
+        let text = std::process::Command::new("pdftotext").arg(&pdf_path).arg("-").output().unwrap();
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert!(text.contains("縦横の見本。Waritsuke"), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

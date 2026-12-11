@@ -1059,6 +1059,7 @@ dependencies = [
  "waritsuke-core",
  "waritsuke-highlight",
  "waritsuke-texlike",
+ "waritsuke-xdv",
 ]
 
 [[package]]
@@ -1068,6 +1069,14 @@ dependencies = [
  "fontdb",
  "unicode-segmentation",
  "waritsuke-core",
+]
+
+[[package]]
+name = "waritsuke-xdv"
+version = "0.13.0"
+dependencies = [
+ "waritsuke-core",
+ "waritsuke-texlike",
 ]
 
 [[package]]

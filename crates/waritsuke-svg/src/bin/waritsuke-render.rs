@@ -5,6 +5,8 @@
 //! 非推奨）で組む。罰は
 //! `CompileStyle::Loose`（既定）か `Strict`。`strict` では、原稿の段落末尾処理（`widow`）が 0 なら 4 にする。
 //! 続けて `--empty-line=N` を書くと、空き行の罰を `N` にする（罰の値を比べるため）。
+//! `waritsuke-render --pdf <原稿> <出力のフォルダ>`：SVG の代わりに XDV（`doc.xdv`）を書き、xdvipdfmx で PDF
+//! （`doc.pdf`）にする。フォントは出力のフォルダの `fonts` に書き出す。
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
 //! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
@@ -25,6 +27,8 @@ fn main() {
         regions(src, out);
         return;
     }
+    let pdf = args.get(1).map(String::as_str) == Some("--pdf");
+    let args: Vec<String> = if pdf { [&args[..1], &args[2..]].concat() } else { args };
     let style = match args.get(1).map(String::as_str) {
         Some("--compile") => Some(CompileStyle::Loose),
         Some("--compile=strict") => Some(CompileStyle::Strict),
@@ -35,7 +39,9 @@ fn main() {
         args.get(1).and_then(|a| a.strip_prefix("--empty-line=")).map(|v| v.parse().expect("空き行の罰"));
     let args = if empty_line.is_some() { &args[1..] } else { args };
     let [_, src, out, rest @ ..] = args else {
-        eprintln!("使い方：waritsuke-render [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]");
+        eprintln!(
+            "使い方：waritsuke-render [--pdf] [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]"
+        );
         std::process::exit(2);
     };
     let mode = match style {
@@ -64,6 +70,33 @@ fn main() {
         std::fs::canonicalize(Path::new(src).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
             .expect("原稿のフォルダ");
     let out_dir = std::fs::canonicalize(out).expect("出力のフォルダ");
+    if pdf {
+        let mut files = waritsuke_xdv::Files::new(out_dir.join("fonts"), &base);
+        let xdv = match waritsuke_xdv::write(&layout, &mut files) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("{src}: XDV：{e}");
+                std::process::exit(1);
+            }
+        };
+        for w in &xdv.warnings {
+            eprintln!("{src}: XDV：{w}");
+        }
+        let (xdv_path, pdf_path) = (out_dir.join("doc.xdv"), out_dir.join("doc.pdf"));
+        std::fs::write(&xdv_path, &xdv.bytes).expect("書き出し");
+        let status = std::process::Command::new("xdvipdfmx")
+            .arg("-q")
+            .arg("-o")
+            .arg(&pdf_path)
+            .arg(&xdv_path)
+            .status()
+            .expect("xdvipdfmx を起動できない");
+        if !status.success() {
+            eprintln!("{src}: xdvipdfmx が失敗した：{status}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let href = |key: &str| {
         let p = Path::new(key);
         if p.is_absolute() || key.contains("://") {
