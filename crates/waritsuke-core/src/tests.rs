@@ -72,6 +72,7 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
         notes: &s.notes,
         numbers: &[],
         heading_punctuation: Default::default(),
+        role: crate::TextRole::Plain,
     };
     para::build(p, &cx)
 }
@@ -6344,4 +6345,52 @@ fn wrap_line_length_is_whole_characters() {
         .collect();
     let short = lines.iter().find(|xs| xs.len() == 12).expect("回り込む行");
     assert!(short.windows(2).all(|w| w[1] - w[0] == Sp(10 * 65536)), "{short:?}");
+}
+
+/// 単位記号（[`crate::TextRole::Unit`]）：前の数字との間は四分アキ。`break_before_unit` を切れば、数字と単位記号の
+/// 間で改行しない。
+#[test]
+fn unit_symbols() {
+    let Some(f) = fonts() else { return };
+    let styled = |t: &str, role| Inline {
+        kind: InlineKind::Text(t.into()),
+        source: SourceSpan::default(),
+        style: crate::InlineStyle { role, ..Default::default() },
+    };
+    let gap = |role| {
+        let s = settings(f.clone(), Direction::Yoko, 20);
+        let p = para_of(vec![text("重さは2"), styled("kg", role), text("です")]);
+        let doc = Document {
+            settings: s,
+            counters: vec![],
+            blocks: vec![Block::Paragraph(p)],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        glyph_of(&l, "k").1 - glyph_of(&l, "2").1
+    };
+    let plain = gap(crate::TextRole::Plain);
+    let unit = gap(crate::TextRole::Unit);
+    assert_eq!(unit - plain, Sp(10 * 65536 / 4), "四分アキ");
+    // 行長 10 字：字下げ 1 字と「あ」8 字と「2」は入り、「kg」は入らない。
+    let lines = |break_before_unit| {
+        let mut s = settings(f.clone(), Direction::Yoko, 10);
+        s.rules.break_before_unit = break_before_unit;
+        let p = para_of(vec![text(&format!("{}2", "あ".repeat(8))), styled("kg", crate::TextRole::Unit), text("です")]);
+        let doc = Document {
+            settings: s,
+            counters: vec![],
+            blocks: vec![Block::Paragraph(p)],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        (glyph_of(&l, "2").2, glyph_of(&l, "k").2)
+    };
+    let (y2, yk) = lines(false);
+    assert_eq!(y2, yk, "数字と単位記号を分けない");
+    let (y2, yk) = lines(true);
+    assert!(y2 < yk, "数字と単位記号の間で改行してよい");
 }

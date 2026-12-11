@@ -5,7 +5,7 @@
 
 use waritsuke_core::{
     CodeStyle, Color, Fill, FontFeature, FontShape, FontWeight, FontWidth, InlineStyle, Length, LineStyle, Scaled, Sp,
-    Stroke,
+    Stroke, TextRole,
 };
 
 use crate::color::ColorTable;
@@ -37,6 +37,8 @@ pub(crate) struct StyleDelta {
     background: Option<Option<Color>>,
     /// OpenType の機能（外の指定の後に内の指定を足す）。
     features: Vec<FontFeature>,
+    /// 欧字の役割（`\unit`・`\quantity`）。
+    role: Option<TextRole>,
 }
 
 /// どのキーを読むか。見出しの引数では、大きさ（`size`）は見出しの字の大きさを表し、位置は動かせない。
@@ -193,7 +195,13 @@ impl StyleDelta {
             stroke_opacity: inner.stroke_opacity.or(self.stroke_opacity),
             background: inner.background.clone().or_else(|| self.background.clone()),
             features: self.features.iter().chain(&inner.features).copied().collect(),
+            role: inner.role.or(self.role),
         })
+    }
+
+    /// 欧字の役割の差分（`\unit`・`\quantity`）。
+    pub fn role(role: TextRole) -> StyleDelta {
+        StyleDelta { role: Some(role), ..StyleDelta::default() }
     }
 
     /// 中で改行しない差分（`\mbox`）。
@@ -240,6 +248,7 @@ impl StyleDelta {
             s.background = b.clone().map(Fill::new);
         }
         s.features.extend(self.features.iter().copied());
+        s.role = self.role.unwrap_or(base.role);
         s
     }
 

@@ -1050,6 +1050,32 @@ fn mbox() {
     assert_eq!(p.inlines[2].style.weight.0, 700);
 }
 
+/// 物理量：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}` と、フロントマターの `unitbreak`。
+#[test]
+fn quantities() {
+    use waritsuke_core::{InlineKind, TextRole};
+    let d = doc(&format!("{FRONT}重さ\\qty{{2}}{{kg}}、速さ\\quantity{{v}}は3\\unit{{m/s}}"));
+    let Block::Paragraph(p) = &d.blocks[0] else { panic!() };
+    let parts: Vec<(String, TextRole)> = p
+        .inlines
+        .iter()
+        .map(|i| match &i.kind {
+            InlineKind::Text(t) => (t.clone(), i.style.role),
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    let (plain, unit, qty) = (TextRole::Plain, TextRole::Unit, TextRole::Quantity);
+    let expected: Vec<(String, TextRole)> =
+        [("重さ", plain), ("2", plain), ("kg", unit), ("、速さ", plain), ("v", qty), ("は3", plain), ("m/s", unit)]
+            .into_iter()
+            .map(|(t, r)| (t.to_owned(), r))
+            .collect();
+    assert_eq!(parts, expected);
+    assert!(d.settings.rules.break_before_unit);
+    let d = doc(&format!("{}unitbreak = false\n{}", &FRONT[..FRONT.len() - 4], &FRONT[FRONT.len() - 4..]));
+    assert!(!d.settings.rules.break_before_unit);
+}
+
 /// 傍線・打ち消し線：`\uline`・`\uwave`・`\sout` と `\textstyle` の `sideline`・`strike`（`none` で消す）。
 #[test]
 fn text_lines() {

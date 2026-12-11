@@ -246,6 +246,9 @@ pub struct Rules {
     /// の一つの字だった）。フォントのダッシュの字形は両端に隙間を持つことが多いので、字形の墨の間を罫で埋める。
     /// 既定はつなげない（フォントの字形のまま。隙間はフォントの設計）。
     pub connect_dashes: bool,
+    /// 数字・量記号と単位記号（[`crate::TextRole::Unit`]）の間で改行してよい。既定は改行してよい（JLReq の表2。
+    /// 改行すれば間の四分アキは行頭・行末に取らない）。`false` で改行しない（`2 kg` を分けない）。
+    pub break_before_unit: bool,
     pub heading: HeadingRules,
 }
 
@@ -434,6 +437,7 @@ impl Default for Rules {
             hyphenate: true,
             warichu_gap: None,
             connect_dashes: false,
+            break_before_unit: true,
             heading: HeadingRules::default(),
         }
     }

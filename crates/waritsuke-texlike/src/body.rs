@@ -28,8 +28,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use waritsuke_core::{
     Align, Block, DiscPart, Heading, Inline, InlineKind, InlineStyle, LabelAlign, LabelPart, Leader, Length, Note,
     NoteKind, Object, PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Quote, Ruby, RubyKind, RubyPair,
-    RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TitleItem,
-    TitlePage, TitlePageKind,
+    RubyPosition, Scaled, ScriptColumn, ScriptedBase, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart, TextRole,
+    TitleItem, TitlePage, TitlePageKind,
 };
 
 use crate::ParseError;
@@ -890,6 +890,26 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let style = b.inline_style.then(&delta).map_err(|m| ParseError::new(at, sc.pos, m))?;
             let (from, to) = balanced_arg(sc)?;
             // 中身は本文と同じに読み、書体だけを替える。
+            b.flush_text();
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let mut inner = Scanner { src: &sc.src[..to], pos: from };
+            run(&mut inner, b, errors);
+            b.flush_text();
+            b.inline_style = outer;
+            Ok(())
+        }
+        // 物理量（JLReq 附属書 A の cl-25）：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`。
+        "qty" | "unit" | "quantity" => {
+            if name == "qty" {
+                let (from, to) = balanced_arg(sc)?;
+                b.flush_text();
+                let mut inner = Scanner { src: &sc.src[..to], pos: from };
+                run(&mut inner, b, errors);
+                b.flush_text();
+            }
+            let role = if name == "quantity" { TextRole::Quantity } else { TextRole::Unit };
+            let style = b.inline_style.then(&StyleDelta::role(role)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let (from, to) = balanced_arg(sc)?;
             b.flush_text();
             let outer = std::mem::replace(&mut b.inline_style, style);
             let mut inner = Scanner { src: &sc.src[..to], pos: from };

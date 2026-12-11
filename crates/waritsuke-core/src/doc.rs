@@ -948,6 +948,24 @@ pub struct InlineStyle {
     /// 字を整形するときに当てる OpenType の機能（前のものを後のものが上書きする）。和文の字間の指定
     /// （ベタ組の `kern` を切るなど）の後に当てる。
     pub features: Vec<crate::FontFeature>,
+    /// 欧字の役割：単位記号（`kg`・`km/h` など）か量記号（量を示す欧字。`m`・`v` など）か（JLReq 附属書 A の cl-25、
+    /// 附属書 C.2 の注 11・附属書 E.2 の注 10）。字だけでは決まらないので、書き手が付ける。
+    pub role: TextRole,
+}
+
+/// 欧字の役割（[`InlineStyle::role`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum TextRole {
+    /// ふつうの字。
+    #[default]
+    Plain,
+    /// 単位記号中の文字（cl-25）：前の数字（cl-24）・量記号との間は四分アキ（そこで改行すれば行頭・行末には
+    /// 取らない）。単位記号の中では改行せず、ハイフネーションもしない。横組の中点（`N・m`）の前後はベタ。
+    Unit,
+    /// 量記号（量を示す欧文用文字）：後ろの後置省略記号（`%`・`°` など）との間で改行せず、そこを空けない。
+    /// ハイフネーションもしない。
+    Quantity,
 }
 
 /// 傍線・打ち消し線の線の形。太さは本文の字の大きさの 1/20。
@@ -976,6 +994,7 @@ impl Default for InlineStyle {
             stroke: None,
             background: None,
             features: Vec::new(),
+            role: TextRole::Plain,
         }
     }
 }

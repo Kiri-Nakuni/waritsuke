@@ -123,6 +123,7 @@ pub fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
         notes: &s.notes,
         numbers: &[],
         heading_punctuation: h.punctuation,
+        role: crate::TextRole::Plain,
     };
     let para = para::build(&paragraph, &cx);
     let n = para.units.len();

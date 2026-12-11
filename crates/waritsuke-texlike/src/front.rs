@@ -141,6 +141,7 @@ struct Raw {
     figure_lines_penalty: Option<u32>,
     hyphenate: Option<bool>,
     connect_dashes: Option<bool>,
+    break_before_unit: Option<bool>,
     heading_gap: Option<HeadingLineGap>,
     heading_even_end: Option<bool>,
     /// 段落のそろえの既定（`align`）。
@@ -265,6 +266,7 @@ impl Raw {
         r.hyphenate = self.hyphenate.unwrap_or(true);
         r.warichu_gap = self.warichu_gap.flatten();
         r.connect_dashes = self.connect_dashes.unwrap_or(r.connect_dashes);
+        r.break_before_unit = self.break_before_unit.unwrap_or(r.break_before_unit);
         r.heading.line_gap = self.heading_gap.unwrap_or_default();
         r.heading.keep_at_even_page_end = self.heading_even_end.unwrap_or(r.heading.keep_at_even_page_end);
         r
@@ -489,6 +491,11 @@ impl Raw {
             "headingevenpageend" => put(
                 &mut self.heading_even_end,
                 choose(key, value, &[("keep", true), ("next", false)]).map_err(&err)?,
+                dup,
+            ),
+            "unitbreak" => put(
+                &mut self.break_before_unit,
+                choose(key, value, &[("true", true), ("false", false)]).map_err(&err)?,
                 dup,
             ),
             "dashjoin" => put(

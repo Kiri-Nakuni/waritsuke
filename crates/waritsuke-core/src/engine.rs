@@ -509,6 +509,7 @@ fn cache_paras(
                 notes: &s.notes,
                 numbers,
                 heading_punctuation: heading.unwrap_or_default(),
+                role: crate::TextRole::Plain,
             };
             let mut value = para::build(src.paragraph, &cx);
             if let Some((_, Some(align))) = cell {

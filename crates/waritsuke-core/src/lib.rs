@@ -51,7 +51,7 @@ pub use doc::{
     LabelContent, LabelPart, Layer, Leader, LineStyle, ListLabel, Note, NoteKind, Object, ObjectWrap, Overlay,
     PageBreak, PageRef, Paragraph, ParagraphStyle, PlaceRef, Placement, Plane, Quote, Reference, Ruby, RubyKind,
     RubyPair, RubyPosition, ScriptColumn, ScriptedBase, Side, SourceSpan, Subtitle, TabAlign, TabStop, TcyPart,
-    TitleItem, TitlePage, TitlePageKind, WrapSide,
+    TextRole, TitleItem, TitlePage, TitlePageKind, WrapSide,
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};

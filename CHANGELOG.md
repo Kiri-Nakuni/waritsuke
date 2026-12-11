@@ -16,8 +16,13 @@
 - 中央の浮動体 `FloatArea::Here`：参照の位置の段に入ればその位置に、入らなければ次の段の天に置く。前に置き待ちの
   浮動体（全面・見開きの浮動体を含む）があれば、それを追い越さない。文書全体最適化では
   天地どちらでもよい浮動体として組み、`Message::HereFloatInCompile` を返す。
+- 単位記号と量記号 `InlineStyle::role`（`TextRole::Unit`・`TextRole::Quantity`）：単位記号は JLReq の cl-25 として
+  組み（前の数字・量記号との間は四分アキ、単位の中では改行せずハイフネーションもしない、横組の単位の中の中点の
+  前後はベタ）、量記号は後ろの後置省略記号との間で改行せず空けない（附属書 C.2 の注 11、E.2 の注 10）。
+  `Rules::break_before_unit`（既定 `true`）を切ると、数字・量記号と単位記号の間で改行しない。
 - 新しいクレート `waritsuke-highlight`：構文の色分け（`Highlighter`）と `Theme` からコードブロックを作る `code_block`。
   feature `tree-sitter` で Tree-sitter の `TreeSitter`。
+- テスト用の記法：`\qty{数}{単位}`・`\unit{単位}`・`\quantity{量記号}`、フロントマターの `unitbreak`。
 - テスト用の記法：`\begin{code}[lang=…, numbers=…, wrap=…, tab=…, jawidth=…, background=…, keep=…, features=…]`、
   `\code{…}`、フロントマターの `codefamily`、`\textstyle{features=+calt -liga}`。
 - 表 `Block::Table`（`Table`・`TableColumn`・`TableRow`・`TableCell`・`Corner`・`TableStyle`・`TableRules`・`TableRule`・
@@ -61,6 +66,8 @@
 
 ### 変更
 
+- 欧文用文字と後置省略記号（cl-13。`°`・`℃` など）の間で改行してよい（附属書 C.2 の注 11。前は一律に改行しなかった）。
+  量記号（`TextRole::Quantity`）の後ろは改行しない。
 - 回り込む浮動体の横の行の行長を、本文の字の大きさの整数倍に切り下げる（余りは浮動体との空きに足す。JLReq
   §4.3.3・§4.3.4）。
 - 文書の終わりで置き待ちの天の浮動体を後ろのページに置くとき、置き待ちの全面・見開きの浮動体を先に置く（ページの

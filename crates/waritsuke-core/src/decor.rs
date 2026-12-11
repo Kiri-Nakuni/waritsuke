@@ -317,6 +317,7 @@ impl<'a> Canvas<'a> {
             notes: &s.notes,
             numbers: &[],
             heading_punctuation: Default::default(),
+            role: crate::TextRole::Plain,
         };
         let source = Paragraph {
             inlines: vec![Inline {

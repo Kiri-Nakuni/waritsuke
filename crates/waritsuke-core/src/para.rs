@@ -462,6 +462,8 @@ pub(crate) struct Ctx<'a> {
     pub numbers: &'a [u32],
     /// 見出しの約物の空き（本文は `Normal`）。
     pub heading_punctuation: crate::HeadingPunctuation,
+    /// 組んでいる要素の欧字の役割（[`InlineStyle::role`]）。
+    pub role: crate::TextRole,
 }
 
 /// 長さを sp にする。`zw`・`zh` は和文の字の大きさ、`em` は欧文の字の大きさ、`ex` は欧文のフォントの
@@ -768,8 +770,19 @@ impl<'b> Builder<'b> {
             fonts: base.fonts.with(ja, latin).with_features(&style.features),
             ja_size: base.ja_size.scale(size),
             latin_size: base.latin_size.scale(size),
+            role: style.role,
             ..base
         };
+    }
+
+    /// 欧文の語 `word` のクラス：役割があればそのクラス、なければ連数字か欧文用文字。
+    fn latin_class(&self, word: &str) -> Class {
+        match self.cx.role {
+            crate::TextRole::Unit => Class::UNIT,
+            crate::TextRole::Quantity => Class::QUANTITY,
+            _ if word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') => Class::GROUPED_NUMERAL,
+            _ => Class::WESTERN,
+        }
     }
 
     /// 要素の字形（`first` から後ろ）を、行送りの方向に `style.raise` だけ動かし、字の大きさと合わせた
@@ -950,15 +963,14 @@ impl<'b> Builder<'b> {
             Direction::Yoko => Placement::Horizontal { baseline_size: self.cx.ja_size },
             Direction::Tate => Placement::Rotated,
         };
-        let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-        let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
+        let class = self.latin_class(word);
         let size = self.cx.latin_size;
         // ハイフネーションの位置で、字形の並びを箱に分ける（合字の中では分けない）。
         // 任意のハイフンのある語は、パターンを使わずにその位置だけで分ける（`hyphenate` によらない）。
         let manual: Vec<usize> = word.match_indices(SHY).map(|(i, _)| i).collect();
         let mut cuts: Vec<usize> = if !manual.is_empty() {
             manual.clone()
-        } else if self.cx.rules.hyphenate {
+        } else if self.cx.rules.hyphenate && self.cx.role == crate::TextRole::Plain {
             hyphenation_points(word)
         } else {
             Vec::new()
@@ -1412,6 +1424,10 @@ impl<'b> Builder<'b> {
             let end = shaped[k..].iter().position(|g| g.cluster != cluster).map_or(shaped.len(), |n| k + n);
             let c = text[cluster as usize..].chars().next().expect("クラスタの先頭の字");
             let mut class = jlreq::relax(c, jlreq::classify(c), cx.rules.kinsoku);
+            // 単位記号の中の中点（`N・m`）は単位記号中の文字：前後はベタ（JLReq §3.1.3）。
+            if class == Class::MIDDLE_DOT && cx.role == crate::TextRole::Unit {
+                class = Class::UNIT;
+            }
             // 割注のすぐ後ろの終わり括弧類は、割注終わり括弧類（JLReq §3.4.2）。全角の箱のまま組む。
             if class == Class::CLOSING && self.after_warichu() {
                 class = Class::WARICHU_CLOSING;
@@ -1959,8 +1975,7 @@ impl<'b> Builder<'b> {
                     };
                     let src = self.source(word, RunRole::Text);
                     let (glyphs, advance) = self.place(&shaped, latin_size, (Sp::ZERO, Sp::ZERO), how, src);
-                    let numeral = word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-                    let class = if numeral { Class::GROUPED_NUMERAL } else { Class::WESTERN };
+                    let class = self.latin_class(word);
                     let unit = Unit {
                         width: advance.half(),
                         glyphs,
@@ -2805,8 +2820,8 @@ impl<'b> Builder<'b> {
         let close_inner = |c: Class| wa(c) || matches!(c, Class::CLOSING | Class::FULL_STOP | Class::COMMA);
         let open_inner = |c: Class| wa(c) || c == Class::OPENING;
         // 空ける処理（行の調整で延ばす）もしない。
-        let bracket_inner = matches!(b.first, ')' | ']' | '}') && lb == Class::WESTERN && close_inner(ra)
-            || matches!(a.last, '(' | '[' | '{') && ra == Class::WESTERN && open_inner(lb);
+        let bracket_inner = matches!(b.first, ')' | ']' | '}') && lb.is_latin_letter() && close_inner(ra)
+            || matches!(a.last, '(' | '[' | '{') && ra.is_latin_letter() && open_inner(lb);
         if bracket_inner {
             spaces_mid.clear();
         }
@@ -2814,7 +2829,7 @@ impl<'b> Builder<'b> {
         // （JLReq §3.7.4 の注）。和欧間と同じく、段階 6 で八分まで詰める。
         if lb == Class::MATH_OPERATOR
             && matches!(ra, Class::HIRAGANA | Class::KATAKANA | Class::IDEOGRAPHIC)
-            && next.is_some_and(|n| matches!(n.left, Class::GROUPED_NUMERAL | Class::WESTERN))
+            && next.is_some_and(|n| n.left == Class::GROUPED_NUMERAL || n.left.is_latin_letter())
         {
             spaces_mid.push(jlreq::Space {
                 amount: 2,
@@ -2862,7 +2877,7 @@ impl<'b> Builder<'b> {
             } else if same_group && a.unit.warichu.is_none() {
                 a.group_breakable
             } else {
-                jlreq::can_break(ca, cb, level)
+                jlreq::can_break(ca, cb, level) && (cx.rules.break_before_unit || !jlreq::before_unit(ra, lb))
             }
             && (end_spaces.is_some() || jlreq::allowed_by_level(ca, level))
             && (head_spaces.is_some() || jlreq::allowed_by_level(cb, level));
@@ -2913,7 +2928,7 @@ fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp, before: bool) -> S
         Class::INSEPARABLE | Class::MIDDLE_DOT | Class::IDEOGRAPHIC_SPACE => rs,
         // 前の始め括弧・後ろの終わり括弧類は字面に、後ろの始め括弧・前の終わり括弧類はその二分の空きに。
         Class::OPENING | Class::CLOSING | Class::FULL_STOP | Class::COMMA => rs,
-        Class::WESTERN | Class::GROUPED_NUMERAL => rs.half(),
+        Class::WESTERN | Class::QUANTITY | Class::UNIT | Class::GROUPED_NUMERAL => rs.half(),
         _ => Sp::ZERO,
     }
 }
