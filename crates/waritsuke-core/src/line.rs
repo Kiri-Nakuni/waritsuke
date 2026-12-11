@@ -580,6 +580,23 @@ pub(crate) fn forced_ends(p: &Para) -> Vec<usize> {
     (0..n).filter(|&k| k + 1 == n || p.seams.get(k).is_some_and(|s| s.forced)).collect()
 }
 
+/// 段落を強制改行だけで分けて組んだ行ごとの、字 `c` の前と後ろの長さ（`c` がない行、`c` が `None` なら全体が前）。
+/// 表の字の位置・数値でそろえる列の幅を決める（そろえたときに要る長さは、前の最大と後ろの最大の和）。
+pub(crate) fn aligned_segments(p: &Para, c: Option<char>) -> Vec<(Sp, Sp)> {
+    if p.units.is_empty() {
+        return Vec::new();
+    }
+    let measure = widest_segment(p, |seam| seam.forced);
+    set_lines(p, &forced_ends(p), measure)
+        .iter()
+        .map(|set| {
+            let w = set_width(p, set);
+            let o = c.and_then(|c| char_position(p, set, c)).unwrap_or(w);
+            (o, w - o)
+        })
+        .collect()
+}
+
 /// 確定した行 `set` の、行頭から最後の字の終わりまでの長さ。
 pub(crate) fn set_width(p: &Para, set: &SetLine) -> Sp {
     set.positions.last().map_or(Sp::ZERO, |&x| x + p.units[set.last].width)

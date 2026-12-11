@@ -226,6 +226,12 @@ pub(crate) fn quote(code: &CodeBlock, fonts: &Fonts<'_>) -> Quote {
                 style.features.splice(0..0, st.features.iter().copied());
                 inlines.push(Inline { kind: InlineKind::Text(out), source: x.source, style });
             }
+            // 字のない行（空行）も、コードの一行分を取る：空白を一つ置く（空の段落は行を作らない）。
+            if col == 0 && label_cols == 0 {
+                let mut style = InlineStyle { family: st.family.clone(), ..InlineStyle::default() };
+                style.features.splice(0..0, st.features.iter().copied());
+                inlines.push(Inline { kind: InlineKind::Text(" ".into()), source: Default::default(), style });
+            }
             let hang = label_cols + if st.wrap { lead.unwrap_or(0) } else { 0 };
             Paragraph {
                 inlines,

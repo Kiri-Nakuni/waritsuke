@@ -110,24 +110,40 @@ pub(super) fn table(
 
 const BEGIN: &str = "\\begin{table}";
 const END: &str = "\\end{table}";
+const CODE_BEGIN: &str = "\\begin{code}";
+const CODE_END: &str = "\\end{code}";
 
-/// `src[from..]` の、入れ子の `\begin{table}` と組にして残る最初の `\end{table}` の位置。
+/// `src[from..]` の、入れ子の `\begin{table}` と組にして残る最初の `\end{table}` の位置。コードブロックの中身は
+/// 読み飛ばす（[`split`] と同じ）。
 fn matching_end(src: &str, from: usize) -> Option<usize> {
     let (mut depth, mut i) = (0usize, from);
-    loop {
-        let end = i + src[i..].find(END)?;
-        match src[i..end].find(BEGIN) {
-            Some(k) => {
-                depth += 1;
-                i += k + BEGIN.len();
+    let bytes = src.as_bytes();
+    while i < src.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let rest = &src[i..];
+        if rest.starts_with(CODE_BEGIN) {
+            i += rest.find(CODE_END)? + CODE_END.len();
+        } else if rest.starts_with(BEGIN) {
+            depth += 1;
+            i += BEGIN.len();
+        } else if rest.starts_with(END) {
+            if depth == 0 {
+                return Some(i);
             }
-            None if depth == 0 => return Some(end),
-            None => {
-                depth -= 1;
-                i = end + END.len();
+            depth -= 1;
+            i += END.len();
+        } else {
+            // エスケープ・命令の名前の一字目を飛ばす。
+            i += 1;
+            if i < src.len() {
+                i += src[i..].chars().next().map_or(1, char::len_utf8);
             }
         }
     }
+    None
 }
 
 /// 区切りの種類。
@@ -145,8 +161,8 @@ fn split(src: &str, from: usize, to: usize, sep: Sep) -> impl Iterator<Item = (u
     let bytes = src.as_bytes();
     while i < to {
         match bytes[i] {
-            b'\\' if src[i..to].starts_with("\\begin{code}") => {
-                i = src[i..to].find("\\end{code}").map_or(to, |k| i + k + "\\end{code}".len());
+            b'\\' if src[i..to].starts_with(CODE_BEGIN) => {
+                i = src[i..to].find(CODE_END).map_or(to, |k| i + k + CODE_END.len());
                 continue;
             }
             b'\\' if src[i..to].starts_with(BEGIN) => {

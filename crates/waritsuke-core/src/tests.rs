@@ -5474,7 +5474,7 @@ fn special_spans() {
             })
             .collect()
     };
-    assert!(glyphs(&plain).iter().any(|p| !p.is_empty()), "PROBE: 字がない");
+    assert!(glyphs(&plain).iter().any(|p| !p.is_empty()), "字がない");
     assert_eq!(glyphs(&plain), glyphs(&l));
     assert!(plain.specials.is_empty());
     // 3. 入れ子と交差・範囲外。
@@ -5550,7 +5550,7 @@ fn background_fill() {
             .flat_map(|r| r.glyphs.iter().map(|g| (g.id, g.x, g.y)))
             .collect()
     };
-    assert!(!glyphs_of(&plain).is_empty(), "PROBE");
+    assert!(!glyphs_of(&plain).is_empty(), "字がない");
     assert_eq!(glyphs_of(&plain), glyphs_of(&l));
     // 続く二つの要素は一つの矩形にまとまり、字より前（下）に置く。
     let rules: Vec<(usize, &crate::RuleItem)> = items
@@ -5593,7 +5593,7 @@ fn page_color() {
         spans: Vec::new(),
     };
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
-    assert_eq!(l.pages.len(), 4, "PROBE: ページなしのモードの区画はブロックごと");
+    assert_eq!(l.pages.len(), 4, "ページなしのモードの区画はブロックごと");
     let colors: Vec<Option<&Color>> =
         l.pages.iter().map(|pg| pg.color.map(|c| &l.colors[c.color.0 as usize].canon)).collect();
     assert_eq!(colors, vec![Some(&Color::Gray(Scaled(32768))), Some(&red), Some(&red), None]);
@@ -5711,7 +5711,7 @@ fn code_block() {
     let runs: Vec<&crate::GlyphRun> =
         items.iter().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None }).collect();
     let texts: Vec<&str> = runs.iter().map(|r| r.text.trim_start_matches('\n')).collect();
-    assert!(texts.iter().any(|t| t.contains("後")), "PROBE: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("後")), "{texts:?}");
     // タブは 4 字の位置まで空白にし、行番号は桁をそろえる。
     assert!(texts.contains(&" 9     x"), "{texts:?}");
     // 長い行は折り返し、続きの行は行頭の空白（4 字）と行番号の分だけ下げる。
@@ -5781,7 +5781,7 @@ fn here_float() {
             })
         })
     };
-    let (pa, ra) = rect_of(&l, "a.png").expect("PROBE: a");
+    let (pa, ra) = rect_of(&l, "a.png").expect("a.png がない");
     let (pb, rb) = rect_of(&l, "b.png").expect("b");
     let (_, _, ya, ..) = glyph_of(&l, "あ");
     let (pi, _, yi, ..) = glyph_of(&l, "い");
@@ -6092,4 +6092,256 @@ fn table_nested() {
     });
     let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
     assert!(l.diagnostics.iter().any(|d| d.message == crate::Message::NestedTableDirection));
+}
+
+/// 回り込む浮動体の表は、本文が避ける側（行末の側）に寄せる。
+#[test]
+fn table_wrap_float_goes_to_wrap_side() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let mut doc = table_doc(s, &["甲", "乙"], &[&["一", "二"]], |t| {
+        t.placement = crate::TablePlacement::Float(crate::Float {
+            area: crate::FloatArea::Top,
+            wrap: Some(crate::WrapSide::Right),
+            ..crate::Float::default()
+        });
+    });
+    doc.blocks.push(Block::Paragraph(para_of(vec![text(&"本".repeat(1500))])));
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let page = (0..l.pages.len()).find(|&p| !rules_of(&l, p).is_empty()).expect("罫");
+    let measure = Sp(300 * 65536);
+    let rules = rules_of(&l, page);
+    let left = rules.iter().map(|r| r.x).min().expect("罫");
+    let right = rules.iter().map(|r| r.x + r.width).max().expect("罫");
+    let runs: Vec<&crate::GlyphRun> = l.pages[page]
+        .all_items()
+        .filter_map(|i| match i {
+            crate::DisplayItem::Glyphs(r) if r.text.contains('本') => Some(r),
+            _ => None,
+        })
+        .collect();
+    let x0 = runs.iter().filter_map(|r| r.glyphs.first().map(|g| g.x)).min().expect("本文");
+    assert_eq!(right, x0 + measure, "行末にそろえる");
+    // 回り込む行は表の手前で終わる。
+    let ends: Vec<Sp> = runs.iter().filter_map(|r| r.glyphs.iter().map(|g| g.x).max()).collect();
+    assert!(ends.iter().any(|&e| e < left), "{ends:?} {left:?}");
+}
+
+/// 空の段にも入らない表の部分は、そのまま置いて診断を返す。
+#[test]
+fn table_taller_than_column_is_reported() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 4);
+    // 8 行の段落のこまの行は、4 行の段に入らない。
+    let doc = table_doc(s, &["見出"], &[&["一"]], |t| {
+        t.body[0][0].cells[0] =
+            crate::TableCell::new((0..8).map(|_| Block::Paragraph(para_of(vec![text("一")]))).collect());
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(
+        l.diagnostics
+            .iter()
+            .any(|d| matches!(d.message, crate::Message::TableTooTall { overflow } if overflow > Sp::ZERO)),
+        "{:?}",
+        l.diagnostics
+    );
+}
+
+/// 別の段に分けた後ろの部分の先頭の罫（表の前の罫に替えたもの）が太くても、こまの字に重ならない。
+#[test]
+fn table_split_top_rule_keeps_clear_of_cells() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 6);
+    let rows: Vec<Vec<String>> = (0..12).map(|k| vec![if k == 11 { "終".into() } else { format!("行{k}") }]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|s| s.as_str()).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
+    let thick = Sp(12 * 65536);
+    let doc = table_doc(s, &["見出"], &rows, |t| {
+        t.head.clear();
+        let body = std::mem::take(&mut t.body).concat();
+        t.body = body.into_iter().map(|r| vec![r]).collect();
+        t.style.rules.before = crate::TableRule::new(crate::RuleWeight::Width(crate::Length::Abs(thick)), None);
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let (p_last, ..) = glyph_of(&l, "終");
+    assert!(p_last >= 1);
+    for page in 1..=p_last {
+        let top = rules_of(&l, page).into_iter().min_by_key(|r| r.y).expect("罫");
+        assert_eq!(top.height, thick);
+        let first = l.pages[page]
+            .all_items()
+            .filter_map(|i| match i {
+                crate::DisplayItem::Glyphs(r) if r.text.contains('行') || r.text.contains('終') => {
+                    r.glyphs.iter().map(|g| g.y - r.size.scale(Scaled(65536 * 88 / 100))).min()
+                }
+                _ => None,
+            })
+            .min()
+            .expect("字");
+        assert!(top.y + top.height <= first, "{page}: {top:?} {first:?}");
+    }
+}
+
+/// 小数点でそろえた列は、そろえた後の全体（小数点の前の最大と後ろの最大）が入る幅にする。
+#[test]
+fn table_char_align_widens_column() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["値"], &[&["123456.1"], &["1.123456"]], |t| {
+        t.columns[0].align = crate::CellAlign::Char('.');
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let rules = rules_of(&l, 0);
+    let (left, right) = (rules.iter().map(|r| r.x).min().unwrap(), rules.iter().map(|r| r.x + r.width).max().unwrap());
+    for t in ["123456.1", "1.123456"] {
+        let r = l.pages[0]
+            .all_items()
+            .find_map(|i| match i {
+                crate::DisplayItem::Glyphs(r) if r.text.contains(t) => Some(r),
+                _ => None,
+            })
+            .expect(t);
+        let (first, last) = (r.glyphs.first().unwrap().x, r.glyphs.last().unwrap().x + r.size.half());
+        assert!(left < first && last <= right, "{t}: {left:?} {first:?} {last:?} {right:?}");
+    }
+}
+
+/// こまの中の図版のキャプションは、こまの段落として図版と一緒に置く。
+#[test]
+fn table_cell_object_caption() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["甲"], &[&["一"]], |t| {
+        let object = crate::BlockObject {
+            caption: Some(crate::Caption::new(para_of(vec![text("説明")]))),
+            object: crate::Object { key: "c.png".into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(2),
+            length: Some(crate::Length::Abs(Sp(40 * 65536))),
+            align: crate::Align::Start,
+            float: None,
+        };
+        t.body[0][0].cells[0] = crate::TableCell::new(vec![Block::Object(object)]);
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let rect = l.pages[0]
+        .all_items()
+        .find_map(|i| if let crate::DisplayItem::Object(o) = i { Some(o.rect) } else { None })
+        .expect("図版");
+    let (_, _, y, ..) = glyph_of(&l, "説");
+    let (_, _, y_after, ..) = glyph_of(&l, "後");
+    assert!(rect.y + rect.height < y && y < y_after, "{rect:?} {y:?}");
+}
+
+/// 行の合成が本体のまとまりをまたげば、まとまりの終わりで切って診断を返す。
+#[test]
+fn table_span_across_groups_is_reported() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 30);
+    paged(&mut s, Direction::Yoko, 20);
+    let doc = table_doc(s, &["甲", "乙"], &[&["一", "二"], &["三", "四"]], |t| {
+        let body = std::mem::take(&mut t.body).concat();
+        t.body = body.into_iter().map(|r| vec![r]).collect();
+        t.body[0][0].cells[0].row_span = 2;
+    });
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(
+        l.diagnostics.iter().any(|d| d.message == crate::Message::TableSpanClipped { count: 1 }),
+        "{:?}",
+        l.diagnostics
+    );
+}
+
+/// 行番号のないコードブロックの空行も、コードの一行分を取る。
+#[test]
+fn code_block_blank_line() {
+    use crate::{CodeBlock, CodeLine, CodeStyle};
+    let Some(f) = fonts() else { return };
+    let layout = |lines: Vec<CodeLine>| {
+        let doc = Document {
+            settings: settings(f.clone(), Direction::Yoko, 20),
+            counters: vec![],
+            blocks: vec![Block::Code(CodeBlock::new(lines, None, CodeStyle::default()))],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        glyph_of(&l, "b").2 - glyph_of(&l, "a").2
+    };
+    let tight = layout(vec![CodeLine::text("alpha"), CodeLine::text("beta")]);
+    let blank = layout(vec![CodeLine::text("alpha"), CodeLine::text(""), CodeLine::text("beta")]);
+    assert!(tight > Sp::ZERO);
+    assert_eq!(blank, tight + tight);
+}
+
+/// 本文の中の浮動体は、前に置き待ちの全面の浮動体を追い越さない。
+#[test]
+fn here_float_waits_for_page_float() {
+    use crate::display::DisplayItem;
+    use crate::{Align, BlockObject, Float, FloatArea};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 10);
+    paged(&mut s, Direction::Yoko, 8);
+    let figure = |key: &str, area| {
+        Block::Object(BlockObject {
+            caption: None,
+            object: crate::Object { key: key.into(), ..Default::default() },
+            lines: crate::BlockLines::Lines(2),
+            length: None,
+            align: Align::Center,
+            float: Some(Float { area, ..Float::default() }),
+        })
+    };
+    let para = |t: &str| Block::Paragraph(para_of(vec![text(t)]));
+    let blocks =
+        vec![para("あ"), figure("p.png", FloatArea::Page), para("い"), figure("h.png", FloatArea::Here), para("う")];
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let page_of = |key: &str| {
+        l.pages
+            .iter()
+            .position(|p| p.all_items().any(|i| matches!(i, DisplayItem::Object(o) if o.key == key)))
+            .expect(key)
+    };
+    assert!(page_of("p.png") < page_of("h.png"), "{} {}", page_of("p.png"), page_of("h.png"));
+}
+
+/// 回り込む行の行長は本文の字の大きさの整数倍にする（余りは図版との空き）：行長 200 pt、図版 65 pt と空き 10 pt
+/// なら 120 pt（12 字）で、字間を空けない。
+#[test]
+fn wrap_line_length_is_whole_characters() {
+    use crate::{Align, BlockObject, Float, FloatArea, WrapSide};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 20);
+    let figure = Block::Object(BlockObject {
+        caption: None,
+        object: crate::Object { key: "w.png".into(), ..Default::default() },
+        lines: crate::BlockLines::Lines(3),
+        length: Some(crate::Length::Abs(Sp(65 * 65536))),
+        align: Align::Start,
+        float: Some(Float { area: FloatArea::Top, wrap: Some(WrapSide::Right), ..Float::default() }),
+    });
+    let blocks = vec![figure, Block::Paragraph(para_of(vec![text(&"本".repeat(100))]))];
+    let doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+    let lines: Vec<Vec<Sp>> = l.pages[0]
+        .all_items()
+        .filter_map(|i| match i {
+            crate::DisplayItem::Glyphs(r) if r.text.contains('本') => Some(r.glyphs.iter().map(|g| g.x).collect()),
+            _ => None,
+        })
+        .collect();
+    let short = lines.iter().find(|xs| xs.len() == 12).expect("回り込む行");
+    assert!(short.windows(2).all(|w| w[1] - w[0] == Sp(10 * 65536)), "{short:?}");
 }

@@ -485,7 +485,17 @@ impl<'a> Sequence<'a> {
                             blocks.push(CellBlock::Para(i));
                         }
                     }
-                    Block::Object(o) if o.float.is_none() => blocks.push(CellBlock::Object(o)),
+                    // キャプションは、こまの段落として図版の前か後ろに置く（こまの行長で組む）。
+                    Block::Object(o) if o.float.is_none() => {
+                        let caption = o.caption.as_ref().map(|c| (c.side, add(&mut self.sources, &c.paragraph, cell)));
+                        if let Some((crate::CaptionSide::Before, i)) = caption {
+                            blocks.push(CellBlock::Para(i));
+                        }
+                        blocks.push(CellBlock::Object(o));
+                        if let Some((crate::CaptionSide::After, i)) = caption {
+                            blocks.push(CellBlock::Para(i));
+                        }
+                    }
                     Block::Table(inner) => {
                         if let Some(p) = prep.nested(inner) {
                             blocks.push(CellBlock::Table(self.table_seq(inner, p, root, direction)));

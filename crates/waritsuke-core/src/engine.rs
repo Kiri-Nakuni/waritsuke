@@ -612,6 +612,7 @@ impl Cx<'_> {
             target: None,
             head: Sp::ZERO,
             head_verso: false,
+            split_top: Sp::ZERO,
         }
     }
 

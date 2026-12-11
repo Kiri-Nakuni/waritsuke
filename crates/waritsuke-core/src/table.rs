@@ -93,11 +93,13 @@ impl TableRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TableCell {
-    /// 中身：段落、引用、コードブロック、その場に置くブロックの外部オブジェクト、入れ子の表。ほかのブロックは
+    /// 中身：段落、引用、コードブロック、その場に置くブロックの外部オブジェクト（キャプションは、こまの行長で組む
+    /// 段落として図版の前か後ろに置く）、入れ子の表。ほかのブロックは
     /// 無視して診断を返す。入れ子の表は、こまの組方向で、分けない一つの箱として組む（こまと組方向の違う表と、
     /// 表と組方向の違うこまの中の表は置かない）。中身の注は、表の注に送る（表ごとに 1 から番号を振る）。
     pub blocks: Vec<Block>,
-    /// 列の合成（字詰め方向にいくつの列にわたるか）と行の合成。1 以上。
+    /// 列の合成（字詰め方向にいくつの列にわたるか）と行の合成。1 以上。行の合成はヘッダー・本体のまとまり・
+    /// フッターの区分をまたげない（区分の終わりで切って診断を返す）。
     pub col_span: u32,
     pub row_span: u32,
     /// そろえ（`None` は列の既定）。
@@ -422,6 +424,8 @@ pub(crate) struct Grid<'t> {
     pub columns: usize,
     /// 列の数を超えて捨てたこまの数。
     pub dropped: usize,
+    /// 行の合成を、区分（ヘッダー・本体のまとまり・フッター）の終わりで切ったこまの数。
+    pub clipped: usize,
 }
 
 impl<'t> Grid<'t> {
@@ -440,7 +444,7 @@ impl<'t> Grid<'t> {
         // 行の合成で埋まった列：列ごとの、埋まっている最後の行の次。
         let mut filled = vec![0usize; columns];
         let mut cells = Vec::new();
-        let mut dropped = 0;
+        let (mut dropped, mut clipped) = (0, 0);
         for (r, (_, row)) in t.rows().enumerate() {
             let mut col = 0;
             for cell in &row.cells {
@@ -461,6 +465,9 @@ impl<'t> Grid<'t> {
                 while rows < cell.row_span.max(1) as usize && r + rows < n_rows && parts[r + rows] == parts[r] {
                     rows += 1;
                 }
+                if rows < cell.row_span.max(1) as usize && r + rows < n_rows {
+                    clipped += 1;
+                }
                 for f in &mut filled[col..col + cols] {
                     *f = r + rows;
                 }
@@ -468,7 +475,7 @@ impl<'t> Grid<'t> {
                 col += cols;
             }
         }
-        Grid { cells, parts, columns, dropped }
+        Grid { cells, parts, columns, dropped, clipped }
     }
 }
 

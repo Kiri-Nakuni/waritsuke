@@ -1452,6 +1452,15 @@ fn table() {
     let Block::Table(inner) = &t.body[0][0].cells[1].blocks[0] else { panic!() };
     assert_eq!((inner.head.len(), inner.body[0].len(), inner.body[0][0].cells.len()), (0, 1, 2));
     assert!(matches!(&d.blocks[1], Block::Paragraph(_)));
+    // こまの中のコードブロックの `\end{table}` は、表の終わりにしない。
+    let d = doc(&format!(
+        "{FRONT}\\begin{{table}}\n\
+         a & \\cell{{\\begin{{code}}\nx = \"\\end{{table}}\";\n\\end{{code}}}} \\\\\n\
+         \\end{{table}}\n\n後ろ"
+    ));
+    let Block::Table(t) = &d.blocks[0] else { panic!("{:?}", d.blocks[0]) };
+    assert!(matches!(&t.head[0].cells[1].blocks[..], [Block::Code(_)]), "{:?}", t.head[0].cells[1].blocks);
+    assert!(matches!(&d.blocks[1], Block::Paragraph(_)));
     assert!(!body_err("\\begin{table}\na & b\n").is_empty());
     assert!(!body_err("\\begin{table}[cols=q]\na\n\\end{table}").is_empty());
     assert!(!body_err("\\begin{table}\n\\cell[cols=0]{a}\n\\end{table}").is_empty());

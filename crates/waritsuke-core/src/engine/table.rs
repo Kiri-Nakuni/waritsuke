@@ -92,6 +92,9 @@ impl<'d> TablePrep<'d> {
         if grid.dropped > 0 {
             report(diagnostics, crate::Message::TableCellsDropped { count: grid.dropped });
         }
+        if grid.clipped > 0 {
+            report(diagnostics, crate::Message::TableSpanClipped { count: grid.clipped });
+        }
         let mut codes = HashMap::new();
         let mut nested = HashMap::new();
         for g in &grid.cells {
@@ -127,6 +130,7 @@ impl<'d> TablePrep<'d> {
                 match b {
                     Block::Paragraph(p) => out.push(p),
                     Block::Quote(q) => out.extend(&q.paragraphs),
+                    Block::Object(o) if o.float.is_none() => out.extend(o.caption.iter().map(|c| &c.paragraph)),
                     Block::Table(inner) => {
                         if let Some(p) = self.nested(inner) {
                             p.owners(inner, out);
@@ -508,6 +512,32 @@ impl Needs {
                 nat[g.col] = nat[g.col].max(a + pads);
                 min[g.col] = min[g.col].max(b + pads);
             }
+        }
+        // 字の位置・数値でそろえる列：そろえた行の全体（前の最大と後ろの最大の和）が入る幅（[`TableLayout::new`] と同じ
+        // 行を対象にする）。
+        for j in (0..n).filter(|&j| flexible(j)) {
+            let (mut before, mut after) = (Sp::ZERO, Sp::ZERO);
+            for (g, cs) in grid.cells.iter().zip(&ts.cells) {
+                if g.col != j || g.cols != 1 || cs.direction != ts.direction {
+                    continue;
+                }
+                let target = match g.align(t) {
+                    crate::CellAlign::Char(c) => Some(c),
+                    crate::CellAlign::Figures => None,
+                    _ => continue,
+                };
+                for b in &cs.blocks {
+                    if let CellBlock::Para(i) = b {
+                        for (o, rest) in line::aligned_segments(paras[*i], target) {
+                            before = before.max(o);
+                            after = after.max(rest);
+                        }
+                    }
+                }
+            }
+            let want = before + after + pads;
+            nat[j] = nat[j].max(want);
+            min[j] = min[j].max(want);
         }
         // 列を合成したこま：合成した列の幅（間の罫を含む）で足りなければ、足りない分を列に等しく分ける。
         for (g, &(a, b)) in grid.cells.iter().zip(&needs).filter(|(g, _)| g.cols > 1) {
@@ -1027,6 +1057,18 @@ impl<'a> TableLayout<'a> {
         extent
     }
 
+    /// 分けた後ろの部分の先頭の罫を `line` に替えたとき、行 `row` の前の罫より太くなる分（こまをその分下げる）。
+    fn top_extra(&self, row: usize, line: &[Option<TableRule>]) -> Sp {
+        let m = &self.cols.m;
+        let thick = line.iter().flatten().map(|r| m.thickness(r)).max().unwrap_or(Sp::ZERO);
+        (thick - self.cols.rules.hthick[row]).max(Sp::ZERO)
+    }
+
+    /// 別の段に分けた後ろの部分の先頭に引く、表の前の罫（見える罫）。
+    fn before_line(&self, t: &crate::Table) -> Vec<Option<TableRule>> {
+        vec![Some(t.style.rules.before.clone()); self.cols.edges.len() - 1]
+    }
+
     /// 繰り返すヘッダー行の大きさ。
     fn head_extent(&self) -> Sp {
         self.lines[self.head] - self.lines[0]
@@ -1069,15 +1111,32 @@ impl<'a> TableLayout<'a> {
         let body = cx.body();
         let (inline, _) = self.box_size(ts, s.direction);
         let head = if self.head > 0 { self.head_extent() } else { Sp::ZERO };
+        let before_line = self.before_line(t);
         parts
             .into_iter()
             .map(|part| {
                 let extent = if same { self.part_extent(ts, &part) } else { self.box_size(ts, s.direction).1 };
+                // 空の段にも入らない部分は、そのまま置く（版面から出る）ので知らせる。後ろの部分は、段の先頭で繰り返す
+                // ヘッダー行の分も含める。
+                let tallest = extent + if part.first { Sp::ZERO } else { head };
+                let overflow = tallest - geometry.capacity();
+                if geometry.is_paged() && overflow > Sp::ZERO {
+                    diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::Overfull,
+                        source: SourceSpan::default(),
+                        message: crate::Message::TableTooTall { overflow },
+                    });
+                }
                 let piece = Piece {
                     extent,
                     gap: if part.first { geometry.leading() } else { Sp::ZERO },
                     on_grid: false,
-                    head: if part.first { Sp::ZERO } else { head },
+                    head: if part.first || head == Sp::ZERO {
+                        Sp::ZERO
+                    } else {
+                        head + self.top_extra(part.rows.start, &self.cols.rules.h[self.head])
+                    },
+                    split_top: if part.first { Sp::ZERO } else { self.top_extra(part.rows.start, &before_line) },
                     head_verso: s.direction == Direction::Tate && !t.style.repeat_head_always,
                     float: float.map(|f| crate::page::FloatSpec {
                         area: match (f.area, mode) {
@@ -1154,7 +1213,15 @@ impl<'a> TableLayout<'a> {
             _ => geometry.measure(),
         };
         let (length, _) = self.box_size(&seqs[self.seq], cx.s.direction);
-        let inline = (measure - length).half().max(Sp::ZERO);
+        // 回り込む表は、本文が避ける側（図版と同じ側）に寄せる。そうでなければ中央に置く。
+        let inline = match piece.float.filter(|f| f.wraps(cx.s.direction)) {
+            Some(f) => {
+                let at_start = start + piece.extent.half() <= geometry.capacity().half();
+                if geometry.wrap_sides(&f, page, at_start).1 { Sp::ZERO } else { measure - length }
+            }
+            None => (measure - length).half(),
+        }
+        .max(Sp::ZERO);
         let rect = geometry.area(page, column, start, piece.extent, inline, length);
         self.draw(cx, seqs, emit, part, (page, rect), flags, items);
     }
@@ -1204,16 +1271,18 @@ impl<'a> TableLayout<'a> {
             self.emit_rules(&frame, (grid_u, v - self.lines[0]), 0..self.head, None, false, emit, items);
             v += self.head_extent();
         }
-        let shift = v - self.lines[part.rows.start];
-        self.emit_rows(cx, seqs, emit, &frame, (grid_u, shift), part.rows.clone(), page, items);
         // 前の部分の罫：ヘッダー行を繰り返したなら、ヘッダー行の後ろの罫。別の段に分けたなら、表の前の罫（見える罫）。
+        // 替えた罫が太ければ、その分こまを下げる（割り付けでも [`TableLayout::top_extra`] の分を取っている）。
         let top = if repeat {
             Some(rules.h[self.head].clone())
         } else if split_top {
-            Some(vec![Some(t.style.rules.before.clone()); self.cols.edges.len() - 1])
+            Some(self.before_line(t))
         } else {
             None
         };
+        let extra = top.as_ref().map_or(Sp::ZERO, |line| self.top_extra(part.rows.start, line));
+        let shift = v + extra - self.lines[part.rows.start];
+        self.emit_rows(cx, seqs, emit, &frame, (grid_u, shift), part.rows.clone(), page, items);
         self.emit_rules(&frame, (grid_u, shift), part.rows.clone(), top, part.last, emit, items);
         v = shift + self.lines[part.rows.end];
         if part.last {
@@ -1382,6 +1451,8 @@ impl<'a> TableLayout<'a> {
                 if thick <= Sp::ZERO {
                     continue;
                 }
+                // 替えた先頭の罫は、こまの手前に接するように引く（太い罫の分は、こまを下げてある）。
+                let v = if top.is_some() && k == rows.start { v + rules.hthick[k] - thick } else { v };
                 let (u0, u1) = (du + edges[c], du + edges[c + 1] + rules.vthick[c + 1]);
                 emit.rule(frame.rect(u0, v, u1, v + thick), rule.fill.as_ref(), items);
             }
