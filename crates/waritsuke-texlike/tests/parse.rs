@@ -1627,3 +1627,35 @@ fn nested_blocks() {
     assert!(!body_err("\\separator[lines=0]").is_empty());
     assert!(!body_err("\\begin{framed}a\\end{quote}").is_empty());
 }
+
+/// 定義リスト（`description`）と `\url`：見出し語は太字で段落の先頭に置き、後ろに `gap` の空き。項目の最初の段落は
+/// 一行目を `width` だけ出し、続く段落は `width` だけ下げる。`\url` は URL の役割の字を、リンクの構造の節で包む。
+#[test]
+fn description_and_url() {
+    use waritsuke_core::{FontWeight, Special, SpecialRole, TextRole};
+    let blocks = |text: &str| doc(&format!("{FRONT}{text}")).blocks;
+    let b = blocks("\\begin{description}[width=3zw, gap=1zw]\\item[語] 説明\n\n続き\\end{description}");
+    let p = paragraph(&b[0]).expect("段落");
+    assert_eq!(p.inlines[0].kind, t("語"));
+    assert_eq!(p.inlines[0].style.weight, FontWeight::BOLD);
+    assert_eq!(p.inlines[1].kind, InlineKind::Kern(Length::Zw(Scaled(65536))));
+    assert_eq!(p.inlines[2].kind, t("説明"));
+    assert_eq!(p.inlines[2].style.weight, FontWeight(400));
+    assert_eq!(
+        (p.style.start_indent, p.style.first_indent),
+        (Length::Zw(Scaled(3 * 65536)), Some(Length::Zw(Scaled(-3 * 65536))))
+    );
+    let q = paragraph(&b[1]).expect("段落");
+    assert_eq!((q.style.start_indent, q.style.first_indent), (Length::Zw(Scaled(3 * 65536)), None));
+    assert!(!body_err("\\begin{description}\\item 語\\end{description}").is_empty(), "見出し語がない");
+
+    let b = blocks("見よ \\url{https://example.org/a_%b#c} 。");
+    let p = paragraph(&b[0]).expect("段落");
+    let k = p.inlines.iter().position(|i| i.kind == t("https://example.org/a_%b#c")).expect("URL の字");
+    assert_eq!(p.inlines[k].style.role, TextRole::Url);
+    assert_eq!(p.spans.len(), 1);
+    assert_eq!(
+        (p.spans[0].range.clone(), &p.spans[0].special),
+        (k..k + 1, &Special::new(SpecialRole::Link, String::from("https://example.org/a_%b#c")))
+    );
+}

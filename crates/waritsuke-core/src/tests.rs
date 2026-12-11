@@ -6613,3 +6613,21 @@ fn framed_table_split_keeps_rows_apart() {
     let (lo, hi) = (pitches.iter().min().unwrap(), pitches.iter().max().unwrap());
     assert!(*hi - *lo <= Sp(65536), "行が重なる：{pitches:?}");
 }
+
+/// URL（`TextRole::Url`）：ハイフネーションをせず、The Chicago Manual of Style の位置（`//` の後ろ、`.`・`-`・`/`・
+/// `_`・`?` の前、`=`・`&` の前後）で、ハイフンを足さずに分ける。
+#[test]
+fn url_breaks() {
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 9);
+    s.rules.indent = Length::Abs(Sp::ZERO);
+    let mut url = text("https://www.ex-ample.org/a_b?x=1&y=2");
+    url.style.role = crate::TextRole::Url;
+    let para = build(&s, &para_of(vec![url]));
+    // https:// | www | .ex | -ample | .org | /a | _b | ?x | = | 1 | & | y | = | 2
+    assert_eq!(para.units.len(), 14);
+    assert!(para.seams.iter().all(|s| !s.hyphen && s.breakable), "ハイフンを足さない");
+    // ふつうの字なら、語の中のハイフンの後ろとハイフネーションの位置でしか分けない。
+    let plain = build(&s, &para_of(vec![text("https://www.ex-ample.org/a_b?x=1&y=2")]));
+    assert!(plain.units.len() < 14);
+}

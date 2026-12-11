@@ -377,7 +377,7 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             if theorem::environment(sc, b, &env, name == "end", at)? {
                 return Ok(());
             }
-            if env == "itemize" || env == "enumerate" {
+            if env == "itemize" || env == "enumerate" || env == "description" {
                 if name == "end" {
                     if b.lists.last().is_none_or(|l| l.env != env) {
                         return Err(ParseError::new(
@@ -657,10 +657,15 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.push_inline(InlineKind::LineBreak, span(at, sc.pos), None, None);
             Ok(())
         }
+        "item" if b.lists.last().is_some_and(|l| l.is_description()) => description_item(sc, b, at, errors),
         "item" => {
             let opts = item_label(sc)?;
             let Some(level) = b.lists.last_mut() else {
-                return Err(ParseError::new(at, sc.pos, "`\\item` は `itemize`・`enumerate` の中に書く"));
+                return Err(ParseError::new(
+                    at,
+                    sc.pos,
+                    "`\\item` は `itemize`・`enumerate`・`description` の中に書く",
+                ));
             };
             let label = level.label(opts, span(at, sc.pos));
             b.end_paragraph();
@@ -914,6 +919,24 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let (first, last) = (text.chars().next(), text.chars().last());
             b.push_inline(InlineKind::Text(text), span(from, to), first, last);
             b.inline_style = outer;
+            Ok(())
+        }
+        "url" => {
+            // 中身はそのまま字にし（命令を解釈しない）、URL の規則で改行する。リンクの構造の節（鍵は中身）で包む。
+            let (from, to) = balanced_arg(sc)?;
+            let text = sc.src[from..to].trim().to_owned();
+            if text.is_empty() {
+                return Err(ParseError::new(at, sc.pos, "`\\url` の中身が空"));
+            }
+            let style =
+                b.inline_style.then(&StyleDelta::role(TextRole::Url)).map_err(|m| ParseError::new(at, sc.pos, m))?;
+            let outer = std::mem::replace(&mut b.inline_style, style);
+            let (first, last) = (text.chars().next(), text.chars().last());
+            let special = Special::new(SpecialRole::Link, text.clone());
+            b.push_inline(InlineKind::Text(text), span(from, to), first, last);
+            b.inline_style = outer;
+            let k = b.inlines.len();
+            b.spans.push(InlineSpan { range: k - 1..k, special });
             Ok(())
         }
         "textcolor" | "colorbox" => {
@@ -1239,6 +1262,54 @@ fn read_option(sc: &mut Scanner<'_>) -> Result<Option<String>, ParseError> {
     }
     sc.bump();
     Ok(Some(value))
+}
+
+/// 定義リストの `\item[見出し語]`：見出し語（命令を書ける）を太字で段落の先頭に置き、後ろに空きを置く。
+fn description_item(
+    sc: &mut Scanner<'_>,
+    b: &mut Builder,
+    at: usize,
+    errors: &mut Vec<ParseError>,
+) -> Result<(), ParseError> {
+    if sc.peek() != Some('[') {
+        return Err(ParseError::new(at, sc.pos, "`description` の `\\item` には見出し語 `[…]` を書く"));
+    }
+    sc.bump();
+    // 対応する `]`（`{…}` の中の `]` は数えない）。
+    let from = sc.pos;
+    let mut depth = 0usize;
+    let to = loop {
+        match sc.bump() {
+            None => return Err(ParseError::new(at, sc.pos, "`[` に対応する `]` がない")),
+            Some('\\') => {
+                sc.bump();
+            }
+            Some('{') => depth += 1,
+            Some('}') => depth = depth.saturating_sub(1),
+            Some(']') if depth == 0 => break sc.pos - 1,
+            _ => {}
+        }
+    };
+    b.end_paragraph();
+    let gap = b.lists.last_mut().expect("定義リストの中").start_term();
+    let bold = b
+        .inline_style
+        .then(&StyleDelta::shorthand("textbf").expect("太字"))
+        .map_err(|m| ParseError::new(at, sc.pos, m))?;
+    let outer = std::mem::replace(&mut b.inline_style, bold);
+    let paragraphs = b.paragraphs;
+    let mut inner = Scanner { src: &sc.src[..to], pos: from };
+    run(&mut inner, b, errors);
+    b.flush_text();
+    b.inline_style = outer;
+    if b.paragraphs != paragraphs {
+        return Err(ParseError::new(at, sc.pos, "見出し語に段落の区切りは書けない"));
+    }
+    b.push_inline(InlineKind::Kern(gap), span(at, sc.pos), None, None);
+    while sc.peek().is_some_and(char::is_whitespace) {
+        sc.bump();
+    }
+    Ok(())
 }
 
 /// `\item[…]` のラベル。文字列（エスケープを含む）と `\tatechuyoko{…}`・`\ruby` を書ける。`[` がなければ `None`。
@@ -1928,10 +1999,14 @@ impl Builder {
             }
             // 箇条書きの中の段落：外側の項目の下げを足す。項目の最初の段落はラベルを置き（コアが自分の階層の
             // 下げを足す）、続く段落は自分の階層の下げも足す。
-            if let Some(level) = self.lists.last() {
+            if let Some(level) = self.lists.last_mut() {
                 let label = self.pending_label.take();
                 let indent = if label.is_some() { level.outer } else { level.total };
                 style.start_indent = add_lengths(style.start_indent, indent).unwrap_or(style.start_indent);
+                // 定義リストの項目の最初の段落：一行目を項目の下げの分だけ出し、見出し語を置く。
+                if let Some(first) = level.take_hanging() {
+                    style.first_indent = Some(first);
+                }
                 // ラベルを先頭に入れた分、構造の節の番号をずらす。
                 let shift = usize::from(label.is_some());
                 for s in &mut spans {

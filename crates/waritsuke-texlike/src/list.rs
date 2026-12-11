@@ -1,4 +1,4 @@
-//! 箇条書き（`\begin{itemize}`・`\begin{enumerate}`・`\item`）：番号を振り、ラベルを作る。
+//! 箇条書き（`\begin{itemize}`・`\begin{enumerate}`・`\begin{description}`・`\item`）：番号を振り、ラベルを作る。
 
 use waritsuke_core::{
     Inline, InlineKind, LabelAlign, LabelContent, LabelPart, Length, ListLabel, Object, Scaled, SourceSpan, Sp, TcyPart,
@@ -32,9 +32,11 @@ pub(crate) struct ListLevel {
     width: Length,
     gap: Length,
     align: LabelAlign,
-    /// 外側の項目の下げの和と、それに自分の `width + gap` を足したもの。
+    /// 外側の項目の下げの和と、それに自分の `width + gap`（`description` では `width`）を足したもの。
     pub outer: Length,
     pub total: Length,
+    /// `description` で、次の段落が項目の最初の段落（見出し語を置き、一行目を `width` だけ出す）。
+    hanging: bool,
 }
 
 impl ListLevel {
@@ -43,6 +45,9 @@ impl ListLevel {
     pub fn parse(env: &str, opts: &str, outer: Length, source: SourceSpan) -> Result<ListLevel, String> {
         let itemize = env == "itemize";
         let zw = |k: i32| Length::Zw(Scaled(k));
+        if env == "description" {
+            return Self::description(opts, outer);
+        }
         let mut l = ListLevel {
             env: if itemize { "itemize" } else { "enumerate" },
             mark: None,
@@ -54,6 +59,7 @@ impl ListLevel {
             align: if itemize { LabelAlign::Start } else { LabelAlign::End },
             outer,
             total: outer,
+            hanging: false,
         };
         let (mut mark, mut path, mut marklength) = (None, None, None);
         let mut seen = Vec::new();
@@ -114,6 +120,62 @@ impl ListLevel {
         }
         l.total = add_lengths(outer, add_lengths(l.width, l.gap)?)?;
         Ok(l)
+    }
+
+    /// `\begin{description}[width=2zw, gap=1zw]`：見出し語を太字で段落の先頭に置き、`gap` の空きを置いて説明を
+    /// 続ける。項目の二行目と続く段落は `width` だけ下げる（一行目は見出し語の分だけ出す）。
+    fn description(opts: &str, outer: Length) -> Result<ListLevel, String> {
+        let zw = |k: i32| Length::Zw(Scaled(k));
+        let (mut width, mut gap) = (zw(2 * 65536), zw(65536));
+        let mut seen = Vec::new();
+        for item in opts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((key, value)) = item.split_once('=') else {
+                return Err(format!("`キー=値` の形でない：`{item}`"));
+            };
+            let (key, value) = (key.trim(), value.trim());
+            if seen.contains(&key) {
+                return Err(format!("`{key}` が二度指定された"));
+            }
+            seen.push(key);
+            match key {
+                "width" => width = parse_length(value)?,
+                "gap" => gap = parse_length(value)?,
+                _ => return Err(format!("`description` の知らないキー：`{key}`")),
+            }
+        }
+        Ok(ListLevel {
+            env: "description",
+            mark: None,
+            format: String::new(),
+            next: 0,
+            tcy: false,
+            width,
+            gap,
+            align: LabelAlign::Start,
+            outer,
+            total: add_lengths(outer, width)?,
+            hanging: false,
+        })
+    }
+
+    /// `description` か。
+    pub fn is_description(&self) -> bool {
+        self.env == "description"
+    }
+
+    /// `description` の項目を始める：見出し語の後ろの空き。
+    pub fn start_term(&mut self) -> Length {
+        self.hanging = true;
+        self.gap
+    }
+
+    /// `description` の項目の最初の段落なら、一行目の字下げ（`width` だけ出す）。
+    pub fn take_hanging(&mut self) -> Option<Length> {
+        std::mem::take(&mut self.hanging).then(|| match self.width {
+            Length::Zw(Scaled(k)) => Length::Zw(Scaled(-k)),
+            Length::Abs(Sp(k)) => Length::Abs(Sp(-k)),
+            other => other,
+        })
     }
 
     /// 次の項目のラベル。`text` は `\item[…]` の上書き（番号を進めない）。

@@ -992,23 +992,30 @@ impl<'b> Builder<'b> {
         // ハイフネーションの位置で、字形の並びを箱に分ける（合字の中では分けない）。
         // 任意のハイフンのある語は、パターンを使わずにその位置だけで分ける（`hyphenate` によらない）。
         let manual: Vec<usize> = word.match_indices(SHY).map(|(i, _)| i).collect();
-        let mut cuts: Vec<usize> = if !manual.is_empty() {
+        let url = self.cx.role == crate::TextRole::Url;
+        let mut cuts: Vec<usize> = if url {
+            url_breaks(word)
+        } else if !manual.is_empty() {
             manual.clone()
         } else if self.cx.rules.hyphenate && self.cx.role == crate::TextRole::Plain {
             hyphenation_points(word)
         } else {
             Vec::new()
         };
-        // 語の中のハイフン（`well-known`）の後ろでは、ハイフンを足さずに改行してよい。
-        let hard: Vec<usize> = word
-            .char_indices()
-            .filter(|&(i, c)| {
-                matches!(c, '-' | '\u{2010}')
-                    && word[..i].chars().next_back().is_some_and(char::is_alphabetic)
-                    && word[i + c.len_utf8()..].chars().next().is_some_and(char::is_alphabetic)
-            })
-            .map(|(i, c)| i + c.len_utf8())
-            .collect();
+        // 語の中のハイフン（`well-known`）の後ろでは、ハイフンを足さずに改行してよい。URL の改行位置もハイフンを
+        // 足さない。
+        let hard: Vec<usize> = if url {
+            cuts.clone()
+        } else {
+            word.char_indices()
+                .filter(|&(i, c)| {
+                    matches!(c, '-' | '\u{2010}')
+                        && word[..i].chars().next_back().is_some_and(char::is_alphabetic)
+                        && word[i + c.len_utf8()..].chars().next().is_some_and(char::is_alphabetic)
+                })
+                .map(|(i, c)| i + c.len_utf8())
+                .collect()
+        };
         cuts.extend(&hard);
         cuts.sort_unstable();
         cuts.dedup();
@@ -2968,6 +2975,30 @@ fn allowance(neighbor: Class, c: char, rules: &Rules, rs: Sp, before: bool) -> S
 
 /// 英語の語のハイフネーションの位置（語の中のバイトの位置）。語の前後の英字でない部分は除いて調べる。
 /// 英字が ASCII でない語は分けない。
+/// URL の中の改行してよい位置（バイトの位置。そこより前が前の行に残る）：[`crate::TextRole::Url`] の規則。
+fn url_breaks(word: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let mut out = Vec::new();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let prev = k.checked_sub(1).map(|j| chars[j].1);
+        let next = chars.get(k + 1).map(|&(_, c)| c);
+        let after = i + c.len_utf8();
+        match c {
+            // コロンの後ろ（`https://` は `//` の後ろで分ける）。
+            ':' if next != Some('/') => out.push(after),
+            '/' if prev == Some('/') => out.push(after),
+            '/' if next == Some('/') => {}
+            '/' | '~' | '.' | ',' | '-' | '_' | '?' | '#' | '%' => out.push(i),
+            '=' | '&' => out.extend([i, after]),
+            _ => {}
+        }
+    }
+    out.retain(|&b| b > 0 && b < word.len());
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn hyphenation_points(word: &str) -> Vec<usize> {
     use hyphenation::{Hyphenator, Language, Load, Standard};
     static DICT: std::sync::LazyLock<Option<Standard>> =

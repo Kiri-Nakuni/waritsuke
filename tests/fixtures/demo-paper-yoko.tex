@@ -43,6 +43,13 @@ heading2 = family=gothic, weight=bold
 
 日本語の論文を組むには、表題の欄と要旨を段抜きにし\cite{jlreq}、定理と証明を番号付きで書き、参考文献を引けることが要る\cite[p. 3]{knuth,jlreq}。社会系の論文では著者・年で引く\cite{yamada}。
 
+本稿で使う語を定めておく。
+
+\begin{description}
+\item[要旨] 論文の内容を短くまとめた文章。段組の論文では段抜きにする。
+\item[\ruby{行取}{ぎょうどり}り] 見出しなどに、本文の何行分の領域を取るかの指定。
+\end{description}
+
 \heading{level=1}\step{節}\counter{節}　結果
 
 \begin{lem}[label=lem1]
@@ -67,7 +74,7 @@ nが偶数でなければ、n+1は偶数である。
 
 \begin{thebibliography}
 \bibitem{knuth} D. E. Knuth, The TeXbook, Addison-Wesley, 1984.
-\bibitem{jlreq} W3C, 日本語組版処理の要件, 2020.
+\bibitem{jlreq} W3C, 日本語組版処理の要件, 2020. \url{https://www.w3.org/TR/jlreq/}
 \end{thebibliography}
 
 \begin{thebibliography}[style=author]

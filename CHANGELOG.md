@@ -35,10 +35,14 @@
   罫と空きの分を取る。段・ページで分かれたら、分かれたそれぞれを四辺の罫で閉じる（処理系定義）。
 - 区切り `Block::Separator`（`Separator`：行取り・罫・長さ）：行取りの領域の中央に、行長の中央に罫を置く
   （Markdown の水平線）。
+- URL の字 `TextRole::Url`：ハイフネーションをせず、ハイフンを足さずに The Chicago Manual of Style の位置
+  （`//` の後ろ、`/`・`.`・`-`・`_`・`?` などの前、`=`・`&` の前後）で改行する。
 - カウンタの値の縦中横 `CounterText::tcy`・`CounterRefText::tcy`：縦組で、値の中の半角の英数字の並びを縦中横にする。
 - テスト用の記法：論文の部品。`\begin{titleblock}`（表題の欄）・`\begin{abstract}`（要旨）と `quote` の `span=all`、
   `\newtheorem` と定理の類の環境・`\begin{proof}`（行末の □）、`\hfill`、手書きの参考文献
   （`\begin{thebibliography}[style=number|author]`・`\bibitem`・`\cite`）、`\counter`・`\counterref` の `tcy`。
+- テスト用の記法：`\url{…}`（URL の字をリンクの構造の節で包む）、定義リスト `\begin{description}[width, gap]` と
+  `\item[見出し語]`。
 - テスト用の記法：引用（`quote`・`abstract`・`titleblock`）の中の入れ子の引用・コードブロック・表・図版・空き行、
   箇条書きの項目の中のブロック（項目の下げの引用に包む）、囲み `\begin{framed}` と `quote` の
   `frame`・`rule`・`rulecolor`・`background`・`padding`、区切り `\separator[lines, length, rule, color]`。
