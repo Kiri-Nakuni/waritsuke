@@ -1,0 +1,154 @@
+# 数式の設計（`waritsuke-math`）
+
+状態：提案（2026-12-14）。クレート `waritsuke-math` は、MathML を組んで寸法・字形・矩形を返す所まで実装済み。
+コアとのつなぎ（§3）、式番号（§4）、入力の層は未実装。入れる版は未定。
+
+Wiki の Design §12 の検討を置き換える。違いは §6 にまとめる。
+
+## 1. 契約
+
+1. コア → 数式：式の鍵、字の大きさ、別行か行中か、数式のフォント。
+2. 数式 → コア：数式レイアウト（幅・基準線の上下の大きさと、字形・矩形の並び）。
+3. コア → 描画フロント：数式レイアウトを、置いた位置と向きを付けて表示リストに載せる。フロントがそれを描く。
+
+補うのは次の三つ。
+
+- **コアは `waritsuke-math` に依存しない。** 契約の型とトレイトはコアに置き、`waritsuke-math` が実装する。フロントも
+  コアの型だけを見るので、`waritsuke-math` に依存しない。目次・索引の `Generate` と同じ形。
+- **コアから呼ぶ。** 見出し・注・表の中の字の大きさはコアが決めるので、入力の層が先に組んでおくことはできない。
+- **数式レイアウトに構造を入れない。** 中身は字形と矩形だけにする。分数や添え字の木を渡すと、SVG・Qt・XDV・PDF の
+  どれもが数式の組版を知ることになる。構造が要るのは PDF/UA-2 の MathML だけで、それは鍵で引く（§3.4）。
+
+## 2. 今の `waritsuke-math`
+
+```rust
+MathFont::new(&FontData) -> Result<MathFont<'_>, Error>       // MATH テーブルがなければ誤り
+MathFont::layout(&self, mathml: &str, size: Sp) -> Result<MathLayout, Error>
+
+pub struct MathLayout {
+    pub font: FontId,
+    pub width: Sp, pub ascent: Sp, pub descent: Sp,
+    pub items: Vec<MathItem>,       // Glyph（番号・位置・大きさ・送り・色・左右の反転）か Rule（矩形・色）
+    pub warnings: Vec<Warning>,
+}
+```
+
+- 入力は MathML。組版は formulary 0.3（MathML Core、MIT OR Apache-2.0）で、その型は公開の API に出さない。
+- formulary は長さを CSS の px とみなして `pt` を解くので、1in = 72.27pt = 96px で換算して渡す。
+- formulary は、フォントにない字を警告なしで落とす（幅も取らない）。`\text{それ以外}` のような和文がこれに当たる。
+  `waritsuke-math` が cmap を調べ、`Warning::MissingGlyph` で知らせる。
+
+## 3. コアとのつなぎ
+
+### 3.1 入力
+
+```rust
+InlineKind::Formula(Formula)
+Block::Formula(BlockFormula)        // 別行（§4）
+
+pub struct Formula {
+    pub source: String,             // 式そのもの（MathML）。組み手が解釈し、コアは比べるだけ
+    pub alt: String,                // 代替テキスト（TeX の原稿など）
+}
+```
+
+`Formula` は外部オブジェクト（`InlineObject`）に混ぜない。外部オブジェクトは大きさを入力の層が決めるが、数式は
+コアの渡す字の大きさから決まる。
+
+### 3.2 組み手
+
+```rust
+pub trait Formulas {
+    fn layout(&self, source: &str, cx: &FormulaContext<'_>) -> Result<FormulaLayout, String>;
+    /// 組み手の設定が変わったら変える値。段落のキャッシュの鍵に入れる。
+    fn revision(&self) -> u64 { 0 }
+}
+
+pub struct FormulaContext<'a> {
+    pub size: Sp,
+    pub display: bool,
+    pub font: &'a FontData,
+}
+
+Engine::set_formulas(impl Formulas + Send + Sync + 'static)
+```
+
+- `FormulaLayout` は今の `MathLayout` をコアに移したもの。
+- 呼ぶのは段落の中間表現を作るとき。式の文字列は段落の鍵に入っているので、変わらない段落の式は組み直さない。
+- 組み手がないとき・誤りのときは、`alt` を普通の字として組み、診断を返す。
+- 数式のフォントは `FontSet::math: Option<FontData>`。`Layout::fonts` にも入れ、フロントがほかのフォントと同じに引く。
+  `FontSet` は公開の欄を並べた構造体なので、欄を足すと互換が壊れる（0.y を上げる版で入れる）。
+
+### 3.3 置き方
+
+- 行中：幅 `width` の、中で改行しない箱。基準線を、横組は欧文の基準線に合わせる。前後の空きは欧文（cl-27）と同じに
+  する。JLReq の「等号類・演算記号」の空きは式の外には及ばない。
+- 縦組：箱ごと時計回りに 90° 倒し、欧文の倒した字と同じ線に合わせる。
+- 行送りより大きい行中の式は、ルビと同じに行送りを広げず、重なりを診断で知らせる。広げるかは使う側が別行に
+  するかで選ぶ。
+- 行中の式の改行：最初の版ではしない。入れるときは `FormulaLayout` を区切りの並びにし、区切りの間に罰を持たせる。
+  区切る位置は数式の側が最上位の関係・演算子の後ろから選び、コアは任意の改行位置と同じに扱う。
+
+### 3.4 表示リスト
+
+```rust
+DisplayItem::Formula(PlacedFormula {
+    layout: Arc<FormulaLayout>, x: Sp, y: Sp, rotation: Rotation, special: Option<u32>, …
+})
+impl PlacedFormula {
+    /// ページの座標の字形と矩形。倒した式の座標もここで直す。
+    pub fn items(&self) -> impl Iterator<Item = DisplayItem>;
+}
+```
+
+- フロントは `items()` を、今の字形・矩形を描く処理に渡すだけで描ける。倒した座標の計算を四つのフロントに書かない。
+- 式は構造の節 `SpecialRole::Formula` でも包み、PDF/UA-2 の出力は節の鍵から MathML と `alt` を引く。
+- 左右を反転した字形は `GlyphRun` で表せない（倍率は正）。右から左へ書く数式だけで使うので、最初の版では診断を返す。
+- コピーする文字列は `alt`。字形ごとの文字は、伸びる括弧の継ぎ足しなどで決まらない。
+
+## 4. 別行の式と番号
+
+```rust
+pub struct BlockFormula {
+    pub formula: Formula,
+    /// 番号。`\step{equation}（\counter{equation}）` に当たる段落。参照は今のカウンタのラベルで引く。
+    pub number: Option<Paragraph>,
+    pub number_side: NumberSide,    // 行頭か行末。既定は行末
+    pub align: Align,               // 既定は中央
+    pub lines: BlockLines,
+}
+```
+
+- 番号はコアが置く。数式の側に `\tag` を組ませると、カウンタと参照に乗らない。
+- 式は行長の中央に置き、番号と重なるなら番号の反対側へ寄せる。それでも入らなければ番号を次の行に送る。
+- 一行ごとに番号を付ける揃えた式（`align`）は、行ごとの基準線を数式の側から返す必要がある。最初の版では全体に一つ。
+- 証明の終わりの印を別行の式の行に置く扱いは、これが入ってから決める。
+
+## 5. 依存
+
+- formulary の既定の feature は切る。`shaping` は harfrust 0.13 を使い、コアの 0.16 と二つ抱える。切ると、`sin` のような
+  複数の字の並びにカーニングが入らない。
+- `skrifa` 0.46 を直接使うのは cmap のためだけ。formulary と同じ版にそろえる（`read-fonts` はコアの 0.47 と二つになる）。
+- TeX の数式を MathML に直すのは入力の層。式 12 本で試した（2026-12-14）。
+
+| クレート | 結果 | 最低の Rust |
+|---|---|---|
+| pulldown-latex 0.8（MIT） | 10 本を変換できた。`\tag` は読まない（番号はコアが置くので困らない） | 1.74 |
+| math-core 0.9（MIT） | `\lim` の出力に HTML の実体参照 `&ApplyFunction;` が入り、XML として読めない | 1.96 |
+| tex2math 2.5 | LGPL なので試していない | — |
+
+  残る 1 本は両方とも誤りを返すべき未定義の命令で、どちらも誤りを返した。**pulldown-latex を勧める。** math-core は、
+  ワークスペースの最低の Rust（1.88）より新しいものが要る。
+
+## 6. Design §12 からの変更
+
+- 数式を外部オブジェクトの鍵で渡す形をやめ、コアから組み手を呼ぶ。字の大きさが文脈で決まるため。
+- コアが字形・罫に下ろして表示リストに混ぜる形をやめ、式を一つの要素として載せる。フロントは式のまとまりを保った
+  まま扱え、下ろす処理は `items()` として一か所に残る。
+
+## 7. 決めてほしいこと
+
+1. 和文を含む式（`\text{それ以外}`、`cases` の条件）。formulary は式一つにフォント一つしか使えない。案は、(a) formulary に
+   代わりのフォントの口を足す提案を出す、(b) `waritsuke-math` が `mtext` だけを幅の分かる空き（`mspace`）に置き換えて
+   組み、後からコアのフォントの字を重ねる。日本語の論文には要るので、(b) で始めることを勧める。
+2. 行中の式の前後の空き（§3.3）。四分アキ（和欧間と同じ）でよいか。

@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
-      - run: cargo build -p waritsuke-core -p waritsuke-texlike -p waritsuke-svg --all-targets
+      - run: cargo build -p waritsuke-core -p waritsuke-texlike -p waritsuke-svg -p waritsuke-math --all-targets
 
   test:
     name: test (${{ matrix.os }}, Qt ${{ matrix.qt }})
@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/waritsuke-test-fonts
-          key: test-fonts-v1
+          key: test-fonts-v2
       - name: Test fonts
         shell: bash
         run: |
@@ -69,8 +69,10 @@ jobs:
           get() { [ -s "$dir/$1" ] || curl -fsSL --http1.1 --retry 5 --retry-all-errors -o "$dir/$1" "$2"; }
           get ja.otf https://raw.githubusercontent.com/trueroad/HaranoAjiFonts/master/HaranoAjiMincho-Regular.otf
           get latin.otf https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-regular.otf
+          get math.otf https://mirrors.ctan.org/fonts/stix2-otf/STIXTwoMath-Regular.otf
           echo "WARITSUKE_TEST_JA_FONT=$dir/ja.otf" >> "$GITHUB_ENV"
           echo "WARITSUKE_TEST_LATIN_FONT=$dir/latin.otf" >> "$GITHUB_ENV"
+          echo "WARITSUKE_TEST_MATH_FONT=$dir/math.otf" >> "$GITHUB_ENV"
       - run: cargo test --workspace
       - run: cargo test -p waritsuke-core --features serde
       - run: cargo test -p waritsuke-core --features cache

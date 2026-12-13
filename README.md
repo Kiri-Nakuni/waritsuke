@@ -26,6 +26,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 | `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
 | `waritsuke-svg` | 表示リストを SVG に描く（確認用の `waritsuke-render` も） |
 | `waritsuke-xdv` | 表示リストを XeTeX の XDV に書く（xdvipdfmx で PDF にする） |
+| `waritsuke-math` | MathML の数式を組み、寸法・字形・矩形で返す（コアとはまだつないでいない。[設計](docs/design-math.md)） |
 | `waritsuke-highlight` | コードブロックの構文の色分け（任意のハイライタとの口と、feature `tree-sitter` の Tree-sitter） |
 
 ## 使い方（Rust）
@@ -107,6 +108,7 @@ cargo test --release  # 速い
 | v0.13.1 | XDV の出力（xdvipdfmx で PDF にする） | 済 |
 | v0.13.0 の後 | Markdown の入力の層（版の番号は未定） | 予定 |
 | v0.14.0 | PDF の直接の出力（xdvipdfmx を使わない） | 予定 |
+| v0.14.0 の後 | 数式と式番号、参考文献のデータベース（BibTeX）、ノンブルの切り替えと脚注のページごとの番号（版の番号は未定） | 予定 |
 | v0.14.0 の後 | PDF/UA-1（タグ付きの PDF。版の番号は未定） | 予定 |
 | v0.15.x | JLReq の残り | 予定 |
 | v1.0.0 | コードのリファクタ、API と文書の整備、漢文など用の拡張ができるかの検査 | 予定 |

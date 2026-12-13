@@ -1,0 +1,15 @@
+[package]
+name = "waritsuke-math"
+description = "MathML の数式を組み、Waritsuke の長さ・字形・罫で返す"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+waritsuke-core.workspace = true
+# 既定の feature は使わない：`svg` は要らず、`shaping` はコアと違う版の harfrust を抱える（docs/design-math.md §5）。
+formulary = { version = "0.3", default-features = false }
+# formulary が黙って落とす字を見つけるための cmap。formulary と同じ版にそろえる。
+skrifa = { version = "0.46", default-features = false, features = ["std"] }

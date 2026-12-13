@@ -5,6 +5,13 @@
 
 ## 未公開
 
+### 追加
+
+- 新しいクレート `waritsuke-math`：MathML の数式を、MATH テーブルのあるフォントで組み、寸法・字形・矩形で返す
+  `MathFont::layout`。フォントにない字は `Warning::MissingGlyph` で知らせる。コアとはまだつないでいない。
+- 設計の提案：数式（`docs/design-math.md`）、参考文献のデータベース（`docs/design-bibtex.md`）、ノンブルの切り替えと
+  脚注のページごとの番号（`docs/design-page-counter.md`）。
+
 ## 0.13.1（2026-12-14）
 
 ### 追加
