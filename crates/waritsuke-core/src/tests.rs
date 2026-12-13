@@ -6975,3 +6975,77 @@ fn formula_spacing() {
     };
     assert_eq!(gaps(formula("x")), gaps(text("word")));
 }
+
+fn formula_layout(direction: Direction) -> Option<crate::Layout> {
+    let mut f = formula("x");
+    f.style.fill = Some(crate::Fill::new(crate::Color::Gray(Scaled(32768))));
+    let doc = formula_doc(direction, vec![text("abc"), f, text("字")])?;
+    let mut engine = Engine::new();
+    engine.set_formulas(TestFormulas::default());
+    Some(engine.layout(&doc, Mode::Preview { focus: None }))
+}
+
+#[test]
+fn formula_coordinates() {
+    use crate::{DisplayItem, Rect, Rotation, RunRole};
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let Some(l) = formula_layout(direction) else { return };
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        let page = &l.pages[0];
+        let latin = page
+            .all_items()
+            .find_map(|i| match i {
+                DisplayItem::Glyphs(r) if r.text.contains("abc") => Some(r.glyphs[0]),
+                _ => None,
+            })
+            .unwrap();
+        let f = page
+            .all_items()
+            .find_map(|i| match i {
+                DisplayItem::Formula(f) => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let [DisplayItem::Glyphs(r), DisplayItem::Rule(rule)] = &f.items[..] else { panic!() };
+        assert_eq!(r.role, RunRole::Formula);
+        assert!(r.text.is_empty());
+        let g = r.glyphs[0];
+        match direction {
+            Direction::Yoko => {
+                assert_eq!(r.rotation, Rotation::Upright);
+                assert_eq!(g.y, latin.y);
+                assert_eq!(rule.rect, Rect { x: g.x + pt(2), y: g.y - pt(3), width: pt(10), height: pt(1) });
+                assert_eq!(f.rect, Rect { x: g.x, y: g.y - pt(8), width: pt(20), height: pt(11) });
+            }
+            Direction::Tate => {
+                assert_eq!(r.rotation, Rotation::Clockwise90);
+                assert_eq!(g.x, latin.x);
+                assert_eq!(rule.rect, Rect { x: g.x + pt(2), y: g.y + pt(2), width: pt(1), height: pt(10) });
+                assert_eq!(f.rect, Rect { x: g.x - pt(3), y: g.y, width: pt(11), height: pt(20) });
+            }
+        }
+    }
+}
+
+#[test]
+fn formula_primitives() {
+    use crate::DisplayItem;
+    let Some(l) = formula_layout(Direction::Yoko) else { return };
+    let page = &l.pages[0];
+    let mut it = page.primitives();
+    let mut found = false;
+    for item in page.all_items() {
+        if let DisplayItem::Formula(f) = item {
+            found = true;
+            let [DisplayItem::Glyphs(r), DisplayItem::Rule(rule)] = &f.items[..] else { panic!() };
+            assert_eq!(l.colors[r.fill.unwrap().color.0 as usize].canon, crate::Color::Gray(Scaled(32768)));
+            assert_eq!(l.colors[rule.fill.unwrap().color.0 as usize].canon, crate::Color::Gray(Scaled::ONE));
+            for child in &f.items {
+                assert_eq!(it.next(), Some(child));
+            }
+        } else {
+            assert_eq!(it.next(), Some(item));
+        }
+    }
+    assert!(found && it.next().is_none());
+}

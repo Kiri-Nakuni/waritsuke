@@ -169,7 +169,7 @@ pub fn argb(colors: &[ColorEntry], paint: Option<Paint>) -> u32 {
 /// ページの罫を、`scale`（px / pt）で px の x, y, 幅, 高さ, 色 の列にする。
 pub fn page_rules(page: &Page, colors: &[ColorEntry], scale: f64) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
-    page.all_items()
+    page.primitives()
         .filter_map(|item| match item {
             DisplayItem::Rule(r) => {
                 Some([px(r.rect.x), px(r.rect.y), px(r.rect.width), px(r.rect.height), f64::from(argb(colors, r.fill))])
@@ -185,7 +185,7 @@ pub fn page_rules(page: &Page, colors: &[ColorEntry], scale: f64) -> Vec<f64> {
 pub fn page_waves(page: &Page, colors: &[ColorEntry], scale: f64, (dx, dy): (f64, f64)) -> Vec<f64> {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut out = Vec::new();
-    for item in page.all_items() {
+    for item in page.primitives() {
         if let DisplayItem::Wave(w) = item {
             let points = w.centerline();
             out.extend([f64::from(argb(colors, w.stroke)), px(w.thickness), points.len() as f64]);
@@ -204,7 +204,7 @@ pub fn page_runs(page: &Page, colors: &[ColorEntry], scale: f64) -> (Vec<PaintRu
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let mut runs: Vec<PaintRun> = Vec::new();
     let mut glyphs = Vec::new();
-    for item in page.all_items() {
+    for item in page.primitives() {
         let DisplayItem::Glyphs(run) = item else { continue };
         let (font, size, rotated) = (run.font.value() as u64, px(run.size), run.rotation == Rotation::Clockwise90);
         let x_scale = f64::from(run.x_scale.0) / 65536.0;
@@ -247,7 +247,7 @@ pub fn page_runs(page: &Page, colors: &[ColorEntry], scale: f64) -> (Vec<PaintRu
 pub fn page_objects(page: &Page, scale: f64, base: &Path) -> (Vec<PaintObject>, Vec<PaintObject>) {
     let px = |sp: Sp| sp.0 as f64 / 65536.0 * scale;
     let (mut under, mut over) = (Vec::new(), Vec::new());
-    for item in page.all_items() {
+    for item in page.primitives() {
         let DisplayItem::Object(o) = item else { continue };
         let path = base.join(&o.key).to_string_lossy().into_owned();
         let clip = o.clip.map_or((0.0, 0.0, -1.0, -1.0), |c| (px(c.x), px(c.y), px(c.width), px(c.height)));

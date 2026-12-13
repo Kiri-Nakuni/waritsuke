@@ -297,7 +297,7 @@ impl Writer<'_> {
                 Ok(())
             })?;
         }
-        for item in page.all_items() {
+        for item in page.primitives() {
             self.item(item)?;
         }
         self.links()?;

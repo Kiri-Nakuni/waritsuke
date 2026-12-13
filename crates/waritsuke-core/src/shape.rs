@@ -193,6 +193,11 @@ impl<'a> Fonts<'a> {
         Fonts { set, faces: all.map(|f| (&faces[&f.id()], f.id())).collect() }
     }
 
+    /// 数式の字形を描くフォント。
+    pub fn math(&self) -> Option<FontId> {
+        self.set.math.as_ref().map(crate::FontData::id)
+    }
+
     /// 主のフォントを和文・欧文の主のフォントにした見え方。
     pub fn view(&self) -> FontView<'_> {
         FontView { fonts: self, ja: FaceSel::JA, latin: FaceSel::LATIN, features: &[] }

@@ -69,7 +69,7 @@ pub fn page_svg_special(
     // 紙（地の色があれば塗る）。
     let paper = paint_attr(layout, "fill", page.color, Some("white"));
     writeln!(s, r#"<rect width="{w}" height="{h}"{paper} stroke="gray" stroke-width="0.5"/>"#).unwrap();
-    for item in page.all_items() {
+    for item in page.primitives() {
         if let DisplayItem::Rule(rule) = item {
             let r = rule.rect;
             let (x, y, rw, rh) = (pt(r.x), pt(r.y), pt(r.width), pt(r.height));

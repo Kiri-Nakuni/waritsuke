@@ -67,6 +67,73 @@ impl<'a> Emit<'a> {
         (fill, stroke)
     }
 
+    /// 左端の基準線から測った式の座標をページに移す。縦組では式全体を右に倒す。
+    fn formula(&self, p: &Paragraph, f: &crate::Formula, bx: &para::FormulaBox, at: Sp, center: Sp) -> DisplayItem {
+        let inline = &p.inlines[bx.inline as usize];
+        let special = self.specials.and_then(|s| s.of(p, bx.inline));
+        let font = self.fonts.math().expect("組んだ式にはフォントがある");
+        let default = self.paints(&inline.style).0;
+        let paint = |fill: &Option<crate::Fill>| match (fill, &self.colors) {
+            (Some(fill), Some(c)) => Some(c.palette.borrow_mut().fill(fill, c.custom)),
+            _ => default,
+        };
+        let tate = self.direction == Direction::Tate;
+        let rotation = if tate { Rotation::Clockwise90 } else { Rotation::Upright };
+        let point =
+            |x: Sp, y: Sp| if tate { (center - bx.baseline - y, at + x) } else { (at + x, center + bx.baseline + y) };
+        let rect = |r: Rect| {
+            let (x, y) = point(r.x, r.y);
+            if tate { Rect { x: x - r.height, y, width: r.height, height: r.width } } else { Rect { x, y, ..r } }
+        };
+        let layout = &bx.layout;
+        let mut items = Vec::new();
+        for item in &layout.items {
+            match item {
+                crate::FormulaItem::Glyph { id, x, y, size, fill } => {
+                    let fill = paint(fill);
+                    let (x, y) = point(*x, *y);
+                    let glyph = PositionedGlyph { id: u32::from(*id), x, y, cluster: 0 };
+                    if let Some(DisplayItem::Glyphs(run)) = items.last_mut()
+                        && run.size == *size
+                        && run.fill == fill
+                    {
+                        run.glyphs.push(glyph);
+                    } else {
+                        items.push(DisplayItem::Glyphs(GlyphRun {
+                            font,
+                            size: *size,
+                            rotation,
+                            x_scale: Scaled::ONE,
+                            y_scale: Scaled::ONE,
+                            glyphs: vec![glyph],
+                            text: String::new(),
+                            role: RunRole::Formula,
+                            source: inline.source,
+                            fill,
+                            stroke: None,
+                            special,
+                        }));
+                    }
+                }
+                crate::FormulaItem::Rule { rect: r, fill } => {
+                    items.push(DisplayItem::Rule(crate::RuleItem::new(rect(*r), paint(fill), special)));
+                }
+            }
+        }
+        DisplayItem::Formula(crate::PlacedFormula {
+            rect: rect(Rect {
+                x: Sp::ZERO,
+                y: -layout.ascent,
+                width: layout.width,
+                height: layout.ascent + layout.descent,
+            }),
+            source: f.source.clone(),
+            alt: f.alt.clone(),
+            items,
+            special,
+        })
+    }
+
     /// 行の中の構造の節の断片（節ごとに、行の中の範囲と、行の字の大きさの枠）を足す。節を包む節にも同じ範囲を足す。
     fn special_fragments(
         &self,
@@ -555,6 +622,12 @@ impl<'a> Emit<'a> {
         let mut placed = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
             let (object, lines, later) = match &p.inlines[u.inline as usize].kind {
+                InlineKind::Formula(f) => {
+                    if let Some(bx) = para.formulas.iter().find(|bx| bx.inline == u.inline) {
+                        items.push(self.formula(p, f, bx, origin + set.positions[n], center));
+                    }
+                    continue;
+                }
                 InlineKind::Object(o) => (&o.object, o.lines, o.wrap == crate::ObjectWrap::RunAround),
                 InlineKind::ListLabel(crate::ListLabel {
                     content: crate::LabelContent::Object { object, .. }, ..

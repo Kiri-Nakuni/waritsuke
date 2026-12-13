@@ -213,7 +213,6 @@ pub(crate) struct SplitPart {
 
 /// 行中の数式。基準線の位置は行の中心線から測る。
 #[derive(Debug)]
-#[allow(dead_code)]
 #[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct FormulaBox {
     pub inline: u32,
@@ -225,7 +224,6 @@ pub(crate) struct FormulaBox {
 #[derive(Debug)]
 #[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Para {
-    #[allow(dead_code)]
     pub formulas: Vec<FormulaBox>,
     pub units: Vec<Unit>,
     /// `units.len() - 1` 個。

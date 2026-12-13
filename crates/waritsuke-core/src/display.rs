@@ -123,30 +123,39 @@ impl Page {
     ///    役割、原稿の位置、塗り、線、構造の節の順。罫と外部オブジェクトはそのもの。
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
+        fn hash_item(item: &DisplayItem, h: &mut impl Hasher) {
+            match item {
+                DisplayItem::Formula(f) => {
+                    (f.rect, &f.source, &f.alt, f.special, f.items.len()).hash(h);
+                    for child in &f.items {
+                        hash_item(child, h);
+                    }
+                }
+                DisplayItem::Glyphs(r) => {
+                    r.font.hash(h);
+                    r.size.hash(h);
+                    r.rotation.hash(h);
+                    r.x_scale.hash(h);
+                    r.y_scale.hash(h);
+                    r.glyphs.hash(h);
+                    r.text.hash(h);
+                    r.role.hash(h);
+                    r.source.hash(h);
+                    r.fill.hash(h);
+                    r.stroke.hash(h);
+                    r.special.hash(h);
+                }
+                DisplayItem::Rule(r) => r.hash(h),
+                DisplayItem::Wave(w) => w.hash(h),
+                DisplayItem::Line(l) => l.hash(h),
+                DisplayItem::Object(o) => o.hash(h),
+            }
+        }
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         (self.width, self.height, self.place, self.folio, self.color).hash(&mut h);
         self.regions.hash(&mut h);
         for item in self.items.iter().chain(&self.decorations) {
-            match item {
-                DisplayItem::Glyphs(r) => {
-                    r.font.hash(&mut h);
-                    r.size.hash(&mut h);
-                    r.rotation.hash(&mut h);
-                    r.x_scale.hash(&mut h);
-                    r.y_scale.hash(&mut h);
-                    r.glyphs.hash(&mut h);
-                    r.text.hash(&mut h);
-                    r.role.hash(&mut h);
-                    r.source.hash(&mut h);
-                    r.fill.hash(&mut h);
-                    r.stroke.hash(&mut h);
-                    r.special.hash(&mut h);
-                }
-                DisplayItem::Rule(r) => r.hash(&mut h),
-                DisplayItem::Wave(w) => w.hash(&mut h),
-                DisplayItem::Line(l) => l.hash(&mut h),
-                DisplayItem::Object(o) => o.hash(&mut h),
-            }
+            hash_item(item, &mut h);
         }
         h.finish()
     }
@@ -160,6 +169,14 @@ impl Page {
             _ => 0,
         });
         all.into_iter()
+    }
+
+    /// 描く順の表示の要素。数式は中の字形と罫に開く。
+    pub fn primitives(&self) -> impl Iterator<Item = &DisplayItem> {
+        self.all_items().flat_map(|item| match item {
+            DisplayItem::Formula(f) => f.items.as_slice(),
+            _ => std::slice::from_ref(item),
+        })
     }
 
     /// 領域 `r` の矩形。
@@ -271,6 +288,8 @@ impl Folio {
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum DisplayItem {
+    /// 行中の数式。
+    Formula(PlacedFormula),
     Glyphs(GlyphRun),
     /// 塗りつぶした矩形（罫）。続けたダッシュの字面の間を埋めるほか（[`crate::Rules::connect_dashes`]）、
     /// ページの飾りの下線・罫などに使う（[`crate::Canvas::rule`]）。
@@ -281,6 +300,19 @@ pub enum DisplayItem {
     Wave(Wave),
     /// 線分（表の斜めの線、飾りの線など）。
     Line(LineItem),
+}
+
+/// 行中に置いた数式。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct PlacedFormula {
+    pub rect: Rect,
+    pub source: String,
+    pub alt: String,
+    /// `Glyphs` と `Rule` だけ。ページの座標。
+    pub items: Vec<DisplayItem>,
+    pub special: Option<u32>,
 }
 
 /// 線分：`from` から `to` へ、太さ `thickness` の線を引く（端は切りっぱなし）。
@@ -452,6 +484,8 @@ pub enum RunRole {
     Hyphen,
     /// タブのリーダーの字（[`crate::Leader::Char`]、原稿にない字）。
     Leader,
+    /// 行中の数式の字形。
+    Formula,
 }
 
 /// 字形の向き。

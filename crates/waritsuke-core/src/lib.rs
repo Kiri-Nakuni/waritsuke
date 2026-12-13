@@ -44,7 +44,7 @@ pub use color::{Apocrypha, Color, ColorEntry, ColorId, Fill, Paint, Stroke};
 pub use decor::{Canvas, Decorate, PageInfo, Text, TextStyle};
 pub use display::{
     AnchorPlace, Diagnostic, DiagnosticKind, DisplayItem, Folio, GlyphRun, Layout, LayoutDiff, LineItem, Page,
-    PagePlace, PageSide, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
+    PagePlace, PageSide, PlacedFormula, PlacedObject, PositionedGlyph, Rect, Region, Rotation, RuleItem, RunRole, Wave,
 };
 pub use doc::{
     Align, Anchor, Block, BlockLines, BlockObject, Bracket, BracketKind, Caption, CaptionSide, CounterDef,
