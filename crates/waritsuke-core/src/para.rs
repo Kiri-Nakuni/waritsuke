@@ -211,10 +211,22 @@ pub(crate) struct SplitPart {
     pub pens: Vec<Sp>,
 }
 
+/// 行中の数式。基準線の位置は行の中心線から測る。
+#[derive(Debug)]
+#[allow(dead_code)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct FormulaBox {
+    pub inline: u32,
+    pub baseline: Sp,
+    pub layout: crate::FormulaLayout,
+}
+
 /// 段落の中間表現。
 #[derive(Debug)]
 #[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Para {
+    #[allow(dead_code)]
+    pub formulas: Vec<FormulaBox>,
     pub units: Vec<Unit>,
     /// `units.len() - 1` 個。
     pub seams: Vec<Seam>,
@@ -453,6 +465,8 @@ impl Para {
 /// 段落を組むのに要る、文書の設定から決まる値。
 #[derive(Clone, Copy)]
 pub(crate) struct Ctx<'a> {
+    pub formulas: Option<&'a dyn crate::Formulas>,
+    pub math: Option<&'a crate::FontData>,
     /// 和文・欧文の主のフォントは、組んでいる要素の書体のもの。
     pub fonts: FontView<'a>,
     pub direction: Direction,
@@ -573,6 +587,7 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
         notes: 0,
         note_units: Vec::new(),
         interlinear_marks: Vec::new(),
+        formulas: Vec::new(),
         extents: Vec::new(),
         furiwake: Vec::new(),
         anchors: Vec::new(),
@@ -642,7 +657,7 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
             InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
             InlineKind::Furiwake(f) => b.furiwake(f, idx),
-            InlineKind::Formula(f) => b.text(&f.alt, idx),
+            InlineKind::Formula(f) => b.formula(f, idx),
             InlineKind::Object(o) => {
                 let width = cx.resolve(o.length).max(Sp::ZERO);
                 if let Some(d) = o.descent.filter(|_| o.wrap == crate::ObjectWrap::Expand) {
@@ -703,6 +718,7 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
 mod verbatim;
 
 struct Builder<'b> {
+    formulas: Vec<FormulaBox>,
     /// 組んでいる要素の書体と大きさの文脈（要素ごとに `base` から作る）。
     cx: Ctx<'b>,
     base: Ctx<'b>,
@@ -780,6 +796,36 @@ impl<'b> Builder<'b> {
             role: style.role,
             ..base
         };
+    }
+
+    /// 式は欧文の語と同じ空きを取る、途中では切れない箱にする。
+    fn formula(&mut self, f: &crate::Formula, idx: u32) {
+        let cx = self.cx;
+        let (Some(formulas), Some(font)) = (cx.formulas, cx.math) else {
+            self.problems.push((idx, crate::Message::FormulaUnavailable));
+            return self.text(&f.alt, idx);
+        };
+        let context = crate::FormulaContext::new(cx.latin_size, f.display, font);
+        let mut layout = match formulas.layout(&f.source, &context) {
+            Ok(layout) => layout,
+            Err(why) => {
+                self.problems.push((idx, crate::Message::FormulaFailed { why }));
+                return self.text(&f.alt, idx);
+            }
+        };
+        layout.width = layout.width.max(Sp::ZERO);
+        let unit = Unit { width: layout.width, glyphs: 0..0, inline: idx, hang: Sp::ZERO, warichu: None, split: None };
+        self.push_atom(unit, Class::WESTERN, Class::WESTERN, cx.latin_size, None, false, (Sp::ZERO, Sp::ZERO));
+        self.problems.extend(layout.problems.drain(..).map(|p| (idx, crate::Message::FormulaProblem(p))));
+        let baseline = match cx.direction {
+            Direction::Yoko => cx.ja_baseline(cx.ja_size),
+            Direction::Tate => {
+                let face = cx.fonts.latin();
+                face.to_sp(face.ascender() + face.descender(), cx.latin_size).half()
+            }
+        };
+        self.extents.push((idx, layout.ascent - baseline, layout.descent + baseline));
+        self.formulas.push(FormulaBox { inline: idx, baseline, layout });
     }
 
     /// カウンタの値の文字列。`tcy` なら、縦組では ASCII の英数字の並びを縦中横にする。
@@ -2687,6 +2733,7 @@ impl<'b> Builder<'b> {
             warichu,
             note_units: self.note_units,
             interlinear_marks: self.interlinear_marks,
+            formulas: self.formulas,
             extents: self.extents,
             align,
             discs,

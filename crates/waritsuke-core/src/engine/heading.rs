@@ -109,12 +109,14 @@ impl CutIn {
 }
 
 /// 窓見出しを組む（[`HeadingForm::CutIn`]）。
-pub fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>) -> CutIn {
+pub fn cut_in(h: &Heading, s: &Settings, faces: &Fonts<'_>, formulas: Option<&dyn crate::Formulas>) -> CutIn {
     let scale = Kind::Heading(h).scale();
     let mut paragraph = h.paragraph.clone();
     paragraph.style.align = crate::Align::Start;
     paragraph.style.first_indent = Some(Length::Abs(Sp::ZERO));
     let cx = Ctx {
+        formulas,
+        math: s.fonts.math.as_ref(),
         fonts: faces.view(),
         direction: s.direction,
         ja_size: s.ja_font_size().scale(scale),

@@ -323,18 +323,13 @@ impl Engine {
             });
         }
         let resolve = |l| para::resolve_length(l, s.ja_font_size(), s.font_size, latin_ex);
-        let (derived, specials) = Derived::new(doc, &faces, geometry.measure(), resolve, &mut diagnostics);
+        let formulas = self.formulas.as_deref().map(|f| f as &dyn crate::Formulas);
+        let (derived, specials) = Derived::new(doc, &faces, formulas, geometry.measure(), resolve, &mut diagnostics);
         let paged = matches!(s.page.mode, crate::PageMode::Paged { .. });
         let seq = Sequence::new(doc, &derived, !paged);
         let mut shapes: Vec<(Sp, Sp)> = seq.sources.iter().map(|src| src.shape(s, &geometry, resolve)).collect();
-        let para_keys = cache_paras(
-            (&mut self.paras, self.generation),
-            s,
-            self.formulas.as_deref().map(|f| f as &dyn crate::Formulas),
-            &faces,
-            &derived.notes,
-            &seq.sources,
-        );
+        let para_keys =
+            cache_paras((&mut self.paras, self.generation), s, formulas, &faces, &derived.notes, &seq.sources);
         // 表の列の幅を、段落の中間表現から決める（表の中の段落の行長が決まる）。
         let mut wraps = vec![true; seq.sources.len()];
         // 自然な幅と最小の幅は内側の表から、列の幅は外側の表から決める（入れ子の表は包む表より前に並ぶ）。
@@ -533,6 +528,8 @@ fn cache_paras(
                 s.rules
             };
             let cx = Ctx {
+                formulas,
+                math: s.fonts.math.as_ref(),
                 fonts: faces.view(),
                 direction: cell.map_or(s.direction, |c| c.0),
                 ja_size: s.ja_font_size().scale(scale),

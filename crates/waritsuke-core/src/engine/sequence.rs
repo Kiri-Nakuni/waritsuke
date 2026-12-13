@@ -274,6 +274,7 @@ impl<'d> Derived<'d> {
     pub fn new(
         doc: &'d Document,
         faces: &Fonts<'_>,
+        formulas: Option<&dyn crate::Formulas>,
         measure: Sp,
         resolve: impl Fn(Length) -> Sp + Copy,
         diagnostics: &mut Vec<Diagnostic>,
@@ -286,7 +287,7 @@ impl<'d> Derived<'d> {
             .iter()
             .enumerate()
             .filter_map(|(bi, b)| match b {
-                Block::Heading(h) if h.form == HeadingForm::CutIn => Some((bi, cut_in(h, s, faces))),
+                Block::Heading(h) if h.form == HeadingForm::CutIn => Some((bi, cut_in(h, s, faces, formulas))),
                 _ => None,
             })
             .collect();

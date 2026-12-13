@@ -55,6 +55,10 @@ fn para_of(inlines: Vec<Inline>) -> Paragraph {
 
 /// 試験の段落の中間表現を作る。
 fn build(s: &Settings, p: &Paragraph) -> Para {
+    build_with_formulas(s, p, None)
+}
+
+fn build_with_formulas(s: &Settings, p: &Paragraph, formulas: Option<&dyn crate::Formulas>) -> Para {
     let set = &s.fonts;
     let faces: std::collections::HashMap<_, _> = [&set.ja, &set.latin]
         .into_iter()
@@ -64,6 +68,8 @@ fn build(s: &Settings, p: &Paragraph) -> Para {
         .collect();
     let fonts = Fonts::new(set, &faces);
     let cx = Ctx {
+        formulas,
+        math: s.fonts.math.as_ref(),
         fonts: fonts.view(),
         direction: s.direction,
         ja_size: s.ja_font_size(),
@@ -6835,4 +6841,137 @@ fn line_numbers() {
             Direction::Tate => assert!(first.iter().all(|n| n.2 < body_glyph.1 - Sp(5 * 65536))),
         }
     }
+}
+
+#[derive(Clone, Default)]
+struct TestFormulas(std::sync::Arc<std::sync::Mutex<Vec<Sp>>>);
+
+fn pt(n: i64) -> Sp {
+    Sp(n * Sp::PT.0)
+}
+
+impl crate::Formulas for TestFormulas {
+    fn layout(&self, source: &str, cx: &crate::FormulaContext<'_>) -> Result<crate::FormulaLayout, String> {
+        self.0.lock().unwrap().push(cx.size);
+        if source == "error" {
+            return Err("失敗".into());
+        }
+        Ok(crate::FormulaLayout {
+            width: pt(20),
+            ascent: pt(8),
+            descent: pt(3),
+            items: vec![
+                crate::FormulaItem::Glyph { id: 1, x: Sp::ZERO, y: Sp::ZERO, size: cx.size, fill: None },
+                crate::FormulaItem::Rule {
+                    rect: crate::Rect { x: pt(2), y: pt(-3), width: pt(10), height: pt(1) },
+                    fill: Some(crate::Fill::new(crate::Color::Gray(Scaled::ONE))),
+                },
+            ],
+            problems: vec![],
+        })
+    }
+}
+
+fn formula(source: &str) -> Inline {
+    Inline::new(
+        InlineKind::Formula(crate::Formula { source: source.into(), alt: "alt".into(), display: false }),
+        SourceSpan::default(),
+    )
+}
+
+fn formula_doc(direction: Direction, inlines: Vec<Inline>) -> Option<Document> {
+    let mut f = fonts()?;
+    f.math = Some(f.latin.clone());
+    Some(Document {
+        settings: settings(f, direction, 30),
+        blocks: vec![Block::Paragraph(para_of(inlines))],
+        counters: vec![],
+        script_lang: None,
+        spans: vec![],
+    })
+}
+
+#[test]
+fn formula_heading_size() {
+    let Some(mut doc) = formula_doc(Direction::Yoko, vec![]) else { return };
+    doc.blocks[0] = Block::Heading(crate::Heading {
+        paragraph: para_of(vec![formula("x")]),
+        size: Scaled(98304),
+        lines: 2,
+        level: 1,
+        ..Default::default()
+    });
+    let calls = TestFormulas::default();
+    let mut engine = Engine::new();
+    engine.set_formulas(calls.clone());
+    engine.layout(&doc, Mode::Preview { focus: None });
+    assert_eq!(*calls.0.lock().unwrap(), [pt(15)]);
+}
+
+#[test]
+fn formula_fallback() {
+    for (composer, font, message) in [
+        (false, true, crate::Message::FormulaUnavailable),
+        (true, false, crate::Message::FormulaUnavailable),
+        (true, true, crate::Message::FormulaFailed { why: "失敗".into() }),
+    ] {
+        let Some(mut doc) = formula_doc(Direction::Yoko, vec![formula("error")]) else { return };
+        if !font {
+            doc.settings.fonts.math = None;
+        }
+        let mut engine = Engine::new();
+        if composer {
+            engine.set_formulas(TestFormulas::default());
+        }
+        let l = engine.layout(&doc, Mode::Preview { focus: None });
+        assert_eq!(page_text(&l, 0), "alt");
+        assert_eq!(l.diagnostics.len(), 1);
+        assert_eq!(l.diagnostics[0].message, message);
+    }
+}
+
+#[test]
+fn formula_reuse() {
+    let Some(mut doc) = formula_doc(Direction::Yoko, vec![formula("x")]) else { return };
+    let calls = TestFormulas::default();
+    let mut engine = Engine::new();
+    engine.set_formulas(calls.clone());
+    let mode = Mode::Preview { focus: None };
+    engine.layout(&doc, mode);
+    engine.layout(&doc, mode);
+    assert_eq!(calls.0.lock().unwrap().len(), 1);
+    doc.blocks[0] = Block::Paragraph(para_of(vec![formula("y")]));
+    engine.layout(&doc, mode);
+    assert_eq!(calls.0.lock().unwrap().len(), 2);
+}
+
+#[cfg(feature = "cache")]
+#[test]
+fn formula_cache_round_trip() {
+    let Some(doc) = formula_doc(Direction::Yoko, vec![formula("x")]) else { return };
+    let calls = TestFormulas::default();
+    let mut first = Engine::new();
+    first.set_formulas(calls.clone());
+    let mode = Mode::Preview { focus: None };
+    let expected = first.layout(&doc, mode);
+    let mut bytes = Vec::new();
+    first.save_cache(&mut bytes).unwrap();
+    let mut second = Engine::new();
+    second.set_formulas(calls.clone());
+    assert!(second.load_cache(bytes.as_slice()).unwrap());
+    assert_eq!(second.layout(&doc, mode), expected);
+    assert_eq!(calls.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn formula_spacing() {
+    let Some(doc) = formula_doc(Direction::Yoko, vec![]) else { return };
+    let gaps = |middle| {
+        let p = para_of(vec![text("漢"), middle, text("字")]);
+        let para = build_with_formulas(&doc.settings, &p, Some(&TestFormulas::default()));
+        assert!(para.problems.is_empty());
+        let gap = |s: &para::Seam| para.glue(s.mid).natural + s.mid.kern;
+        [gap(para.seams.first().unwrap()), gap(para.seams.last().unwrap())]
+    };
+    assert_eq!(gaps(formula("x")), gaps(text("word")));
 }

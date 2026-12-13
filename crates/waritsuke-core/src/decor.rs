@@ -42,6 +42,7 @@ impl HeadingMark {
         for i in &p.inlines {
             match &i.kind {
                 InlineKind::Text(s) => t.push_str(s),
+                InlineKind::Formula(f) => t.push_str(&f.alt),
                 InlineKind::Counter(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
                 InlineKind::CounterRef(r) => t.push_str(r.text.as_deref().unwrap_or("??")),
                 InlineKind::Ruby(r) => push_base(&mut t, &r.kind),
@@ -309,6 +310,8 @@ impl<'a> Canvas<'a> {
         let scale = if style.size.0 > 0 { style.size } else { Scaled::ONE };
         let s = self.s;
         let cx = Ctx {
+            formulas: None,
+            math: s.fonts.math.as_ref(),
             fonts: self.fonts.view(),
             direction: style.direction,
             ja_size: s.ja_font_size().scale(scale),
