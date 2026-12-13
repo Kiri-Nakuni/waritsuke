@@ -124,3 +124,39 @@ fn converts_with_xdvipdfmx() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn formula_font() {
+    use waritsuke_core::{FormulaContext, FormulaItem, FormulaLayout, Formulas, Sp};
+    struct TestFormulas;
+    impl Formulas for TestFormulas {
+        fn layout(&self, _: &str, cx: &FormulaContext<'_>) -> Result<FormulaLayout, String> {
+            Ok(FormulaLayout {
+                width: cx.size,
+                ascent: cx.size,
+                descent: Sp::ZERO,
+                items: vec![FormulaItem::Glyph { id: 1, x: Sp::ZERO, y: Sp::ZERO, size: cx.size, fill: None }],
+                problems: vec![],
+            })
+        }
+    }
+    let src = format!(
+        "---\nmode = unpaged\nchars = 20\nbaselineskip = 18pt\n\
+        jafont = {FONTS}/public/haranoaji/HaranoAjiMincho-Regular.otf\n\
+        font = {FONTS}/public/tex-gyre/texgyretermes-regular.otf\n\
+        mathfont = {FONTS}/public/stix2-otf/STIXTwoMath-Regular.otf\n---\n\\formula{{x}}"
+    );
+    let fonts = waritsuke_texlike::SystemFonts::new();
+    let Ok(doc) = waritsuke_texlike::parse(&src).unwrap().into_document(|f| fonts.load(f, Path::new("."))) else {
+        return;
+    };
+    let mut engine = Engine::new();
+    engine.set_formulas(TestFormulas);
+    let l = engine.layout(&doc, Mode::Preview { focus: None });
+    assert!(l.diagnostics.is_empty());
+    let dir = work_dir("formula");
+    let xdv = waritsuke_xdv::write(&l, &mut Files::new(dir.join("fonts"), &dir)).unwrap();
+    assert!(xdv.warnings.is_empty());
+    let name = format!("{:032x}.otf", doc.settings.fonts.math.unwrap().id().value());
+    assert!(contains(&xdv.bytes, &name) > 0);
+}

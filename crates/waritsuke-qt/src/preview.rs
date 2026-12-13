@@ -36,7 +36,6 @@ pub fn object_base(file: &str, base_dir: &str) -> std::path::PathBuf {
 }
 
 /// 組版の依頼の状態。
-#[derive(Default)]
 pub struct Preview {
     /// 組版スレッドと共有するエンジン（段落のキャッシュを持つので、組み直しの間で使い回す）。
     engine: Arc<Mutex<Engine>>,
@@ -44,6 +43,14 @@ pub struct Preview {
     pub layout: Option<Arc<Layout>>,
     /// 依頼の世代。
     request: Arc<AtomicU64>,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        let mut engine = Engine::new();
+        engine.set_formulas(waritsuke_math::MathMl);
+        Self { engine: Arc::new(Mutex::new(engine)), layout: None, request: Arc::default() }
+    }
 }
 
 impl Preview {

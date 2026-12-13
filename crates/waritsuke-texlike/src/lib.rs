@@ -95,7 +95,7 @@ impl Manuscript {
     pub fn lang(&self) -> Lang {
         self.front.lang
     }
-    /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたフォントの指定（`jafont`、`font`、
+    /// フォントを読み込んで文書にする。`load` はフロントマターに書かれたフォントの指定（`jafont`、`font`、`mathfont`、
     /// `override`、`fallback`、`face`）を受け取り、フォントを返す。パスの解決（原稿の位置からの相対パス など）と名前の
     /// 検索は `load` の責務（ふつうは [`SystemFonts::load`]）。
     pub fn into_document<E>(self, mut load: impl FnMut(&FontSpec) -> Result<FontData, E>) -> Result<Document, E> {
@@ -120,7 +120,7 @@ impl Manuscript {
             })
             .collect::<Result<_, E>>()?;
         let fonts = FontSet {
-            math: None,
+            math: f.math_font.as_ref().map(&mut load).transpose()?,
             ja: load(&f.ja_font)?,
             latin: load(&f.latin_font)?,
             overrides,

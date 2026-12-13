@@ -34,6 +34,7 @@ pub(crate) struct FrontMatter {
     pub body: BodyDefaults,
     pub ja_font: FontSpec,
     pub latin_font: FontSpec,
+    pub math_font: Option<FontSpec>,
     pub overrides: Vec<RuleSpec>,
     pub fallback: Vec<RuleSpec>,
     pub faces: Vec<FaceSpec>,
@@ -118,6 +119,7 @@ struct Raw {
     leading: Option<Length>,
     ja_font: Option<FontSpec>,
     latin_font: Option<FontSpec>,
+    math_font: Option<FontSpec>,
     overrides: Vec<RuleSpec>,
     fallback: Option<Vec<RuleSpec>>,
     faces: Vec<FaceSpec>,
@@ -555,6 +557,7 @@ impl Raw {
                 put(&mut self.warichu_gap, v, dup)
             }
             "jafont" => put(&mut self.ja_font, parse_font(raw).map_err(&err)?, dup),
+            "mathfont" => put(&mut self.math_font, parse_font(raw).map_err(&err)?, dup),
             "font" => put(&mut self.latin_font, parse_font(raw).map_err(&err)?, dup),
             // 上書きのフォントは一行に一つ。繰り返して書いた順に並べる。
             "override" => {
@@ -728,6 +731,7 @@ impl Raw {
             },
             ja_font,
             latin_font,
+            math_font: self.math_font,
             overrides: self.overrides,
             fallback: self.fallback.unwrap_or_default(),
             faces: self.faces,

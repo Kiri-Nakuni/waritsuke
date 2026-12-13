@@ -1098,6 +1098,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "waritsuke-core",
  "waritsuke-highlight",
+ "waritsuke-math",
  "waritsuke-texlike",
 ]
 
@@ -1108,6 +1109,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "waritsuke-core",
  "waritsuke-highlight",
+ "waritsuke-math",
  "waritsuke-texlike",
  "waritsuke-xdv",
 ]

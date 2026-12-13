@@ -22,7 +22,9 @@ fn main() {
         .unwrap_or_else(|e| panic!("{e:?}"))
         .into_document(|f| fonts.load(f, base))
         .expect("フォント");
-    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let mut engine = Engine::new();
+    engine.set_formulas(waritsuke_math::MathMl);
+    let layout = engine.layout(&doc, Mode::Preview { focus: None });
     register_fonts(&layout);
     std::fs::create_dir_all(out).expect("出力のフォルダ");
     for (i, page) in layout.pages.iter().enumerate() {

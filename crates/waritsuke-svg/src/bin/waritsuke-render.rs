@@ -58,6 +58,7 @@ fn main() {
         penalties.empty_line = v;
     }
     let mut engine = Engine::with_penalties(penalties);
+    engine.set_formulas(waritsuke_math::MathMl);
     let t = std::time::Instant::now();
     let layout = engine.layout(&doc, mode);
     eprintln!("組版：{:?}、{} ページ", t.elapsed(), layout.pages.len());
@@ -123,7 +124,9 @@ fn regions(src: &str, out: &str) {
     };
     // 1〜3 ページ。2・3 ページが見開き。
     doc.blocks = vec![para(), Block::PageBreak(PageBreak::Page), para(), Block::PageBreak(PageBreak::Page), para()];
-    let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let mut engine = Engine::new();
+    engine.set_formulas(waritsuke_math::MathMl);
+    let layout = engine.layout(&doc, Mode::Preview { focus: None });
     let pages: Vec<_> = layout.pages.iter().skip(1).collect();
     std::fs::write(out, waritsuke_svg::regions_svg(&pages)).expect("書き出し");
 }

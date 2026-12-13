@@ -795,6 +795,37 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             b.noindent = true;
             Ok(())
         }
+        "formula" => {
+            let opts = read_option(sc)?;
+            let (from, to) = balanced_arg(sc)?;
+            let mut alt = None;
+            let mut display = None;
+            for item in crate::object::split_items(opts.as_deref().unwrap_or_default()) {
+                let Some((key, value)) = item.split_once('=') else {
+                    return Err(ParseError::new(at, sc.pos, format!("`キー=値` の形でない：`{item}`")));
+                };
+                let (key, value) = (key.trim(), crate::object::unquote(value.trim()));
+                match key {
+                    "alt" if alt.is_none() => alt = Some(value.to_owned()),
+                    "display" if display.is_none() => {
+                        display = Some(
+                            value
+                                .parse::<bool>()
+                                .map_err(|_| ParseError::new(at, sc.pos, "`display` は `true`・`false`"))?,
+                        );
+                    }
+                    "alt" | "display" => return Err(ParseError::new(at, sc.pos, format!("`{key}` が二度指定された"))),
+                    _ => return Err(ParseError::new(at, sc.pos, format!("数式の未知のキー：`{key}`"))),
+                }
+            }
+            let f = waritsuke_core::Formula {
+                source: sc.src[from..to].to_owned(),
+                alt: alt.unwrap_or_default(),
+                display: display.unwrap_or_default(),
+            };
+            b.push_inline(InlineKind::Formula(f), span(at, sc.pos), None, None);
+            Ok(())
+        }
         "footnote" | "endnote" | "sidenote" | "headnote" => {
             let kind = match name {
                 "footnote" => NoteKind::Footnote,

@@ -33,7 +33,9 @@ fn fixtures_lay_out_cleanly() {
                 continue;
             }
         };
-        let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let mut engine = Engine::new();
+        engine.set_formulas(waritsuke_math::MathMl);
+        let layout = engine.layout(&doc, Mode::Preview { focus: None });
         assert!(!layout.pages.is_empty(), "{name}");
         assert!(layout.diagnostics.is_empty(), "{name}: {:?}", layout.diagnostics);
         laid_out += 1;

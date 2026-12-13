@@ -1721,3 +1721,31 @@ fn contents_index_line_numbers() {
     assert_eq!(paged("linenumbers = none\n").unwrap(), None);
     assert!(paged("linenumbers = step=0\n").is_err());
 }
+
+#[test]
+fn formula_syntax() {
+    let src = "<math>\n  <mtext>\\alpha {a}  b</mtext>\n</math>";
+    let p = body(&format!(r#"\formula[alt="a,b", display=true]{{{src}}}\formula{{x}}"#));
+    assert_eq!(
+        p[0],
+        [
+            InlineKind::Formula(waritsuke_core::Formula { source: src.into(), alt: "a,b".into(), display: true }),
+            InlineKind::Formula(waritsuke_core::Formula { source: "x".into(), ..Default::default() }),
+        ]
+    );
+    let nested = r"\begin{quote}
+\formula{x}
+\end{quote}
+
+\begin{table}
+\formula{x} & \formula{y}
+\end{table}";
+    let d = doc(&format!("{FRONT}{nested}"));
+    assert!(matches!(&d.blocks[..], [Block::Quote(_), Block::Table(_)]));
+    assert!(d.settings.fonts.math.is_none());
+    let front = FRONT.replace("chars =", "mathfont = math.otf\nchars =");
+    assert_eq!(doc(&front).settings.fonts.math.unwrap().bytes(), b"math.otf");
+    for bad in ["alt=a,alt=b", "display=true,display=false", "unknown=1", "display=yes"] {
+        assert!(!body_err(&format!("\\formula[{bad}]{{x}}")).is_empty());
+    }
+}

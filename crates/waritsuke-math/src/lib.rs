@@ -1,7 +1,6 @@
 //! MathML の数式を、OpenType の MATH テーブルを持つフォントで組み、コアと同じ単位（[`Sp`]）の字形と矩形で返す。
 //!
-//! コアはこのクレートに依存しない。組版の中から数式を組む口と、結果を表示リストに載せる形は docs/design-math.md に
-//! ある（まだつないでいない）。TeX の数式は読まない。MathML に直すのは入力の層の仕事。
+//! [`MathMl`] を [`waritsuke_core::Engine::set_formulas`] に渡すと行中の式を組める。TeX の数式は読まない。
 //!
 //! 数式の組版は [formulary](https://github.com/ophymx/formulary) で行う。取り替えられるように、その型は公開の API に
 //! 出さない。
@@ -9,15 +8,16 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use formulary::ast::{MathRoot, Node};
+use formulary::ast::{DisplayMode, MathRoot, Node};
 use skrifa::{FontRef, MetadataProvider};
-use waritsuke_core::{Color, FontData, FontId, Rect, Scaled, Sp};
+use waritsuke_core::{
+    Color, Fill, FontData, FormulaContext, FormulaItem, FormulaLayout, FormulaProblem, Formulas, Rect, Scaled, Sp,
+};
 
 /// 数式の組み手。フォント一つにつき一つ作り、使い回す（フォントの表を読むのは作るときだけ）。
 pub struct MathFont<'a> {
     font: formulary::MathFont<'a>,
     charmap: skrifa::charmap::Charmap<'a>,
-    id: FontId,
 }
 
 impl<'a> MathFont<'a> {
@@ -28,119 +28,73 @@ impl<'a> MathFont<'a> {
             formulary::FontError::Face(why) => Error::Font(why),
         })?;
         let face = FontRef::from_index(data.bytes(), data.index()).map_err(|e| Error::Font(e.to_string()))?;
-        Ok(MathFont { font, charmap: face.charmap(), id: data.id() })
+        Ok(MathFont { font, charmap: face.charmap() })
     }
 
-    /// `<math>` を根とする MathML を、字の大きさ `size` で組む。行中の式か別行の式かは `display` 属性で決まる。
+    /// `<math>` を根とする MathML を、字の大きさ `size` で組む。`display` は根の同名の属性に優先する。
     ///
     /// XML として読めなければ誤り。知らない要素と、フォントにない字は、残りを組んだうえで
-    /// [`MathLayout::warnings`] に入れる。
-    pub fn layout(&self, mathml: &str, size: Sp) -> Result<MathLayout, Error> {
-        let root = formulary::parse(mathml).map_err(|e| Error::MathMl(e.to_string()))?;
+    /// [`FormulaLayout::problems`] に入れる。
+    pub fn layout(&self, mathml: &str, size: Sp, display: bool) -> Result<FormulaLayout, Error> {
+        let mut root = formulary::parse(mathml).map_err(|e| Error::MathMl(e.to_string()))?;
+        root.display = if display { DisplayMode::Block } else { DisplayMode::Inline };
         // formulary は 1 単位を CSS の px とみなして `pt`・`px` の長さを解く。1in = 72.27pt = 96px。
         let px = Sp::PT.0 as f64 * 72.27 / 96.0;
         let options = formulary::LayoutOptions { font_size: (size.0 as f64 / px) as f32 };
         let laid = formulary::layout(&root, &self.font, &options);
         let sp = |v: f32| Sp((f64::from(v) * px).round() as i64);
         let rect = |x, y, w, h| Rect { x: sp(x), y: sp(y), width: sp(w), height: sp(h) };
+        let mut problems = self.problems(&root);
+        if laid.items.iter().any(|i| matches!(i, formulary::Item::Glyph { mirrored: true, .. })) {
+            problems.push(FormulaProblem::Mirrored);
+        }
         let items = laid.items.iter().filter_map(|item| match *item {
-            formulary::Item::Glyph { id, x, y, size, advance, color, mirrored } => Some(MathItem::Glyph(MathGlyph {
-                id: id.0,
-                x: sp(x),
-                y: sp(y),
-                size: sp(size),
-                advance: sp(advance),
-                color: color.map(paint),
-                mirrored,
-            })),
+            formulary::Item::Glyph { id, x, y, size, color, .. } => {
+                Some(FormulaItem::Glyph { id: id.0, x: sp(x), y: sp(y), size: sp(size), fill: color.map(paint) })
+            }
             formulary::Item::Rule { x, y, w, h, color } => {
-                Some(MathItem::Rule { rect: rect(x, y, w, h), color: color.map(paint) })
+                Some(FormulaItem::Rule { rect: rect(x, y, w, h), fill: color.map(paint) })
             }
             formulary::Item::Background { x, y, w, h, color } => {
-                Some(MathItem::Rule { rect: rect(x, y, w, h), color: Some(paint(color)) })
+                Some(FormulaItem::Rule { rect: rect(x, y, w, h), fill: Some(paint(color)) })
             }
             _ => None,
         });
-        Ok(MathLayout {
-            font: self.id,
+        Ok(FormulaLayout {
             width: sp(laid.width),
             ascent: sp(laid.ascent),
             descent: sp(laid.descent),
             items: items.collect(),
-            warnings: self.warnings(&root),
+            problems,
         })
     }
 
-    fn warnings(&self, root: &MathRoot) -> Vec<Warning> {
+    fn problems(&self, root: &MathRoot) -> Vec<FormulaProblem> {
         let mut missing = BTreeSet::new();
         let mut check = |text: &str| {
             missing.extend(text.chars().filter(|&c| !is_invisible(c) && self.charmap.map(c).is_none()));
         };
         root.children.iter().for_each(|n| each_text(n, &mut check));
         let structure = root.warnings.iter().map(|w| match w {
-            formulary::Warning::UnknownElement { element } => Warning::UnknownElement(element.clone()),
+            formulary::Warning::UnknownElement { element } => FormulaProblem::UnknownElement(element.clone()),
             formulary::Warning::InvalidStructure { element, detail } => {
-                Warning::InvalidStructure { element: element.clone(), detail: detail.clone() }
+                FormulaProblem::InvalidStructure { element: element.clone(), detail: detail.clone() }
             }
         });
-        structure.chain(missing.into_iter().map(Warning::MissingGlyph)).collect()
+        structure.chain(missing.into_iter().map(FormulaProblem::MissingGlyph)).collect()
     }
 }
 
-/// 組んだ数式。原点は左端の基準線の上で、x は右、y は下に増える（横書き。縦組で倒すのは置く側）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct MathLayout {
-    /// [`MathGlyph::id`] の属するフォント。
-    pub font: FontId,
-    pub width: Sp,
-    /// 基準線から上・下への大きさ（どちらも正）。
-    pub ascent: Sp,
-    pub descent: Sp,
-    /// 描く順（先のものが下）。
-    pub items: Vec<MathItem>,
-    pub warnings: Vec<Warning>,
+/// MathML の行中の式を指定されたフォントで組む。
+pub struct MathMl;
+
+impl Formulas for MathMl {
+    fn layout(&self, source: &str, cx: &FormulaContext<'_>) -> Result<FormulaLayout, String> {
+        MathFont::new(cx.font).and_then(|font| font.layout(source, cx.size, cx.display)).map_err(|e| e.to_string())
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MathItem {
-    Glyph(MathGlyph),
-    /// 塗りつぶした矩形（分数の線、根号の線、背景）。`color` の `None` は本文の字の色。
-    Rule {
-        rect: Rect,
-        color: Option<(Color, Scaled)>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct MathGlyph {
-    pub id: u16,
-    /// 字形の原点。
-    pub x: Sp,
-    pub y: Sp,
-    /// 字の大きさ（添え字では数式の字の大きさより小さい）。
-    pub size: Sp,
-    pub advance: Sp,
-    /// 色と不透明度（0〜1）。`None` は本文の字の色。
-    pub color: Option<(Color, Scaled)>,
-    /// 送り幅の中央で左右を反転して描く（右から左へ書く数式の根号）。
-    pub mirrored: bool,
-}
-
-/// 組めたが、そのとおりには描けない所。
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Warning {
-    /// 数式のフォントにない字。描かれず、幅も取らない。
-    MissingGlyph(char),
-    /// 知らない要素。中身を並べて組んだ。
-    UnknownElement(String),
-    /// 子の数などが合わない要素。中身を並べて組んだ。
-    InvalidStructure { element: String, detail: String },
-}
-
+/// 数式のフォントか MathML を読めない。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -164,9 +118,11 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn paint(c: formulary::Color) -> (Color, Scaled) {
+fn paint(c: formulary::Color) -> Fill {
     let unit = |v: u8| Scaled(i32::from(v) * Scaled::ONE.0 / 255);
-    (Color::Srgb { r: unit(c.r), g: unit(c.g), b: unit(c.b) }, unit(c.a))
+    let mut fill = Fill::new(Color::Srgb { r: unit(c.r), g: unit(c.g), b: unit(c.b) });
+    fill.alpha = unit(c.a);
+    fill
 }
 
 /// 字形がなくてもよい字：空白と、見えない演算子（関数の適用、見えない積・区切り・和）。
