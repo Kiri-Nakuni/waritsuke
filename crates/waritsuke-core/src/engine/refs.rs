@@ -68,33 +68,47 @@ pub fn resolve_refs(doc: &mut Document, layout: &Layout, missing: &mut Vec<(crat
     changed
 }
 
-/// ページ番号の並び（[`crate::PageList`]）の字：同じページは一つにまとめて昇順に並べ、三つ以上続くページを範囲に
-/// する。
+/// ページ番号の並び（[`crate::PageList`]）の字：同じページは一つにまとめてページの順に並べ、三つ以上続くページを範囲に
+/// する。ノンブルを数え直す所（[`crate::Block::Folio`]）は、ページが続いていても範囲をまたがせない。
 fn page_list<'l>(
     r: &crate::PageList,
     find: &dyn Fn(&str) -> Option<&'l crate::AnchorPlace>,
     missing: &mut Vec<(crate::ReferenceKind, String)>,
 ) -> String {
-    let mut pages: Vec<(usize, String)> = Vec::new();
+    let mut pages: Vec<(usize, Option<crate::Folio>)> = Vec::new();
     for name in &r.names {
         match find(name) {
-            Some(a) => pages.push((a.page, a.folio.map_or((a.page + 1).to_string(), |f| f.label()))),
+            Some(a) => pages.push((a.page, a.folio)),
             None => missing.push((crate::ReferenceKind::Page, name.clone())),
         }
     }
-    pages.sort();
+    pages.sort_by_key(|p| p.0);
     pages.dedup_by_key(|p| p.0);
+    let label = |(page, folio): (usize, Option<crate::Folio>)| folio.map_or((page + 1).to_string(), |f| f.label());
+    // 隣のページとのノンブルの差。書き方が違えば続かない。
+    let step = |a: (usize, Option<crate::Folio>), b: (usize, Option<crate::Folio>)| {
+        (b.0 == a.0 + 1).then_some(())?;
+        match (a.1, b.1) {
+            (Some(x), Some(y)) if x.style == y.style => {
+                Some(i64::from(y.number) - i64::from(x.number)).filter(|d| d.abs() == 1)
+            }
+            (None, None) => Some(1),
+            _ => None,
+        }
+    };
     let mut parts = Vec::new();
     let mut k = 0;
     while k < pages.len() {
         let mut j = k;
-        while j + 1 < pages.len() && pages[j + 1].0 == pages[j].0 + 1 {
-            j += 1;
+        if let Some(d) = pages.get(k + 1).and_then(|&next| step(pages[k], next)) {
+            while j + 1 < pages.len() && step(pages[j], pages[j + 1]) == Some(d) {
+                j += 1;
+            }
         }
         if j >= k + 2 {
-            parts.push(format!("{}{}{}", pages[k].1, r.range, pages[j].1));
+            parts.push(format!("{}{}{}", label(pages[k]), r.range, label(pages[j])));
         } else {
-            parts.extend(pages[k..=j].iter().map(|p| p.1.clone()));
+            parts.extend(pages[k..=j].iter().copied().map(label));
         }
         k = j + 1;
     }

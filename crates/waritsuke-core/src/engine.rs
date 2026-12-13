@@ -416,9 +416,9 @@ impl Engine {
         let foot_spec = foot.footnotes(stacked.flow.notes(), s.direction);
         let paginated = geometry.paginate(stacked.flow.pieces(), keep_at_verso, &foot_spec);
         let placed = &paginated.placed;
-        let anchors = output::anchors(&cx, stacked.flow.rows(), placed);
         let parallel = output::parallel_lines(&cx, &parallel_kinds, &foot, stacked.flow.notes(), placed);
         let marks = output::PageMarks::new(&cx, &stacked, &paginated, &parallel, foot.size);
+        let anchors = output::anchors(&cx, stacked.flow.rows(), placed, &marks);
         geometry.set_sections(marks.used.clone());
 
         // 表示リストを作る。

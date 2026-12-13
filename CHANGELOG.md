@@ -7,6 +7,9 @@
 
 ### 追加
 
+- 別ノンブル `Block::Folio`（`Numbering`）：次の要素のページからノンブルを数え直す（前付は i, ii、本文は 1, 2 など）。
+  ページ参照・目次・索引も数え直した番号を使い、索引のページの範囲は数え直す所をまたがない。本の中の位置と、
+  数え方を別に持つ `FolioMark` は変わらない。テスト用の記法は `\folio[start=…, style=…, order=…]`。
 - 新しいクレート `waritsuke-math`：MathML の数式を、MATH テーブルのあるフォントで組み、寸法・字形・矩形で返す
   `MathFont::layout`。フォントにない字は `Warning::MissingGlyph` で知らせる。コアとはまだつないでいない。
 - 設計の提案：数式（`docs/design-math.md`）、参考文献のデータベース（`docs/design-bibtex.md`）、ノンブルの切り替えと

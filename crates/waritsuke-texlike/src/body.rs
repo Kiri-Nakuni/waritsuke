@@ -35,6 +35,7 @@ use waritsuke_core::{
 use crate::ParseError;
 use crate::color::ColorTable;
 use crate::dimen::{parse_length, parse_scaled};
+use crate::front::{FOLIO_ORDERS, FOLIO_STYLES, choose};
 use crate::heading::{HeadingLevels, HeadingSpec, level_of};
 use crate::list::{ListLevel, add_lengths};
 use crate::style::{StyleDelta, StyleKeys};
@@ -971,6 +972,29 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             run(&mut inner, b, errors);
             b.flush_text();
             b.inline_style = outer;
+            Ok(())
+        }
+        "folio" => {
+            let opts = read_option(sc)?;
+            let mut n = waritsuke_core::Numbering::default();
+            for item in crate::object::split_items(opts.as_deref().unwrap_or("")) {
+                let Some((k, v)) = item.split_once('=') else {
+                    return Err(ParseError::new(at, sc.pos, "キー=値 の形で書く"));
+                };
+                let (k, v) = (k.trim(), crate::object::unquote(v.trim()));
+                let bad = |m: String| ParseError::new(at, sc.pos, m);
+                match k {
+                    "start" => n.start = v.parse().map_err(|_| bad(format!("`start` は 0 以上の整数：`{v}`")))?,
+                    "style" => n.style = choose(k, v, &FOLIO_STYLES).map_err(bad)?,
+                    "order" => n.order = choose(k, v, &FOLIO_ORDERS).map_err(bad)?,
+                    _ => return Err(bad(format!("`\\folio` に `{k}` はない"))),
+                }
+            }
+            if b.quote.is_some() || b.in_note || b.title_page.is_some() {
+                return Err(ParseError::new(at, sc.pos, "`\\folio` は引用・注・扉の中に置けない"));
+            }
+            b.end_paragraph();
+            b.blocks.push(Block::Folio(n));
             Ok(())
         }
         "nofolio" => {

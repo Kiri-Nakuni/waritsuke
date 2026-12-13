@@ -120,6 +120,8 @@ pub enum Slot<'a> {
     TitleEnd(&'a crate::TitlePage),
     /// 次の要素のページにノンブルを置かない。
     NoFolio,
+    /// 次の要素のページからノンブルを数え直す。
+    Folio(crate::Numbering),
     PageColor(Option<&'a crate::Fill>),
     /// 浮動体の強制排出（次の要素の前）。
     FloatBarrier,
@@ -467,6 +469,7 @@ impl<'a> Sequence<'a> {
                 }
                 Block::PageBreak(b) => seq.order.push(Slot::Break(*b)),
                 Block::NoFolio => seq.order.push(Slot::NoFolio),
+                Block::Folio(n) => seq.order.push(Slot::Folio(*n)),
                 Block::PageColor(c) => seq.order.push(Slot::PageColor(c.as_ref())),
                 Block::FloatBarrier => seq.order.push(Slot::FloatBarrier),
                 Block::KeepStart => seq.order.push(Slot::KeepStart(false)),

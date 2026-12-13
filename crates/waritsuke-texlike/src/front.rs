@@ -355,22 +355,8 @@ impl Raw {
                 n => put(&mut self.first_page, n, dup),
             },
             "foliostart" => put(&mut self.folio_start, uint()?, dup),
-            "folio" => put(
-                &mut self.folio_style,
-                choose(
-                    key,
-                    value,
-                    &[("arabic", FolioStyle::Arabic), ("kanji", FolioStyle::Kanji), ("roman", FolioStyle::RomanLower)],
-                )
-                .map_err(&err)?,
-                dup,
-            ),
-            "folioorder" => put(
-                &mut self.folio_order,
-                choose(key, value, &[("ascending", FolioOrder::Ascending), ("descending", FolioOrder::Descending)])
-                    .map_err(&err)?,
-                dup,
-            ),
+            "folio" => put(&mut self.folio_style, choose(key, value, &FOLIO_STYLES).map_err(&err)?, dup),
+            "folioorder" => put(&mut self.folio_order, choose(key, value, &FOLIO_ORDERS).map_err(&err)?, dup),
             "foliopos" | "revfoliopos" => {
                 const NAMES: [(&str, FolioPosition); 8] = [
                     ("foreedge-top", FolioPosition::ForeEdgeTop),
@@ -776,7 +762,12 @@ impl Raw {
 }
 
 /// 名前の決まった値の一つを選ぶ。
-fn choose<T: Copy>(key: &str, value: &str, pairs: &[(&str, T)]) -> Result<T, String> {
+pub(crate) const FOLIO_STYLES: [(&str, FolioStyle); 3] =
+    [("arabic", FolioStyle::Arabic), ("kanji", FolioStyle::Kanji), ("roman", FolioStyle::RomanLower)];
+pub(crate) const FOLIO_ORDERS: [(&str, FolioOrder); 2] =
+    [("ascending", FolioOrder::Ascending), ("descending", FolioOrder::Descending)];
+
+pub(crate) fn choose<T: Copy>(key: &str, value: &str, pairs: &[(&str, T)]) -> Result<T, String> {
     pairs.iter().find(|(name, _)| *name == value).map(|&(_, v)| v).ok_or_else(|| {
         let names: Vec<_> = pairs.iter().map(|(n, _)| format!("`{n}`")).collect();
         format!("`{key}` は {} のどれか：`{value}`", names.join("・"))

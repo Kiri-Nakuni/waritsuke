@@ -107,7 +107,7 @@ impl PageInfo<'_> {
         self.place
     }
 
-    /// ページのノンブル（[`crate::Pagination::folio`] で数えたもの）。
+    /// ページのノンブル（[`crate::Pagination::folio`]・[`crate::Block::Folio`] で数えたもの）。
     pub fn folio(&self) -> Option<Folio> {
         self.folio
     }
@@ -363,11 +363,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// 組み込みのノンブル（[`Pagination::folio_marks`]）を描き、それぞれの字の枠を返す。`hidden` なら描かない。
-    /// `(ja_size, leading)` は基本版面の字の大きさと行間。
+    /// `index` は文書の何番目のページか（0 始まり）、`folio` はそのページのノンブル。`(ja_size, leading)` は基本版面の
+    /// 字の大きさと行間。
     pub(crate) fn folio_marks(
         &mut self,
         hidden: bool,
-        index: usize,
+        (index, folio): (usize, Option<Folio>),
         place: PagePlace,
         b: Rect,
         (ja_size, leading): (Sp, Sp),
@@ -379,9 +380,12 @@ impl<'a> Canvas<'a> {
         }
         let left = place.side == PageSide::Left;
         for (k, m) in p.folio_marks.iter().enumerate() {
-            let numbering = m.numbering.unwrap_or(p.folio);
-            let Some(number) = numbering.number(index) else { continue };
-            let label = format!("{}{}{}", m.prefix, Folio { number, style: numbering.style }.label(), m.suffix);
+            let folio = match m.numbering {
+                Some(n) => n.number(index).map(|number| Folio { number, style: n.style }),
+                None => folio,
+            };
+            let Some(folio) = folio else { continue };
+            let label = format!("{}{}{}", m.prefix, folio.label(), m.suffix);
             let side = matches!(m.position, FolioPosition::ForeEdgeSideTop | FolioPosition::ForeEdgeSideBottom);
             let direction = if side { Direction::Tate } else { Direction::Yoko };
             let text = self.typeset(&label, TextStyle { direction, size: m.size });

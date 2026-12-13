@@ -5,7 +5,7 @@
 //! （行の枠）は、`k` 行目の字の外側の始まりが `k × 行送り` の位置。段組では、どの段も同じ行の位置を使い、段は
 //! 行の方向に並ぶ（横組は左から右、縦組は上から下）。
 
-use crate::display::{Folio, PagePlace, PageSide, Rect, Region};
+use crate::display::{PagePlace, PageSide, Rect, Region};
 use crate::doc::{NoteKind, PageBreak};
 use crate::length::Sp;
 use crate::settings::{
@@ -319,12 +319,6 @@ impl<'a> Geometry<'a> {
             (Binding::Right, false) | (Binding::Left, true) => PageSide::Right,
         };
         Some(PagePlace { number, side })
-    }
-
-    /// ページ `page_no`（0 始まり）のノンブル。
-    pub fn folio(&self, page_no: usize) -> Option<Folio> {
-        let n = self.paged.as_ref()?.pagination.folio;
-        Some(Folio { number: n.number(page_no)?, style: n.style })
     }
 
     /// ページありのモードの紙の大きさと、ページの左右とノンブルの決め方。

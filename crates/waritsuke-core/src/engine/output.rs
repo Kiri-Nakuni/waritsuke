@@ -10,7 +10,7 @@ use super::*;
 pub type ParallelLine = (NoteKind, crate::parallel::Line, Sp);
 
 /// アンカーと名前の付いたブロックの外部オブジェクトの置かれたページ（同じ名前は最初のもの）。
-pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed]) -> Vec<crate::AnchorPlace> {
+pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed], marks: &PageMarks<'_>) -> Vec<crate::AnchorPlace> {
     let geometry = cx.geometry;
     let mut anchors: Vec<crate::AnchorPlace> = Vec::new();
     let mut add = |name: &str, at: &Placed| {
@@ -18,7 +18,7 @@ pub fn anchors(cx: &Cx<'_>, rows: &[Row<'_>], placed: &[Placed]) -> Vec<crate::A
             anchors.push(crate::AnchorPlace {
                 name: name.into(),
                 page: at.page,
-                folio: geometry.folio(at.page),
+                folio: marks.folio(at.page),
                 column: at.column,
                 offset: at.start,
             });
@@ -96,7 +96,7 @@ pub fn parallel_lines(
         .collect()
 }
 
-/// ページごとの、使った行送り方向の長さ、要素がないか、ノンブルを置かないか、地の色。
+/// ページごとの、使った行送り方向の長さ、要素がないか、ノンブルの数え方と置かないか、地の色。
 pub struct PageMarks<'a> {
     pub count: usize,
     pub used: Vec<Sp>,
@@ -104,6 +104,8 @@ pub struct PageMarks<'a> {
     pub blank: Vec<bool>,
     /// ノンブルを置かないページ（中扉と `Block::NoFolio`）：その要素の置かれたページ。
     pub folio_hidden: Vec<bool>,
+    /// ノンブルの数え方と、それで数え始めるページ。ページなしのモードでは空。
+    numberings: Vec<(crate::Numbering, usize)>,
     /// ページの地の色：変更の置かれたページから後ろ（同じページなら後の変更）。
     pub fill: Vec<Option<&'a crate::Fill>>,
 }
@@ -135,11 +137,19 @@ impl<'a> PageMarks<'a> {
             used: vec![Sp::ZERO; count],
             blank: vec![true; count],
             folio_hidden: vec![false; count],
+            numberings: cx.geometry.paper().map_or(Vec::new(), |(_, _, p)| vec![(p.folio, 0); count]),
             fill: vec![cx.s.page.color.as_ref(); count],
         };
         for &(n, c) in &stacked.page_colors {
             if let Some(p) = m.page_of(placed, n) {
                 m.fill[p..].fill(c);
+            }
+        }
+        for &(n, numbering) in &stacked.folios {
+            if let Some(p) = m.page_of(placed, n)
+                && paged
+            {
+                m.numberings[p..].fill((numbering, p));
             }
         }
         for &n in &stacked.no_folio {
@@ -162,6 +172,12 @@ impl<'a> PageMarks<'a> {
             m.blank[l.page] = false;
         }
         m
+    }
+
+    /// ページ `page`（0 始まり）のノンブル。
+    pub fn folio(&self, page: usize) -> Option<crate::Folio> {
+        let &(n, from) = self.numberings.get(page)?;
+        Some(crate::Folio { number: n.number(page - from)?, style: n.style })
     }
 
     /// 要素 `n` の置かれたページ（要素の並びの終わりなら最後のページ）。
@@ -720,7 +736,7 @@ pub fn pages(
     for (page_no, (mut items, mut note_regions)) in body.items.into_iter().zip(body.note_regions).enumerate() {
         let mut decorations = Vec::new();
         let (width, height) = geometry.page_size(marks.used[page_no]);
-        let (place, folio) = (geometry.place(page_no), geometry.folio(page_no));
+        let (place, folio) = (geometry.place(page_no), marks.folio(page_no));
         let mut regions = geometry.regions(page_no);
         regions.append(&mut note_regions);
         let mut layers: Vec<(bool, usize, Option<String>, crate::Layer)> = Vec::new();
@@ -731,7 +747,7 @@ pub fn pages(
                 Canvas::new(s, emit.fonts, cx.latin_ex, &mut decorations, Some((colors.palette, colors.custom)));
             let folios = canvas.folio_marks(
                 marks.blank[page_no] || marks.folio_hidden[page_no],
-                page_no,
+                (page_no, folio),
                 place,
                 text_block,
                 (geometry.ja_size(), geometry.leading()),

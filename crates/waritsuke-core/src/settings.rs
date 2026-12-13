@@ -670,7 +670,7 @@ pub struct Pagination {
     pub binding: Binding,
     /// 最初のページの、本の中の物理的な位置（1 は最初の紙葉の表）。奇数なら表（おもて）のページ。
     pub first_page: u32,
-    /// ページのノンブル（[`crate::Page::folio`]）の数え方。
+    /// ページのノンブル（[`crate::Page::folio`]）の数え方。途中で変えるのは [`crate::Block::Folio`]。
     pub folio: Numbering,
     /// ノンブルを印刷する位置（JLReq §2.6.1）。空なら印刷しない。一つのページに複数置ける（逆ノンブルと通し
     /// ノンブル、隠しノンブルなど。§2.6.3）。これ以外の飾り（柱、罫、画像など）は
@@ -719,7 +719,7 @@ impl Pagination {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Numbering {
-    /// 文書の最初のページの番号。
+    /// 数え始めるページ（文書の最初のページか、[`crate::Block::Folio`] のページ）の番号。
     pub start: u32,
     pub style: FolioStyle,
     pub order: FolioOrder,
@@ -733,7 +733,7 @@ impl Default for Numbering {
 }
 
 impl Numbering {
-    /// 文書の `index` 番目（0 始まり）のページの番号。減る順で 0 より小さくなるページは `None`（印刷しない）。
+    /// 数え始めてから `index` 番目（0 始まり）のページの番号。減る順で 0 より小さくなるページは `None`（印刷しない）。
     pub fn number(self, index: usize) -> Option<u32> {
         let i = u32::try_from(index).ok()?;
         match self.order {

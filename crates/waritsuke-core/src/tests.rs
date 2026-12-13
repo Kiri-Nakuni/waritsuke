@@ -6687,6 +6687,64 @@ fn contents_and_index() {
     assert_eq!(index, "あ犬2,3な猫3AApple3");
 }
 
+/// 別ノンブル（[`Block::Folio`]）：次の要素のページから数え直す。本の中の位置と、数え方を別に持つノンブルは通し。
+/// ページ参照・目次・索引は数え直した番号を使い、索引の範囲は数え直す所をまたがない。
+#[test]
+fn folio_switch() {
+    use crate::{Folio, FolioMark, FolioOrder, FolioPosition, FolioStyle, IndexEntry, IndexTerm, Numbering, PageRef};
+    let Some(f) = fonts() else { return };
+    let mut s = settings(f, Direction::Yoko, 20);
+    paged(&mut s, Direction::Yoko, 10);
+    let PageMode::Paged { pagination, .. } = &mut s.page.mode else { unreachable!() };
+    pagination.folio.style = FolioStyle::RomanLower;
+    let through = FolioMark { numbering: Some(Numbering::default()), ..FolioMark::new(FolioPosition::CenterTop) };
+    pagination.folio_marks = vec![FolioMark::new(FolioPosition::CenterBottom), through];
+    let entry = || {
+        let path = vec![IndexTerm { key: "いぬ".into(), text: "犬".into() }];
+        Inline::new(InlineKind::IndexEntry(IndexEntry { path }), SourceSpan::default())
+    };
+    let page = |t: &str| [Block::Paragraph(para_of(vec![entry(), text(t)])), Block::PageBreak(crate::PageBreak::Page)];
+    let anchor = Inline::new(InlineKind::Anchor("先".into()), SourceSpan::default());
+    let reference = InlineKind::PageRef(PageRef {
+        name: "先".into(),
+        format: None,
+        text: None,
+        tcy: false,
+        width: Length::Zw(Scaled(2 * 65536)),
+        align: crate::LabelAlign::End,
+    });
+    let mut blocks: Vec<Block> = ["甲", "乙", "丙"].into_iter().flat_map(page).collect();
+    // 同じページで二度変えれば後のもの。
+    blocks.push(Block::Folio(Numbering { start: 9, ..Numbering::default() }));
+    blocks.push(Block::Folio(Numbering::default()));
+    blocks.extend(["丁", "戊", "己"].into_iter().flat_map(page));
+    blocks.push(Block::Paragraph(para_of(vec![anchor, text("参"), inline(reference)])));
+    blocks.push(Block::PageBreak(crate::PageBreak::Page));
+    blocks.push(Block::Folio(Numbering { start: 2, order: FolioOrder::Descending, ..Numbering::default() }));
+    blocks.push(Block::Index(crate::IndexSpec::default()));
+    let mut doc = Document { counters: vec![], settings: s, blocks, script_lang: None, spans: Vec::new() };
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    let folios: Vec<String> = l.pages.iter().map(|p| p.folio.map_or("-".into(), Folio::label)).collect();
+    assert_eq!(folios, ["i", "ii", "iii", "1", "2", "3", "4", "2"]);
+    let places: Vec<u32> = l.pages.iter().map(|p| p.place.unwrap().number).collect();
+    assert_eq!(places, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let decor = |p: usize| -> Vec<&str> {
+        l.pages[p]
+            .decorations
+            .iter()
+            .filter_map(|i| if let crate::DisplayItem::Glyphs(g) = i { Some(g.text.trim()) } else { None })
+            .collect()
+    };
+    assert_eq!((decor(2), decor(3)), (vec!["iii", "3"], vec!["1", "4"]));
+    assert!(page_text(&l, 6).contains("参4"), "{}", page_text(&l, 6));
+    assert!(page_text(&l, 7).contains("犬i–iii,1–3"), "{}", page_text(&l, 7));
+
+    // ページなしのモードでは何もしない。
+    doc.settings.page.mode = PageMode::Unpaged;
+    let l = Engine::new().layout(&doc, Mode::Preview { focus: None });
+    assert!(l.pages.iter().all(|p| p.folio.is_none()));
+}
+
 /// 目次・索引の作り方の差し替え（[`crate::Generate`]）：差し替えた方だけを使い、ほかは既定のまま。
 #[test]
 fn generate_callback() {

@@ -113,6 +113,8 @@ pub struct Stacked<'a> {
     pub fixed_paras: Vec<usize>,
     /// ノンブルを置かないページの最初の要素の番号。
     pub no_folio: Vec<usize>,
+    /// ノンブルの数え直しと、その後ろの最初の要素の番号（文書の順）。
+    pub folios: Vec<(usize, crate::Numbering)>,
     /// 重ねて描くものと、その終わり（`Err` は名前）。次の要素の番号と（文書の順）。
     pub overlays: Vec<(usize, Result<&'a crate::Overlay, &'a str>)>,
     /// ページの地の色の変更と、その後ろの最初の要素の番号（文書の順）。
@@ -211,6 +213,7 @@ pub fn stack<'a>(
         flow: Flow::default(),
         fixed_paras: Vec::new(),
         no_folio: Vec::new(),
+        folios: Vec::new(),
         overlays: Vec::new(),
         page_colors: Vec::new(),
     };
@@ -275,6 +278,10 @@ pub fn stack<'a>(
             }
             Slot::NoFolio => {
                 out.no_folio.push(flow.len());
+                continue;
+            }
+            Slot::Folio(n) => {
+                out.folios.push((flow.len(), n));
                 continue;
             }
             Slot::PageColor(c) => {

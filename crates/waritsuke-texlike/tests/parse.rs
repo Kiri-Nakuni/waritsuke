@@ -920,6 +920,17 @@ fn title_page_and_nofolio() {
 }
 
 #[test]
+fn folio_switch() {
+    let d = doc(&format!("{FRONT}前\\folio[style=roman, start=3, order=descending]後\\folio 終"));
+    let [_, Block::Folio(a), _, Block::Folio(b), _] = d.blocks.as_slice() else { panic!("{:?}", d.blocks) };
+    assert_eq!(*a, numbering(3, FolioStyle::RomanLower, FolioOrder::Descending));
+    assert_eq!(*b, numbering(1, FolioStyle::Arabic, FolioOrder::Ascending));
+    for src in ["\\folio[style=x]", "\\folio[start=-1]", "\\folio[a=1]", "\\begin{quote}\\folio\\end{quote}"] {
+        assert!(parse(&format!("{FRONT}前{src}後")).is_err(), "{src}");
+    }
+}
+
+#[test]
 fn objects() {
     use waritsuke_core::{Align, Anchor, Edge, ObjectWrap, Placement, Plane, Region, Side, TitleItem};
     let src = format!(
