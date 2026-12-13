@@ -5,6 +5,8 @@
 
 ## 未公開
 
+## 0.13.1（2026-12-14）
+
 ### 追加
 
 - 新しいクレート `waritsuke-xdv`：組んだ結果を XeTeX の XDV（ID 7）に書く `write`。xdvipdfmx で PDF になる。
