@@ -22,6 +22,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 | クレート | 内容 |
 |---|---|
 | `waritsuke-core` | Waritsukeの本体。構造化された文書（`Document`）を受け取り、表示リスト（`Layout`）を返す |
+| `waritsuke-math` | MathML の行中の式を OpenType の MATH テーブルで組む（`MathMl`） |
 | `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
 | `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
 | `waritsuke-svg` | 表示リストを SVG に描く（確認用の `waritsuke-render` も） |

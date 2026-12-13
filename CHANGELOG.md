@@ -11,9 +11,17 @@
   ページ参照・目次・索引も数え直した番号を使い、索引のページの範囲は数え直す所をまたがない。本の中の位置と、
   数え方を別に持つ `FolioMark` は変わらない。テスト用の記法は `\folio[start=…, style=…, order=…]`。
 - 新しいクレート `waritsuke-math`：MathML の数式を、MATH テーブルのあるフォントで組み、寸法・字形・矩形で返す
-  `MathFont::layout`。フォントにない字は `Warning::MissingGlyph` で知らせる。コアとはまだつないでいない。
+  `MathFont::layout`。フォントにない字は `FormulaProblem::MissingGlyph` で知らせる。
+- 行中の数式 `InlineKind::Formula`。組み手を `Engine::set_formulas` で指定する。SVG・Qt・XDV は
+  `Page::primitives` で式の字形と罫を描く。テスト用の記法は `mathfont` と `\formula`。
 - 設計の提案：数式（`docs/design-math.md`）、参考文献のデータベース（`docs/design-bibtex.md`）、ノンブルの切り替えと
   脚注のページごとの番号（`docs/design-page-counter.md`）。
+
+### 変更
+
+- 互換を壊す変更。数式用の `FontSet::math` を追加した。構造体を直接作るときは、使わなければ `None` を指定する。
+- 互換を壊す変更。`MathFont::layout` に `display: bool` を加え、返す型を `Result<FormulaLayout, Error>` に変えた。
+  字形と罫は `FormulaItem`、組んだときの問題は `FormulaProblem` で返す。
 
 ## 0.13.1（2026-12-14）
 

@@ -11,6 +11,7 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtur
 
 | 原稿 | 見せるもの |
 |---|---|
+| `math-yoko.tex`・`math-tate.tex` | 行中の数式（分数、根号、添え字、和の上下の添え字、色、見出しと注の中の式） |
 | `demo-headings-tate.tex` | 扉（中扉）、別行見出し（大・中・小）、副題、続けて掲げる見出し（`afterlines`）、行取りに収まらない見出し、同行見出し、窓見出し（`textlines`・`lines`）、見出しの約物の空き、`\nofolio`、改丁、漢数字のノンブル |
 | `demo-inline-tate.tex`・`demo-inline-yoko.tex` | ルビ（グループ・モノ・熟語・肩付き）、縦中横（中のルビ・添え字）、割注、圏点、字取り、振分け（括弧・画像の括弧・中のルビ・行取り）、添え字、書体（`\textbf`・`\textgt`・`\textstyle`）、`\raise`・`\kern`・強制空白・エスケープ、`\mbox`・`\noindent`・`\newline`、段落のそろえと字下げ、引用、`\par`・`\blankline` |
 | `demo-objects-yoko.tex` | インラインの外部オブジェクト（行送りを広げる・回り込ませる）、ブロックの外部オブジェクト、重ねて描くもの（紙・版面・名前のオブジェクトに描く、本文の下・上、`repeat`・`\endoverlay`） |

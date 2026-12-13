@@ -2,8 +2,8 @@
 
 行中の式のつなぎの作業の指示は [tasks/math-inline.md](tasks/math-inline.md)。
 
-状態：提案（2026-12-14）。クレート `waritsuke-math` は、MathML を組んで寸法・字形・矩形を返す所まで実装済み。
-コアとのつなぎ（§3）、式番号（§4）、入力の層は未実装。入れる版は未定。
+状態：行中の MathML は実装済み（2026-12-14）。テスト用の記法（`mathfont`・`\formula`）からコアを通して
+SVG・Qt・XDV に描ける。別行の式と式番号（§4）、TeX の数式からの変換は未実装。
 
 Wiki の Design §12 の検討を置き換える。違いは §6 にまとめる。
 
@@ -15,8 +15,8 @@ Wiki の Design §12 の検討を置き換える。違いは §6 にまとめる
 
 補うのは次の三つ。
 
-- **コアは `waritsuke-math` に依存しない。** 契約の型とトレイトはコアに置き、`waritsuke-math` が実装する。フロントも
-  コアの型だけを見るので、`waritsuke-math` に依存しない。目次・索引の `Generate` と同じ形。
+- **コアは `waritsuke-math` に依存しない。** 契約の型とトレイトはコアに置き、`waritsuke-math` が実装する。描画は
+  コアの型だけを見る。`waritsuke-render` と Qt は組み手に `waritsuke_math::MathMl` を指定する。
 - **コアから呼ぶ。** 見出し・注・表の中の字の大きさはコアが決めるので、入力の層が先に組んでおくことはできない。
 - **数式レイアウトに構造を入れない。** 中身は字形と矩形だけにする。分数や添え字の木を渡すと、SVG・Qt・XDV・PDF の
   どれもが数式の組版を知ることになる。構造が要るのは PDF/UA-2 の MathML だけで、それは鍵で引く（§3.4）。
@@ -25,20 +25,19 @@ Wiki の Design §12 の検討を置き換える。違いは §6 にまとめる
 
 ```rust
 MathFont::new(&FontData) -> Result<MathFont<'_>, Error>       // MATH テーブルがなければ誤り
-MathFont::layout(&self, mathml: &str, size: Sp) -> Result<MathLayout, Error>
+MathFont::layout(&self, mathml: &str, size: Sp, display: bool) -> Result<FormulaLayout, Error>
 
-pub struct MathLayout {
-    pub font: FontId,
+pub struct FormulaLayout {
     pub width: Sp, pub ascent: Sp, pub descent: Sp,
-    pub items: Vec<MathItem>,       // Glyph（番号・位置・大きさ・送り・色・左右の反転）か Rule（矩形・色）
-    pub warnings: Vec<Warning>,
+    pub items: Vec<FormulaItem>,    // Glyph（番号・位置・大きさ・塗り）か Rule（矩形・塗り）
+    pub problems: Vec<FormulaProblem>,
 }
 ```
 
 - 入力は MathML。組版は formulary 0.3（MathML Core、MIT OR Apache-2.0）で、その型は公開の API に出さない。
 - formulary は長さを CSS の px とみなして `pt` を解くので、1in = 72.27pt = 96px で換算して渡す。
 - formulary は、フォントにない字を警告なしで落とす（幅も取らない）。`\text{それ以外}` のような和文がこれに当たる。
-  `waritsuke-math` が cmap を調べ、`Warning::MissingGlyph` で知らせる。
+  `waritsuke-math` が cmap を調べ、`FormulaProblem::MissingGlyph` で知らせる。
 
 ## 3. コアとのつなぎ
 
@@ -46,11 +45,12 @@ pub struct MathLayout {
 
 ```rust
 InlineKind::Formula(Formula)
-Block::Formula(BlockFormula)        // 別行（§4）
+Block::Formula(BlockFormula)        // 別行（§4、未実装）
 
 pub struct Formula {
     pub source: String,             // 式そのもの（MathML）。組み手が解釈し、コアは比べるだけ
-    pub alt: String,                // 代替テキスト（TeX の原稿など）
+    pub alt: String,                // 代替テキスト
+    pub display: bool,              // 行中のまま別行の式の大きさで組むか
 }
 ```
 
@@ -75,11 +75,11 @@ pub struct FormulaContext<'a> {
 Engine::set_formulas(impl Formulas + Send + Sync + 'static)
 ```
 
-- `FormulaLayout` は今の `MathLayout` をコアに移したもの。字形のフォントは渡した `font` と決まっているので、持たない。
+- `FormulaLayout` はコアの型。字形のフォントは渡した `font` と決まっているので、持たない。
 - 呼ぶのは段落の中間表現を作るとき。式の文字列は段落の鍵に入っているので、変わらない段落の式は組み直さない。
 - 組み手がないとき・誤りのときは、`alt` を普通の字として組み、診断を返す。
 - 数式のフォントは `FontSet::math: Option<FontData>`。`Layout::fonts` にも入れ、フロントがほかのフォントと同じに引く。
-  `FontSet` は公開の欄を並べた構造体なので、欄を足すと互換が壊れる（0.y を上げる版で入れる）。
+  `FontSet` は公開の欄を並べた構造体なので、欄を足すと互換が壊れる。
 
 ### 3.3 置き方
 

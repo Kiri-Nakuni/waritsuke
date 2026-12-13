@@ -1,0 +1,26 @@
+---
+direction = yoko
+fontsize = 13Q
+chars = 24
+lines = 13
+baselineskip = 30H
+paper = 120mm x 150mm
+head = 18mm
+gutter = 15mm
+jafont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/haranoaji/HaranoAjiMincho-Regular.otf
+font = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/tex-gyre/texgyretermes-regular.otf
+mathfont = /usr/local/texlive/2026/texmf-dist/fonts/opentype/public/stix2-otf/STIXTwoMath-Regular.otf
+---
+\heading{level=1, lines=2, size=1.3}数列と和\formula[alt="S_n"]{<math><msub><mi>S</mi><mi>n</mi></msub></math>}
+
+初項を\formula[alt="1/2"]{<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>}、公比を\formula[alt="√2"]{<math><msqrt><mn>2</mn></msqrt></math>}とする。
+
+第 n 項は\formula[alt="a_n"]{<math><msub><mi>a</mi><mi>n</mi></msub></math>}と書く。例えば
+\formula[alt="a_3 = 1"]{<math><mstyle mathcolor="#15599a"><msub><mi>a</mi><mn>3</mn></msub><mo>=</mo><mn>1</mn></mstyle></math>}である。
+
+初項から第 n 項までの和は
+\formula[alt="S_n = Σ a_k", display=true]{<math>
+  <msub><mi>S</mi><mi>n</mi></msub><mo>=</mo>
+  <munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover>
+  <msub><mi>a</mi><mi>k</mi></msub>
+</math>}と表す\footnote{ここで\formula[alt="n ≥ 1"]{<math><mi>n</mi><mo>≥</mo><mn>1</mn></math>}とする。}。
