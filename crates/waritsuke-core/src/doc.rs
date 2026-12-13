@@ -1124,6 +1124,8 @@ impl Default for InlineStyle {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum InlineKind {
+    /// 行中の数式。
+    Formula(crate::Formula),
     /// 文字列。改行を含めない（段落の中の改行の扱いは入力の層の責務）。
     Text(String),
     Ruby(Ruby),

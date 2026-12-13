@@ -82,6 +82,7 @@ pub struct Engine {
     custom_colors: Option<Box<crate::color::CustomColors>>,
     /// 目次・索引の作り方（[`Engine::set_generate`]）。`None` は既定の作り方。
     generate: Option<Box<dyn crate::Generate + Send + Sync>>,
+    formulas: Option<Box<dyn crate::Formulas + Send + Sync>>,
 }
 
 /// 書き出したキャッシュのヘッダー（[`Engine::save_cache`]）。
@@ -149,6 +150,11 @@ impl Engine {
     /// 作ったブロックは組む前に文書に入るので、作り方を替えれば次の組版から組み方が変わる。
     pub fn set_generate(&mut self, generate: impl crate::Generate + Send + Sync + 'static) {
         self.generate = Some(Box::new(generate));
+    }
+
+    /// 行中の数式の組み手を指定する。
+    pub fn set_formulas(&mut self, f: impl crate::Formulas + Send + Sync + 'static) {
+        self.formulas = Some(Box::new(f));
     }
 
     /// キャッシュ（読み込んだフォント、段落、行分割）を捨てる。次の組版はすべてを作り直すので遅くなるが、結果は
@@ -321,7 +327,14 @@ impl Engine {
         let paged = matches!(s.page.mode, crate::PageMode::Paged { .. });
         let seq = Sequence::new(doc, &derived, !paged);
         let mut shapes: Vec<(Sp, Sp)> = seq.sources.iter().map(|src| src.shape(s, &geometry, resolve)).collect();
-        let para_keys = cache_paras((&mut self.paras, self.generation), s, &faces, &derived.notes, &seq.sources);
+        let para_keys = cache_paras(
+            (&mut self.paras, self.generation),
+            s,
+            self.formulas.as_deref().map(|f| f as &dyn crate::Formulas),
+            &faces,
+            &derived.notes,
+            &seq.sources,
+        );
         // 表の列の幅を、段落の中間表現から決める（表の中の段落の行長が決まる）。
         let mut wraps = vec![true; seq.sources.len()];
         // 自然な幅と最小の幅は内側の表から、列の幅は外側の表から決める（入れ子の表は包む表より前に並ぶ）。
@@ -457,6 +470,7 @@ impl Engine {
         let all = [&set.ja, &set.latin]
             .into_iter()
             .chain(set.overrides.iter().chain(&set.fallback).map(|r| &r.font))
+            .chain(&set.math)
             .chain(set.faces.iter().map(|f| &f.font));
         for f in all {
             if !fonts.contains(f) {
@@ -487,11 +501,12 @@ impl Engine {
 fn cache_paras(
     (paras, generation): (&mut HashMap<u128, Cached<Para>>, u64),
     s: &Settings,
+    formulas: Option<&dyn crate::Formulas>,
     faces: &Fonts<'_>,
     notes: &crate::notes::Prepared<'_>,
     sources: &[Source<'_>],
 ) -> Vec<u128> {
-    let ctx_key = context_key(s);
+    let ctx_key = context_key(s, formulas);
     let mut keys = Vec::with_capacity(sources.len());
     for src in sources {
         let scale = src.kind.scale();
@@ -656,7 +671,10 @@ impl Cx<'_> {
         let (para, p) = (e.para, e.source.paragraph);
         for (inline, msg) in &para.problems {
             let kind = match msg {
-                crate::Message::MissingGlyph { .. } => DiagnosticKind::MissingGlyph,
+                crate::Message::MissingGlyph { .. }
+                | crate::Message::FormulaProblem(crate::FormulaProblem::MissingGlyph(_)) => {
+                    DiagnosticKind::MissingGlyph
+                }
                 _ => DiagnosticKind::Input,
             };
             diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
@@ -704,9 +722,11 @@ impl Cx<'_> {
 }
 
 /// 中間表現を決める設定の鍵。
-fn context_key(s: &Settings) -> u128 {
+fn context_key(s: &Settings, formulas: Option<&dyn crate::Formulas>) -> u128 {
     let mut h = Xxh3::new();
     s.direction.hash(&mut h);
+    s.fonts.math.as_ref().map(crate::FontData::id).hash(&mut h);
+    formulas.map(crate::Formulas::revision).hash(&mut h);
     s.fonts.ja.id().hash(&mut h);
     s.fonts.latin.id().hash(&mut h);
     for (k, list) in [&s.fonts.overrides, &s.fonts.fallback].into_iter().enumerate() {

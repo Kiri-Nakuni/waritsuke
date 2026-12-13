@@ -37,6 +37,7 @@ impl Color {
 /// 塗りの色と不透明度（0〜1）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fill {
     pub color: Color,
     pub alpha: Scaled,

@@ -19,6 +19,7 @@ mod display;
 mod doc;
 mod engine;
 mod font;
+mod formula;
 mod generate;
 mod jlreq;
 mod length;
@@ -56,6 +57,7 @@ pub use doc::{
 };
 pub use engine::{Engine, Mode};
 pub use font::{FontData, FontId};
+pub use formula::{Formula, FormulaContext, FormulaItem, FormulaLayout, FormulaProblem, Formulas};
 pub use generate::{
     Contents, ContentsEntry, Generate, IndexEntry, IndexItem, IndexSpec, IndexTerm, PageList, default_contents,
     default_index, index_group, index_order,

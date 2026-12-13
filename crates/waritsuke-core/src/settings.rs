@@ -488,6 +488,8 @@ pub enum Direction {
 /// `ex` などの寸法は、主のフォントで決まる。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontSet {
+    /// 数式のフォント。
+    pub math: Option<FontData>,
     pub ja: FontData,
     pub latin: FontData,
     /// 主のフォントより先に使うフォント（仮名だけをかな書体にする、など）。
@@ -580,7 +582,15 @@ pub enum Script {
 impl FontSet {
     /// 和文と欧文のフォントだけで、上書き・代替のフォントはない。
     pub fn new(ja: FontData, latin: FontData) -> FontSet {
-        FontSet { ja, latin, overrides: Vec::new(), fallback: Vec::new(), faces: Vec::new(), links: Vec::new() }
+        FontSet {
+            ja,
+            latin,
+            math: None,
+            overrides: Vec::new(),
+            fallback: Vec::new(),
+            faces: Vec::new(),
+            links: Vec::new(),
+        }
     }
 }
 

@@ -119,8 +119,15 @@ impl Manuscript {
                 })
             })
             .collect::<Result<_, E>>()?;
-        let fonts =
-            FontSet { ja: load(&f.ja_font)?, latin: load(&f.latin_font)?, overrides, fallback, faces, links: f.links };
+        let fonts = FontSet {
+            math: None,
+            ja: load(&f.ja_font)?,
+            latin: load(&f.latin_font)?,
+            overrides,
+            fallback,
+            faces,
+            links: f.links,
+        };
         let page = PageSpec {
             mode: f.mode,
             chars_per_line: f.chars_per_line,

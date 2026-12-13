@@ -14,6 +14,12 @@ use crate::{FontShape, FontWeight, FontWidth, Region, Script, Sp};
 #[non_exhaustive]
 #[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub enum Message {
+    /// 数式の組み手かフォントがない。
+    FormulaUnavailable,
+    /// 数式を組めなかった。
+    FormulaFailed { why: String },
+    /// 数式を組んだときの問題。
+    FormulaProblem(crate::FormulaProblem),
     /// フォントを読み込めない（組版を打ち切る）。
     FontUnreadable,
     /// 版面がページに収まらない。
@@ -156,6 +162,16 @@ impl fmt::Display for Message {
                 u.width.0,
                 u.shape
             ),
+            FormulaUnavailable => write!(f, "数式の組み手かフォントがないので代替テキストを組みます"),
+            FormulaFailed { why } => write!(f, "数式を組めないので代替テキストを組みます（{why}）"),
+            FormulaProblem(problem) => match problem {
+                crate::FormulaProblem::MissingGlyph(ch) => write!(f, "数式のフォントに「{ch}」の字形がありません"),
+                crate::FormulaProblem::UnknownElement(name) => write!(f, "数式に未知の要素「{name}」があります"),
+                crate::FormulaProblem::InvalidStructure { element, detail } => {
+                    write!(f, "数式の要素「{element}」の構造に誤りがあります（{detail}）")
+                }
+                crate::FormulaProblem::Mirrored => write!(f, "数式の反転が必要な字形を反転せずに置きました"),
+            },
             MissingGlyph { script, ch } => write!(
                 f,
                 "{}のフォントと上書き・代替のフォントに字形がない：`{ch}`（U+{:04X}）",

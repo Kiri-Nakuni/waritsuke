@@ -359,6 +359,7 @@ pub struct PlacedObject {
 /// 矩形。位置はページの左上からの左上の角。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
+#[cfg_attr(feature = "cache", derive(serde::Deserialize))]
 pub struct Rect {
     pub x: Sp,
     pub y: Sp,

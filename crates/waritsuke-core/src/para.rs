@@ -642,6 +642,7 @@ pub(crate) fn build<'a>(p: &'a Paragraph, cx: &Ctx<'a>) -> Para {
             InlineKind::Scripted(s) => b.scripted(s, idx),
             InlineKind::Note(note) => b.note_mark(note.kind, idx),
             InlineKind::Furiwake(f) => b.furiwake(f, idx),
+            InlineKind::Formula(f) => b.text(&f.alt, idx),
             InlineKind::Object(o) => {
                 let width = cx.resolve(o.length).max(Sp::ZERO);
                 if let Some(d) = o.descent.filter(|_| o.wrap == crate::ObjectWrap::Expand) {
