@@ -109,4 +109,13 @@ jobs:
         shell: bash
         run: |
           base=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
-          cargo semver-checks --workspace --exclude waritsuke-qt --baseline-rev "$base"
+          # 基準の版にないクレート（この版で足したもの）は、比べる相手がなく誤りになるので除く。次の版からは検査する。
+          exclude=(--exclude waritsuke-qt)
+          for manifest in crates/*/Cargo.toml; do
+            if ! git cat-file -e "$base:$manifest" 2>/dev/null; then
+              name=$(basename "$(dirname "$manifest")")
+              echo "$base にないので検査しない：$name"
+              exclude+=(--exclude "$name")
+            fi
+          done
+          cargo semver-checks --workspace "${exclude[@]}" --baseline-rev "$base"

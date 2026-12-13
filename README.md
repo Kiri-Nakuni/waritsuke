@@ -25,6 +25,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 | `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
 | `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
 | `waritsuke-svg` | 表示リストを SVG に描く（確認用の `waritsuke-render` も） |
+| `waritsuke-xdv` | 表示リストを XeTeX の XDV に書く（xdvipdfmx で PDF にする） |
 | `waritsuke-highlight` | コードブロックの構文の色分け（任意のハイライタとの口と、feature `tree-sitter` の Tree-sitter） |
 
 ## 使い方（Rust）
@@ -68,6 +69,8 @@ target_link_libraries(app PRIVATE Waritsuke::Qt)
 ```bash
 # SVG に書き出す（Qt は要らない）
 cargo run -p waritsuke-svg --bin waritsuke-render -- tests/fixtures/sample-tate.tex out
+# PDF に書き出す（XDV を書き、TeX Live の xdvipdfmx で PDF にする。out/doc.pdf）
+cargo run -p waritsuke-svg --bin waritsuke-render -- --pdf tests/fixtures/sample-tate.tex out
 # Qt のプレビュー（要件は crates/waritsuke-qt/README.md）
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 # テスト用のエディタ（左に原稿、右にプレビュー。保存もできる）
@@ -101,8 +104,10 @@ cargo test --release  # 速い
 | v0.11.0 | 文書全体最適化（行分割とページの同時決定）と浮動体、見開きの制約、位置に依存する文言、タブ | 済 |
 | v0.12.0 | 組んだ結果から決まる文言の残り（カウンタ、見出し・浮動体の番号とその参照、浮動体のキャプション）、字の色、構造の節（リンク・数式・印・スクリプト）、ページなしのモードのブロックごとの区画、`Mode::Compile` の非推奨 | 済 |
 | v0.13.0 | 表（JLReq §4.4）、飾りの線の太さ・色と斜めの線、コードブロックと構文の色分け、中央の浮動体、単位記号・量記号、ブロックの入れ子・囲み・区切り、URL の改行、目次・索引・行番号、テスト用の記法での論文の組版（表題の欄・要旨・定理と証明・参考文献・定義リスト） | 済 |
+| v0.13.1 | XDV の出力（xdvipdfmx で PDF にする） | 済 |
 | v0.13.0 の後 | Markdown の入力の層（版の番号は未定） | 予定 |
-| v0.14.0 | PDF/UA-1 の出力 | 予定 |
+| v0.14.0 | PDF の直接の出力（xdvipdfmx を使わない） | 予定 |
+| v0.14.0 の後 | PDF/UA-1（タグ付きの PDF。版の番号は未定） | 予定 |
 | v0.15.x | JLReq の残り | 予定 |
 | v1.0.0 | コードのリファクタ、API と文書の整備、漢文など用の拡張ができるかの検査 | 予定 |
 

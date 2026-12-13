@@ -5,6 +5,7 @@ members = [
     "crates/waritsuke-texlike",
     "crates/waritsuke-svg",
     "crates/waritsuke-highlight",
+    "crates/waritsuke-xdv",
     "crates/waritsuke-qt",
 ]
 # Qt の層は Qt 6 の開発用パッケージが要るので、既定のビルド・テストからは外す（`-p waritsuke-qt` で指定する）。
@@ -13,10 +14,11 @@ default-members = [
     "crates/waritsuke-texlike",
     "crates/waritsuke-svg",
     "crates/waritsuke-highlight",
+    "crates/waritsuke-xdv",
 ]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"

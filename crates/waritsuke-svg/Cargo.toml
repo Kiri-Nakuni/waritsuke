@@ -15,4 +15,6 @@ highlight = ["dep:waritsuke-highlight"]
 waritsuke-core.workspace = true
 waritsuke-highlight = { path = "../waritsuke-highlight", features = ["languages"], optional = true }
 waritsuke-texlike = { path = "../waritsuke-texlike" }
+# `waritsuke-render --pdf`（XDV を書き、xdvipdfmx で PDF にする）。
+waritsuke-xdv = { path = "../waritsuke-xdv" }
 read-fonts = "0.47"

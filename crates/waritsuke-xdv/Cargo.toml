@@ -1,0 +1,13 @@
+[package]
+name = "waritsuke-xdv"
+description = "Waritsuke の表示リストを XeTeX の XDV に書く（xdvipdfmx で PDF にする）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+waritsuke-core.workspace = true
+
+[dev-dependencies]
+waritsuke-texlike = { path = "../waritsuke-texlike" }

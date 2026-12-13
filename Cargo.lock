@@ -1010,7 +1010,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "waritsuke-core"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "harfrust",
  "hyphenation",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-highlight"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-qt"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1053,21 +1053,30 @@ dependencies = [
 
 [[package]]
 name = "waritsuke-svg"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "read-fonts",
  "waritsuke-core",
  "waritsuke-highlight",
  "waritsuke-texlike",
+ "waritsuke-xdv",
 ]
 
 [[package]]
 name = "waritsuke-texlike"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "fontdb",
  "unicode-segmentation",
  "waritsuke-core",
+]
+
+[[package]]
+name = "waritsuke-xdv"
+version = "0.13.1"
+dependencies = [
+ "waritsuke-core",
+ "waritsuke-texlike",
 ]
 
 [[package]]
