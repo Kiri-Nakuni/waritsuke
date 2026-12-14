@@ -676,17 +676,6 @@ impl Cx<'_> {
             };
             diagnostics.push(Diagnostic { kind, source: p.inlines[*inline as usize].source, message: msg.clone() });
         }
-        // 大きさ・位置を変えた字が、隣の行の字の枠に掛かるか（行送りは変えない）。
-        let reach = geometry.block_extent(2) - geometry.ja_size() - s.ja_font_size().half();
-        for &(inline, before, after) in &para.extents {
-            if before.max(after) > reach {
-                diagnostics.push(Diagnostic {
-                    kind: DiagnosticKind::Input,
-                    source: p.inlines[inline as usize].source,
-                    message: crate::Message::RaisedOverlapsLine,
-                });
-            }
-        }
         let set_lines = match overrides.get(&i) {
             Some(lines) => {
                 let mut start = 0;
@@ -704,6 +693,35 @@ impl Cx<'_> {
             }
             None => line::set_lines(para, e.breaks, e.measure),
         };
+        // 大きさ・位置を変えた字が、隣の行の字の枠に掛かるか。
+        let reach = geometry.block_extent(2) - geometry.ja_size() - s.ja_font_size().half();
+        for &(inline, before, after) in &para.extents {
+            if before.max(after) <= reach {
+                continue;
+            }
+            // 式を含む行が行取りの中央にあれば、増えた分の半分ずつを両側に使える。
+            let extra = if e.source.doc_para.is_some()
+                && matches!(e.source.kind, Kind::Body | Kind::Quote(_))
+                && matches!(p.inlines[inline as usize].kind, InlineKind::Formula(_))
+                && let Some((j, set)) = set_lines
+                    .iter()
+                    .enumerate()
+                    .find(|(_, set)| para.units[set.start..=set.last].iter().any(|u| u.inline == inline))
+                && j >= para.run_around.map_or(0, |(n, _)| n)
+                && let (n, true) = flow::line_lines(para, p, set, geometry)
+            {
+                (geometry.block_extent(n as usize) - geometry.ja_size()).half()
+            } else {
+                Sp::ZERO
+            };
+            if before.max(after) > reach + extra {
+                diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Input,
+                    source: p.inlines[inline as usize].source,
+                    message: crate::Message::RaisedOverlapsLine,
+                });
+            }
+        }
         for set in &set_lines {
             if set.overflow > Sp::ZERO {
                 let inline = para.units[set.start].inline as usize;

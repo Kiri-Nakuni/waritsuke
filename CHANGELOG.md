@@ -14,6 +14,8 @@
   `MathFont::layout`。フォントにない字は `FormulaProblem::MissingGlyph` で知らせる。
 - 行中の数式 `InlineKind::Formula`。組み手を `Engine::set_formulas` で指定する。SVG・Qt・XDV は
   `Page::primitives` で式の字形と罫を描く。テスト用の記法は `mathfont` と `\formula`。
+- `\formula` の `lines` で本文・引用の式の行取りを指定できる。`mode=tex` では LaTeX の数式を
+  `pulldown-latex` で MathML に直す。Qt は式全体を選んで代替テキストか元の式をコピーできる。
 - 設計の提案：数式（`docs/design-math.md`）、参考文献のデータベース（`docs/design-bibtex.md`）、ノンブルの切り替えと
   脚注のページごとの番号（`docs/design-page-counter.md`）。
 

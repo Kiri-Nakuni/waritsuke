@@ -532,8 +532,8 @@ fn object<'a>(
     (Row::Object(o, caption), piece, notes)
 }
 
-/// 行 `set` の取る行数（行送りを広げるインラインの外部オブジェクトと振分けの行数の最大。なければ 1）と、
-/// 字の行を行取りの中央に置くか（振分けが行数を決めるとき。そうでなければ最後の行）。
+/// 行 `set` の取る行数（外部オブジェクト・振分け・数式の行数の最大。なければ 1）と、
+/// 字の行を行取りの中央に置くか（振分けか数式が行数を決めるとき。そうでなければ最後の行）。
 pub fn line_lines(para: &Para, p: &Paragraph, set: &SetLine, geometry: &Geometry) -> (u32, bool) {
     let units = &para.units[set.start..=set.last];
     let objects = units
@@ -562,7 +562,19 @@ pub fn line_lines(para: &Para, p: &Paragraph, set: &SetLine, geometry: &Geometry
         })
         .max()
         .unwrap_or(0);
-    if furiwake >= objects { (furiwake, true) } else { (objects, false) }
+    // 代替テキストになった式には行取りを付けない。
+    let formulas = para
+        .formulas
+        .iter()
+        .filter_map(|bx| {
+            let InlineKind::Formula(f) = &p.inlines[bx.inline as usize].kind else { return None };
+            let n = f.lines?;
+            units.iter().any(|u| u.inline == bx.inline).then_some(n)
+        })
+        .max()
+        .unwrap_or(0);
+    let centered = furiwake.max(formulas);
+    if centered >= objects { (centered, true) } else { (objects, false) }
 }
 
 /// 引用の中の行間（[`Quote::leading`]）。

@@ -9,6 +9,8 @@ pub struct Formula {
     pub alt: String,
     /// 別行の式と同じ大きさで組むか（和の上下の添え字など）。
     pub display: bool,
+    /// 本文・引用でこの式を含む行の行取り。省けば一行。
+    pub lines: Option<u32>,
 }
 
 /// 数式を組む。

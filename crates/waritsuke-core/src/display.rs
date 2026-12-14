@@ -126,7 +126,7 @@ impl Page {
         fn hash_item(item: &DisplayItem, h: &mut impl Hasher) {
             match item {
                 DisplayItem::Formula(f) => {
-                    (f.rect, &f.source, &f.alt, f.special, f.items.len()).hash(h);
+                    (f.rect, &f.source, &f.alt, f.special, f.separator, f.items.len()).hash(h);
                     for child in &f.items {
                         hash_item(child, h);
                     }
@@ -307,6 +307,8 @@ pub enum DisplayItem {
 #[cfg_attr(any(feature = "serde", feature = "cache"), derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct PlacedFormula {
+    /// 式の直前の改行か空白。本文と続けてコピーするときに使う。
+    pub separator: Option<char>,
     pub rect: Rect,
     pub source: String,
     pub alt: String,

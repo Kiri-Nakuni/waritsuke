@@ -24,14 +24,18 @@ Window {
             anchors.fill: parent
             cursorShape: Qt.IBeamCursor
             property int anchorGlyph: -1
+            property point pressPosition
             onPressed: (mouse) => {
+                pressPosition = Qt.point(mouse.x, mouse.y)
                 anchorGlyph = view.glyphAt(mouse.x, mouse.y)
                 view.selectionStart = -1
                 view.selectionEnd = -1
             }
             onPositionChanged: (mouse) => {
                 const at = view.glyphAt(mouse.x, mouse.y)
-                if (anchorGlyph < 0 || at < 0 || (at === anchorGlyph && view.selectionStart < 0))
+                const distance = Math.abs(mouse.x - pressPosition.x) + Math.abs(mouse.y - pressPosition.y)
+                if (anchorGlyph < 0 || at < 0 || (at === anchorGlyph && view.selectionStart < 0
+                        && distance < Qt.styleHints.startDragDistance))
                     return
                 view.selectionStart = anchorGlyph
                 view.selectionEnd = at

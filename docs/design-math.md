@@ -3,7 +3,7 @@
 行中の式のつなぎの作業の指示は [tasks/math-inline.md](tasks/math-inline.md)。
 
 状態：行中の MathML は実装済み（2026-12-14）。テスト用の記法（`mathfont`・`\formula`）からコアを通して
-SVG・Qt・XDV に描ける。別行の式と式番号（§4）、TeX の数式からの変換は未実装。
+SVG・Qt・XDV に描ける。LaTeX の数式の一部は `mode=tex` で入力できる。別行の式と式番号（§4）は未実装。
 
 Wiki の Design §12 の検討を置き換える。違いは §6 にまとめる。
 
@@ -51,6 +51,7 @@ pub struct Formula {
     pub source: String,             // 式そのもの（MathML）。組み手が解釈し、コアは比べるだけ
     pub alt: String,                // 代替テキスト
     pub display: bool,              // 行中のまま別行の式の大きさで組むか
+    pub lines: Option<u32>,         // 本文と引用の行取り
 }
 ```
 
@@ -86,7 +87,7 @@ Engine::set_formulas(impl Formulas + Send + Sync + 'static)
 - 行中：幅 `width` の、中で改行しない箱。基準線を、その行の欧文の字と同じ線に合わせる。前後の空きは欧文（cl-27）と
   同じにする（和文との間は四分アキ）。
 - 縦組：箱ごと時計回りに 90° 倒し、倒した欧文と同じ線に合わせる。
-- 行送りは広げない。隣の行の字の枠に掛かれば、大きさを変えた字と同じ診断（`Para::extents`）を返す。
+- 既定では行送りを広げない。本文・引用では `lines` 行の中央に式と本文を置ける。隣の行の字の枠に掛かれば、大きさを変えた字と同じ診断（`Para::extents`）を返す。
 - 行中の式の改行：最初の版ではしない。入れるときは `FormulaLayout` を区切りの並びにし、区切りの間に罰を持たせる。
   区切る位置は数式の側が最上位の関係・演算子の後ろから選び、コアは任意の改行位置と同じに扱う。
 
@@ -94,7 +95,7 @@ Engine::set_formulas(impl Formulas + Send + Sync + 'static)
 
 ```rust
 DisplayItem::Formula(PlacedFormula {
-    rect: Rect, source: String, alt: String, special: Option<u32>,
+    rect: Rect, source: String, alt: String, special: Option<u32>, separator: Option<char>,
     items: Vec<DisplayItem>,        // Glyphs と Rule だけ。ページの座標で、色は色の表の番号
 })
 Page::primitives()                  // all_items の式を、中の字形と矩形に開いたもの
@@ -103,7 +104,7 @@ Page::primitives()                  // all_items の式を、中の字形と矩�
 - 座標を倒す計算と色の表への登録は、コアが表示リストを作るときに済ませる。色の表は文書に一つで、フロントからは
   足せないため。
 - 式をまとまりとして扱わないフロントは、`all_items` の代わりに `primitives` を使うだけで描ける。
-- まとまりとして扱うフロント（PDF/UA-2、式の選択とコピー）は、`source`（MathML）と `alt` を使う。
+- Qt は式を本文の読む順に選び、`alt`（空なら `source`）をコピーする。式の前の空白や改行は `separator` に持つ。
 - 左右を反転した字形は `GlyphRun` で表せない（倍率は正）。右から左へ書く数式だけで使うので、診断を返して反転せずに描く。
 
 ## 4. 別行の式と番号
@@ -137,7 +138,7 @@ pub struct BlockFormula {
 | math-core 0.9（MIT） | `\lim` の出力に HTML の実体参照 `&ApplyFunction;` が入り、XML として読めない | 1.96 |
 | tex2math 2.5 | LGPL なので試していない | — |
 
-  残る 1 本は両方とも誤りを返すべき未定義の命令で、どちらも誤りを返した。**pulldown-latex を勧める。** math-core は、
+  残る 1 本は両方とも誤りを返すべき未定義の命令で、どちらも誤りを返した。**pulldown-latex を採用した。** math-core は、
   ワークスペースの最低の Rust（1.88）より新しいものが要る。
 
 ## 6. Design §12 からの変更

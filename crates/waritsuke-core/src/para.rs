@@ -215,6 +215,8 @@ pub(crate) struct SplitPart {
 #[derive(Debug)]
 #[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct FormulaBox {
+    /// 式の直前の改行か空白（選択した文字列に入れる）。
+    pub separator: Option<char>,
     pub inline: u32,
     pub baseline: Sp,
     pub layout: crate::FormulaLayout,
@@ -823,7 +825,7 @@ impl<'b> Builder<'b> {
             }
         };
         self.extents.push((idx, layout.ascent - baseline, layout.descent + baseline));
-        self.formulas.push(FormulaBox { inline: idx, baseline, layout });
+        self.formulas.push(FormulaBox { inline: idx, baseline, layout, separator: self.separator.take() });
     }
 
     /// カウンタの値の文字列。`tcy` なら、縦組では ASCII の英数字の並びを縦中横にする。

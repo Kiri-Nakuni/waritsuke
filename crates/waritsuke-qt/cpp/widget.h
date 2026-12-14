@@ -55,6 +55,7 @@ private:
     double m_zoom = 1.0;
     bool m_regions = false;
     // 選択：押したときの字と、今の字（ページの中の本文の字の番号）。-1 は選んでいない。
+    QPointF m_pressPosition;
     int m_anchor = -1;
     int m_from = -1;
     int m_to = -1;

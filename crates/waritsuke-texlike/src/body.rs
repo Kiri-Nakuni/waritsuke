@@ -154,6 +154,35 @@ fn special_role(opts: Option<&str>) -> Result<SpecialRole, String> {
     })
 }
 
+/// LaTeX の数式部分だけを MathML にする。未知の命令は式の中に描かず、原稿の誤りとして返す。
+fn tex_mathml(raw: &str, display: bool) -> Result<String, String> {
+    use pulldown_latex::{Parser, RenderConfig, Storage, config::DisplayMode, push_mathml};
+    let storage = Storage::new();
+    let events = Parser::new(raw, &storage)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("LaTeX の数式を読めない：{e}"))?;
+    let config = RenderConfig {
+        display_mode: if display { DisplayMode::Block } else { DisplayMode::Inline },
+        ..Default::default()
+    };
+    let mut mathml = String::new();
+    push_mathml(&mut mathml, events.into_iter().map(Ok::<_, std::convert::Infallible>), config)
+        .map_err(|e| format!("MathML に変換できない：{e}"))?;
+    // pulldown-latex 0.8 は演算子の < と記号の & をそのまま書く。否定の結合文字も残す。
+    // mtext は変換済みなので、字が一つの要素だけを直す。
+    for (raw, escaped) in [
+        ("><</", ">&lt;</"),
+        (">&</", ">&amp;</"),
+        ("><\u{0338}</", ">&lt;\u{0338}</"),
+        (">&\u{0338}</", ">&amp;\u{0338}</"),
+    ] {
+        if mathml.contains(raw) {
+            mathml = mathml.replace(raw, escaped);
+        }
+    }
+    Ok(mathml)
+}
+
 /// 色の引数：`[色空間]{値}` か `{色の式}`。
 fn color_arg(sc: &mut Scanner<'_>, b: &Builder, at: usize) -> Result<waritsuke_core::Color, ParseError> {
     let model = read_option(sc)?;
@@ -800,6 +829,8 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
             let (from, to) = balanced_arg(sc)?;
             let mut alt = None;
             let mut display = None;
+            let mut lines = None;
+            let mut mode = None;
             for item in crate::object::split_items(opts.as_deref().unwrap_or_default()) {
                 let Some((key, value)) = item.split_once('=') else {
                     return Err(ParseError::new(at, sc.pos, format!("`キー=値` の形でない：`{item}`")));
@@ -814,15 +845,30 @@ fn command(sc: &mut Scanner<'_>, b: &mut Builder, errors: &mut Vec<ParseError>) 
                                 .map_err(|_| ParseError::new(at, sc.pos, "`display` は `true`・`false`"))?,
                         );
                     }
-                    "alt" | "display" => return Err(ParseError::new(at, sc.pos, format!("`{key}` が二度指定された"))),
+                    "lines" if lines.is_none() => {
+                        let Ok(n @ 1..) = value.parse::<u32>() else {
+                            return Err(ParseError::new(at, sc.pos, "`lines` は 1 以上の整数"));
+                        };
+                        lines = Some(n);
+                    }
+                    "mode" if mode.is_none() => mode = Some(value),
+                    "alt" | "display" | "lines" | "mode" => {
+                        return Err(ParseError::new(at, sc.pos, format!("`{key}` が二度指定された")));
+                    }
                     _ => return Err(ParseError::new(at, sc.pos, format!("数式の未知のキー：`{key}`"))),
                 }
             }
-            let f = waritsuke_core::Formula {
-                source: sc.src[from..to].to_owned(),
-                alt: alt.unwrap_or_default(),
-                display: display.unwrap_or_default(),
+            let display = display.unwrap_or_default();
+            let raw = &sc.src[from..to];
+            let source = match mode.unwrap_or("mathml") {
+                "mathml" => raw.to_owned(),
+                "tex" => {
+                    alt.get_or_insert_with(|| raw.to_owned());
+                    tex_mathml(raw, display).map_err(|m| ParseError::new(from, to, m))?
+                }
+                _ => return Err(ParseError::new(at, sc.pos, "数式の `mode` は `mathml`・`tex`")),
             };
+            let f = waritsuke_core::Formula { source, alt: alt.unwrap_or_default(), display, lines };
             b.push_inline(InlineKind::Formula(f), span(at, sc.pos), None, None);
             Ok(())
         }

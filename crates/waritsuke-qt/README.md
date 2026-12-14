@@ -13,7 +13,8 @@ WaritsukeのQtのレイヤ（cxx-qt 0.10、Qt 6）。
 - 文字の選択：`TypesetWidget` はドラッグで本文の字を選び、Ctrl+C でコピーする（Ctrl+A でページの全体）。
   `TypesetView` は `selectionStart`・`selectionEnd` と `glyphAt(x, y)`・`copySelection()` を使い、QML の側で
   MouseArea から選ぶ（`qml/main.qml`・`examples/cpp/quick.qml`）。コピーはルビ・圏点・行末のハイフンを除き、
-  段落の区切りと強制改行を改行にする。
+  段落の区切りと強制改行を改行にする。行中の式は全体を一つとして選ぶ。コピーするのは `alt`、省いた場合は
+  `mode=tex` なら入力した LaTeX、ほかは MathML。
 - `cpp/widget.h` の `waritsuke::renderPage`：ページを倍率を決めて `QImage` に描く。
 - `cpp/paint.h`：`waritsuke::register_font`・`paint_runs`・`paint_paper`。QPainter で描く関数。
 - テスト用のエディタ（`examples/editor.rs`）：左に原稿、右にプレビュー。開く・保存・ページ送り・倍率の切り替え、今のページを

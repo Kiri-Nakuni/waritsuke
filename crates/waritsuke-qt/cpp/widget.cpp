@@ -6,6 +6,7 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QStyleHints>
 
 namespace waritsuke {
 
@@ -107,6 +108,7 @@ void TypesetWidget::mousePressEvent(QMouseEvent* event)
         QWidget::mousePressEvent(event);
         return;
     }
+    m_pressPosition = event->position();
     m_anchor = m_document->glyphAt(m_page, event->position().x(), event->position().y(), width(), height(), m_mode,
                                    m_zoom);
     if (event->modifiers() & Qt::ShiftModifier && m_from >= 0) {
@@ -128,8 +130,9 @@ void TypesetWidget::mouseMoveEvent(QMouseEvent* event)
     if (at < 0) {
         return;
     }
-    // 押した字から動いていなければ、まだ選ばない（クリックで選択を解く）。
-    if (at == m_anchor && m_from < 0) {
+    // 式一つの中でもドラッグで選べるように、クリックとは移動距離で区別する。
+    if (at == m_anchor && m_from < 0
+        && (event->position() - m_pressPosition).manhattanLength() < QGuiApplication::styleHints()->startDragDistance()) {
         return;
     }
     m_from = m_anchor;

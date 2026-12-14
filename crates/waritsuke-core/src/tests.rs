@@ -6858,7 +6858,7 @@ impl crate::Formulas for TestFormulas {
         }
         Ok(crate::FormulaLayout {
             width: pt(20),
-            ascent: pt(8),
+            ascent: if source == "tall" { pt(20) } else { pt(8) },
             descent: pt(3),
             items: vec![
                 crate::FormulaItem::Glyph { id: 1, x: Sp::ZERO, y: Sp::ZERO, size: cx.size, fill: None },
@@ -6874,7 +6874,7 @@ impl crate::Formulas for TestFormulas {
 
 fn formula(source: &str) -> Inline {
     Inline::new(
-        InlineKind::Formula(crate::Formula { source: source.into(), alt: "alt".into(), display: false }),
+        InlineKind::Formula(crate::Formula { source: source.into(), alt: "alt".into(), ..Default::default() }),
         SourceSpan::default(),
     )
 }
@@ -7048,4 +7048,32 @@ fn formula_primitives() {
         }
     }
     assert!(found && it.next().is_none());
+}
+
+#[test]
+fn formula_line_count() {
+    for direction in [Direction::Yoko, Direction::Tate] {
+        let Some(mut doc) = formula_doc(direction, vec![]) else { return };
+        let mut engine = Engine::new();
+        engine.set_formulas(TestFormulas::default());
+        let expr =
+            |lines| inline(InlineKind::Formula(crate::Formula { source: "tall".into(), lines, ..Default::default() }));
+        let at = |l: &crate::Layout, ch| {
+            let (_, x, y, ..) = glyph_of(l, ch);
+            if direction == Direction::Yoko { y } else { -x }
+        };
+        for n in [1, 2, 3] {
+            doc.blocks = vec![
+                Block::Paragraph(para_of(vec![text("前")])),
+                Block::Paragraph(para_of(vec![text("中"), expr(Some(n)), expr(None)])),
+                Block::Paragraph(para_of(vec![text("後")])),
+            ];
+            let layout = engine.layout(&doc, Mode::Preview { focus: None });
+            let pitch = Sp(pt(35).0 / 2);
+            let span = Sp(pitch.0 * (i64::from(n) + 1));
+            assert_eq!(at(&layout, "中") - at(&layout, "前"), span.half());
+            assert_eq!(at(&layout, "後") - at(&layout, "前"), span);
+            assert_eq!(layout.diagnostics.len(), if n == 1 { 2 } else { 0 }, "{:?}", layout.diagnostics);
+        }
+    }
 }

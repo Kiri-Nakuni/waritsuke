@@ -73,10 +73,7 @@ impl<'a> Emit<'a> {
         let special = self.specials.and_then(|s| s.of(p, bx.inline));
         let font = self.fonts.math().expect("組んだ式にはフォントがある");
         let default = self.paints(&inline.style).0;
-        let paint = |fill: &Option<crate::Fill>| match (fill, &self.colors) {
-            (Some(fill), Some(c)) => Some(c.palette.borrow_mut().fill(fill, c.custom)),
-            _ => default,
-        };
+        let paint = |fill: &Option<crate::Fill>| self.paint(fill.as_ref()).or(default);
         let tate = self.direction == Direction::Tate;
         let rotation = if tate { Rotation::Clockwise90 } else { Rotation::Upright };
         let point =
@@ -121,6 +118,7 @@ impl<'a> Emit<'a> {
             }
         }
         DisplayItem::Formula(crate::PlacedFormula {
+            separator: bx.separator,
             rect: rect(Rect {
                 x: Sp::ZERO,
                 y: -layout.ascent,
@@ -479,12 +477,12 @@ impl<'a> Emit<'a> {
         let hyphenated = end_seam.is_some_and(|s| s.hyphen && s.disc.is_none());
         let tail = hyphenated.then(|| {
             let u = &para.units[set.last];
-            (set.positions[set.last - set.start] + u.width, u.inline, para.hyphen_glyphs.clone())
+            (set.positions[set.last - set.start] + u.width, u.inline, para.hyphen_glyphs.clone(), false)
         });
         let head_disc = set.start.checked_sub(1).and_then(|k| para.seams[k].disc).map(|d| &para.discs[d as usize]);
         let head = head_disc.map(|d| {
             let u = &para.units[set.start];
-            (set.positions[0] - d.post.width, u.inline, d.post.glyphs.clone())
+            (set.positions[0] - d.post.width, u.inline, d.post.glyphs.clone(), false)
         });
         let boxes = head
             .into_iter()
@@ -493,7 +491,7 @@ impl<'a> Emit<'a> {
                     Some(d) if set.start + n == set.last => d.pre.glyphs.clone(),
                     _ => u.glyphs.clone(),
                 };
-                (set.positions[n], u.inline, glyphs)
+                (set.positions[n], u.inline, glyphs, true)
             }))
             .chain(tail);
         // 字形の並びは、行の中で、同じインライン要素の字形をまとめる。本文の並びは読む順を保つため、直前の
@@ -503,7 +501,18 @@ impl<'a> Emit<'a> {
         // 直前の本文の字がダッシュなら、その墨の枠（続くダッシュとの間を罫で埋めるため）。
         let mut dash: Option<[Sp; 4]> = None;
         let mut rules = Vec::new();
-        for (pos, inline, glyph_range) in boxes {
+        for (pos, inline, glyph_range, is_unit) in boxes {
+            // 式も本文と同じ読む順に置く。改行位置に補った字形には式を重ねない。
+            if is_unit
+                && let InlineKind::Formula(f) = &p.inlines[inline as usize].kind
+                && let Some(bx) = para.formulas.iter().find(|bx| bx.inline == inline)
+            {
+                items.extend(open.drain(..).map(DisplayItem::Glyphs));
+                last_text = None;
+                dash = None;
+                items.push(self.formula(p, f, bx, origin + pos, center));
+                continue;
+            }
             let source = p.inlines[inline as usize].source;
             let (fill, stroke) = self.paints(&p.inlines[inline as usize].style);
             let special = self.specials.and_then(|s| s.of(p, inline));
@@ -622,12 +631,6 @@ impl<'a> Emit<'a> {
         let mut placed = Vec::new();
         for (n, u) in para.units[set.start..=set.last].iter().enumerate() {
             let (object, lines, later) = match &p.inlines[u.inline as usize].kind {
-                InlineKind::Formula(f) => {
-                    if let Some(bx) = para.formulas.iter().find(|bx| bx.inline == u.inline) {
-                        items.push(self.formula(p, f, bx, origin + set.positions[n], center));
-                    }
-                    continue;
-                }
                 InlineKind::Object(o) => (&o.object, o.lines, o.wrap == crate::ObjectWrap::RunAround),
                 InlineKind::ListLabel(crate::ListLabel {
                     content: crate::LabelContent::Object { object, .. }, ..

@@ -10,3 +10,4 @@ rust-version.workspace = true
 waritsuke-core.workspace = true
 unicode-segmentation.workspace = true
 fontdb = "0.24.0"
+pulldown-latex = "0.8"

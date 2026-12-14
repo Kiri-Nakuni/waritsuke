@@ -1729,7 +1729,12 @@ fn formula_syntax() {
     assert_eq!(
         p[0],
         [
-            InlineKind::Formula(waritsuke_core::Formula { source: src.into(), alt: "a,b".into(), display: true }),
+            InlineKind::Formula(waritsuke_core::Formula {
+                source: src.into(),
+                alt: "a,b".into(),
+                display: true,
+                lines: None
+            }),
             InlineKind::Formula(waritsuke_core::Formula { source: "x".into(), ..Default::default() }),
         ]
     );
@@ -1748,4 +1753,25 @@ fn formula_syntax() {
     for bad in ["alt=a,alt=b", "display=true,display=false", "unknown=1", "display=yes"] {
         assert!(!body_err(&format!("\\formula[{bad}]{{x}}")).is_empty());
     }
+}
+
+#[test]
+fn formula_tex() {
+    let parsed = body(r"\formula[mode=tex, lines=2, display=true]{\sum_{k=1}^n \frac{x_k}{\sqrt{2}}}");
+    let [InlineKind::Formula(f)] = &parsed[0][..] else { panic!() };
+    assert_eq!(f.lines, Some(2));
+    assert!(f.display);
+    for element in ["<math", "<munderover", "<mfrac", "<msub", "<msqrt"] {
+        assert!(f.source.contains(element), "{}", f.source);
+    }
+    assert_eq!(f.alt, r"\sum_{k=1}^n \frac{x_k}{\sqrt{2}}");
+    let comparison = body(r"\formula[mode=tex]{a < b \& \text{a < b}}");
+    let [InlineKind::Formula(f)] = &comparison[0][..] else { panic!() };
+    assert!(f.source.contains("<mo>&lt;</mo>"));
+    assert!(f.source.contains("<mi>&amp;</mi>"));
+    assert!(f.source.contains("<mtext>a &lt; b</mtext>"));
+    for opts in ["mode=other", "mode=tex,mode=tex", "lines=0", "lines=-1", "lines=1,lines=2"] {
+        assert!(!body_err(&format!("\\formula[{opts}]{{x}}")).is_empty());
+    }
+    assert!(!body_err(r"\formula[mode=tex]{\notacommand}").is_empty());
 }

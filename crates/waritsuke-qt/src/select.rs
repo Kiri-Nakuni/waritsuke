@@ -9,12 +9,12 @@ use waritsuke_core::{DisplayItem, Page, Rotation, RunRole, Sp};
 /// 和文の字面の枠の、基準線より上の割合（下は残り）。
 const ASCENT: f64 = 0.88;
 
-/// ページの本文の字形一つ（読む順）。
+/// ページの本文の字形か数式一つ（読む順）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextGlyph {
     /// 字形のおよその矩形（pt、ページの左上から。x, y, 幅, 高さ）。
     pub rect: [f64; 4],
-    /// [`Page::items`] の番号と、その並びの中の字形の番号。
+    /// [`Page::items`] の番号と、その並びの中の字形の番号（数式は 0）。
     pub item: usize,
     pub glyph: usize,
 }
@@ -23,10 +23,15 @@ fn pt(sp: Sp) -> f64 {
     sp.0 as f64 / 65536.0
 }
 
-/// ページの本文（[`RunRole::Text`]）の字形を、読む順（表示リストの順）に並べる。
+/// ページの本文（[`RunRole::Text`]）の字形と数式を、読む順（表示リストの順）に並べる。
 pub fn text_glyphs(page: &Page) -> Vec<TextGlyph> {
     let mut out = Vec::new();
     for (item, it) in page.items.iter().enumerate() {
+        if let DisplayItem::Formula(f) = it {
+            let r = f.rect;
+            out.push(TextGlyph { rect: [pt(r.x), pt(r.y), pt(r.width), pt(r.height)], item, glyph: 0 });
+            continue;
+        }
         let DisplayItem::Glyphs(run) = it else { continue };
         if run.role != RunRole::Text {
             continue;
@@ -72,9 +77,21 @@ pub fn text(page: &Page, glyphs: &[TextGlyph], from: usize, to: usize) -> String
     let (a, b) = (from.min(to), from.max(to));
     let mut out = String::new();
     for (n, g) in glyphs.iter().enumerate().take(b + 1).skip(a) {
-        let DisplayItem::Glyphs(run) = &page.items[g.item] else { continue };
-        let s = run.glyph_text(g.glyph);
-        out.push_str(if n == a { s.trim_start_matches(['\n', ' ']) } else { s });
+        match &page.items[g.item] {
+            DisplayItem::Glyphs(run) => {
+                let s = run.glyph_text(g.glyph);
+                out.push_str(if n == a { s.trim_start_matches(['\n', ' ']) } else { s });
+            }
+            DisplayItem::Formula(f) => {
+                if n != a
+                    && let Some(c) = f.separator
+                {
+                    out.push(c);
+                }
+                out.push_str(if f.alt.is_empty() { &f.source } else { &f.alt });
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -134,6 +151,40 @@ mod tests {
             let [x, y, w, h] = g.rect;
             assert!(w > 0.0 && h > 0.0);
             assert_eq!(hit(&glyphs, x + w / 2.0, y + h / 2.0), Some(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn formula_selection() {
+        for direction in ["tate", "yoko"] {
+            let header = include_str!("../../../tests/fixtures/math-yoko.tex")
+                .split_once("\\heading")
+                .unwrap()
+                .0
+                .replace("direction = yoko", &format!("direction = {direction}"));
+            let src = format!(
+                r"{header}前\formula[mode=tex]{{\frac{{1}}{{2}}}}後
+
+\formula[alt=根号]{{<math><msqrt><mn>2</mn></msqrt></math>}}と\formula{{<math><mi>x</mi></math>}}。"
+            );
+            let fonts = waritsuke_texlike::SystemFonts::new();
+            let Ok(doc) =
+                waritsuke_texlike::parse(&src).unwrap().into_document(|f| fonts.load(f, std::path::Path::new(".")))
+            else {
+                return;
+            };
+            let mut engine = Engine::new();
+            engine.set_formulas(waritsuke_math::MathMl);
+            let layout = engine.layout(&doc, Mode::Preview { focus: None });
+            assert!(layout.diagnostics.is_empty(), "{:?}", layout.diagnostics);
+            let page = &layout.pages[0];
+            let glyphs = text_glyphs(page);
+            assert_eq!(glyphs.len(), 7);
+            assert_eq!(text(page, &glyphs, 1, 1), r"\frac{1}{2}");
+            assert_eq!(text(page, &glyphs, 3, 3), "根号");
+            assert_eq!(text(page, &glyphs, 6, 0), "前\\frac{1}{2}後\n根号と<math><mi>x</mi></math>。");
+            let [x, y, w, h] = glyphs[1].rect;
+            assert_eq!(hit(&glyphs, x + w / 2.0, y + h / 2.0), Some(1));
         }
     }
 }
