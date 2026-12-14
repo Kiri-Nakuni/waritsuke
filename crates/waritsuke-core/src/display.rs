@@ -135,6 +135,7 @@ impl Page {
                     r.font.hash(h);
                     r.size.hash(h);
                     r.rotation.hash(h);
+                    r.vertical.hash(h);
                     r.x_scale.hash(h);
                     r.y_scale.hash(h);
                     r.glyphs.hash(h);
@@ -410,6 +411,10 @@ pub struct GlyphRun {
     /// 字の大きさ（em の大きさ）。
     pub size: Sp,
     pub rotation: Rotation,
+    /// 縦書きとして整形した、上から下へ送る字形（縦組の和文。`vert` などを適用したもの）か。縦中横と倒した欧文は
+    /// `false`。縦書きのフォント（PDF の Identity-V など）で書くかを決めるのに使う。位置は `false` の字形と同じく、
+    /// 字形の水平の原点。
+    pub vertical: bool,
     /// 字形の横・縦（字形自身の x・y 方向）の倍率。1 は `Scaled::ONE`。縦中横を一字分に縮めるときと、振分けの
     /// 括弧を伸ばすときに使う。字形は、置く位置（[`PositionedGlyph`] の x・y）を原点に伸縮する。
     pub x_scale: Scaled,

@@ -16,11 +16,18 @@
   `Page::primitives` で式の字形と罫を描く。テスト用の記法は `mathfont` と `\formula`。
 - `\formula` の `lines` で本文・引用の式の行取りを指定できる。`mode=tex` では LaTeX の数式を
   `pulldown-latex` で MathML に直す。Qt は式全体を選んで代替テキストか元の式をコピーできる。
+- `waritsuke-xdv` で、PDF の開き方を指定できる。`write_with` に渡す `Options` の `direction`（ページを送る方向）・
+  `page_layout`（見開きなどの並べ方）・`page_mode`（開いたときの画面）・`open`（開くページと倍率）。どれも既定は
+  指定なし。`waritsuke-render --pdf` では `--direction=rtl --layout=spread-cover` などと書く。
+- 縦書きとして整形した字形の印 `GlyphRun::vertical`。縦中横と倒した欧文は `false`。
 - 設計の提案：数式（`docs/design-math.md`）、参考文献のデータベース（`docs/design-bibtex.md`）、ノンブルの切り替えと
   脚注のページごとの番号（`docs/design-page-counter.md`）。
 
 ### 変更
 
+- `waritsuke-xdv` は、縦組の和文を縦書きのフォント（Identity-V）で書く。見た目は変わらない。PDFium（Chrome）・PDF.js・
+  Okular で、縦組のページの全体をコピーすると、行が原稿の順に並ぶ（これまでは行の順や文字が崩れた）。
+  Okular など poppler のソフトのために、読む順の見えない行をページに足す（`Options::poppler_text`。既定で有効）。
 - 互換を壊す変更。数式用の `FontSet::math` を追加した。構造体を直接作るときは、使わなければ `None` を指定する。
 - 互換を壊す変更。`MathFont::layout` に `display: bool` を加え、返す型を `Result<FormulaLayout, Error>` に変えた。
   字形と罫は `FormulaItem`、組んだときの問題は `FormulaProblem` で返す。

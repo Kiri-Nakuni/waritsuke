@@ -7077,3 +7077,31 @@ fn formula_line_count() {
         }
     }
 }
+
+/// 縦書きの字形の印（`GlyphRun::vertical`）は、縦組の和文とルビだけに付く。縦中横・倒した欧文・横組には付かない。
+#[test]
+fn vertical_runs() {
+    let Some(fonts) = fonts() else { return };
+    let ruby =
+        inline(InlineKind::Ruby(Ruby::new(RubyKind::Group { base: "山茶花".into(), ruby: "さざんか".into() })));
+    for (direction, expected) in [(Direction::Tate, true), (Direction::Yoko, false)] {
+        let tcy = Inline::new(InlineKind::TateChuYoko(vec![crate::TcyPart::Text("12".into())]), Default::default());
+        let p = para_of(vec![text("縦組"), ruby.clone(), tcy, text("word")]);
+        let doc = Document {
+            counters: vec![],
+            settings: settings(fonts.clone(), direction, 20),
+            blocks: vec![Block::Paragraph(p)],
+            script_lang: None,
+            spans: Vec::new(),
+        };
+        let layout = Engine::new().layout(&doc, Mode::Preview { focus: None });
+        let run = |t: &str| {
+            let mut runs = layout.pages[0]
+                .items
+                .iter()
+                .filter_map(|i| if let crate::DisplayItem::Glyphs(r) = i { Some(r) } else { None });
+            runs.find(|r| r.text.contains(t)).unwrap_or_else(|| panic!("{t}")).vertical
+        };
+        assert_eq!([run("縦組"), run("さざんか"), run("12"), run("word")], [expected, expected, false, false]);
+    }
+}

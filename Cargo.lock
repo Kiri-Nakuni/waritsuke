@@ -1143,6 +1143,7 @@ dependencies = [
 name = "waritsuke-xdv"
 version = "0.13.1"
 dependencies = [
+ "read-fonts 0.47.0",
  "waritsuke-core",
  "waritsuke-texlike",
 ]

@@ -7,6 +7,15 @@
 //! 続けて `--empty-line=N` を書くと、空き行の罰を `N` にする（罰の値を比べるため）。
 //! `waritsuke-render --pdf <原稿> <出力のフォルダ>`：SVG の代わりに XDV（`doc.xdv`）を書き、xdvipdfmx で PDF
 //! （`doc.pdf`）にする。フォントは出力のフォルダの `fonts` に書き出す。
+//! `--pdf` の後ろ（原稿の前）に、PDF の開き方などを書ける：
+//! - `--direction=ltr|rtl`：ページを送る方向
+//! - `--layout=single|continuous|spread|spread-cover|continuous-spread|continuous-spread-cover`：ページの並べ方
+//!   （`cover` は 1 ページ目を単独にする）
+//! - `--mode=page|thumbnails|fullscreen`：開いたときの画面
+//! - `--open=N`：開くページ（1 から）、`--zoom=page|width|百分率`：開いたときの倍率
+//! - `--no-poppler-text`：縦組のページに、Okular など poppler のソフト用の見えない行を置かない
+//!   （`waritsuke_xdv::Options::poppler_text`）
+//!
 //! `waritsuke-render --regions <原稿> <出力のファイル>`：原稿のフロントマターから決まるページの領域（公開情報）
 //! を、見開きの図にする。本文は使わない。
 //! フォントのパスは、原稿のファイルのあるフォルダからの相対パス（絶対パスも可）。名前のフォントはシステムの
@@ -28,7 +37,11 @@ fn main() {
         return;
     }
     let pdf = args.get(1).map(String::as_str) == Some("--pdf");
-    let args: Vec<String> = if pdf { [&args[..1], &args[2..]].concat() } else { args };
+    let mut args: Vec<String> = if pdf { [&args[..1], &args[2..]].concat() } else { args };
+    let mut options = waritsuke_xdv::Options::default();
+    while pdf && args.get(1).is_some_and(|a| pdf_option(a, &mut options)) {
+        args.remove(1);
+    }
     let style = match args.get(1).map(String::as_str) {
         Some("--compile") => Some(CompileStyle::Loose),
         Some("--compile=strict") => Some(CompileStyle::Strict),
@@ -40,7 +53,7 @@ fn main() {
     let args = if empty_line.is_some() { &args[1..] } else { args };
     let [_, src, out, rest @ ..] = args else {
         eprintln!(
-            "使い方：waritsuke-render [--pdf] [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]"
+            "使い方：waritsuke-render [--pdf [--direction=…など]] [--compile[=strict]] <原稿> <出力のフォルダ> [カーソルの段落の番号]"
         );
         std::process::exit(2);
     };
@@ -73,7 +86,7 @@ fn main() {
     let out_dir = std::fs::canonicalize(out).expect("出力のフォルダ");
     if pdf {
         let mut files = waritsuke_xdv::Files::new(out_dir.join("fonts"), &base);
-        let xdv = match waritsuke_xdv::write(&layout, &mut files) {
+        let xdv = match waritsuke_xdv::write_with(&layout, &mut files, &options) {
             Ok(x) => x,
             Err(e) => {
                 eprintln!("{src}: XDV：{e}");
@@ -110,6 +123,66 @@ fn main() {
         let path = Path::new(out).join(format!("page-{:03}.svg", i + 1));
         std::fs::write(&path, page_svg_with(&layout, page, &mut outlines, &href)).expect("書き出し");
     }
+}
+
+/// PDF の開き方などの指定 `arg` を `o` に入れる。その指定でなければ `false`。
+fn pdf_option(arg: &str, o: &mut waritsuke_xdv::Options) -> bool {
+    use waritsuke_xdv::{Open, PageDirection, PageLayout, PageMode, Zoom};
+    if arg == "--no-poppler-text" {
+        o.poppler_text = false;
+        return true;
+    }
+    let Some((key, value)) = arg.split_once('=') else { return false };
+    let invalid = || -> ! {
+        eprintln!("指定の値が正しくない：{arg}");
+        std::process::exit(2);
+    };
+    let open = o.open.unwrap_or(Open { page: 0, zoom: Zoom::FitPage });
+    match key {
+        "--direction" => {
+            o.direction = Some(match value {
+                "ltr" => PageDirection::LeftToRight,
+                "rtl" => PageDirection::RightToLeft,
+                _ => invalid(),
+            })
+        }
+        "--layout" => {
+            o.page_layout = Some(match value {
+                "single" => PageLayout::Single,
+                "continuous" => PageLayout::Continuous,
+                "spread" => PageLayout::Spread { cover: false },
+                "spread-cover" => PageLayout::Spread { cover: true },
+                "continuous-spread" => PageLayout::ContinuousSpread { cover: false },
+                "continuous-spread-cover" => PageLayout::ContinuousSpread { cover: true },
+                _ => invalid(),
+            })
+        }
+        "--mode" => {
+            o.page_mode = Some(match value {
+                "page" => PageMode::Page,
+                "thumbnails" => PageMode::Thumbnails,
+                "fullscreen" => PageMode::FullScreen,
+                _ => invalid(),
+            })
+        }
+        "--open" => match value.parse::<usize>() {
+            Ok(n @ 1..) => o.open = Some(Open { page: n - 1, ..open }),
+            _ => invalid(),
+        },
+        "--zoom" => {
+            let zoom = match value {
+                "page" => Zoom::FitPage,
+                "width" => Zoom::FitWidth,
+                _ => match value.parse::<u32>() {
+                    Ok(p @ 1..) => Zoom::Percent(p),
+                    _ => invalid(),
+                },
+            };
+            o.open = Some(Open { zoom, ..open });
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// 領域の図：本文を、見開きの二ページに一行ずつの段落に替えて組む（ノンブルのあるページにするため）。

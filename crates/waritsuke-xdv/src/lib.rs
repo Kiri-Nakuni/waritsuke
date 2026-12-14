@@ -4,7 +4,8 @@
 //! - 字形：ファイルのフォントの定義（XDV の 252）と、文字列付きの字形の並び（254。PDF の文字の情報に使われる）。
 //!   フォントのファイルの場所は [`Resources::font_path`] が決める（[`Files`] は、フォントのバイト列を
 //!   ディレクトリに書き出す）。時計回りの 90° 回転（縦組の欧文）と倍率（縦中横）は `pdf:btrans` で字形ごとに
-//!   かける。
+//!   かける。縦組の和文は縦書きのフォント（Identity-V）にする。
+//! - PDF の開き方・送る方向・縦組の文字列の置き方は [`Options`] で指定する（[`write_with`]）。
 //! - 罫は DVI の `put_rule`、線分と波線は `pdf:content`、外部オブジェクトは `pdf:image`（PNG・JPEG・PDF など、
 //!   xdvipdfmx が読めるもの）。紙の大きさは `pdf:pagesize`、色は `color push`・`color pop`。
 //! - リンクの構造の節（[`SpecialRole::Link`]）は、行ごとの断片を `pdf:ann` のリンクの注釈にする。鍵が `scheme:` で
@@ -24,6 +25,8 @@
 #![forbid(unsafe_code)]
 
 mod dvi;
+mod options;
+mod vertical;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -31,10 +34,12 @@ use std::io;
 use std::path::PathBuf;
 
 use waritsuke_core::{
-    Color, DisplayItem, FontData, FontId, GlyphRun, Layout, Page, Paint, Rotation, Scaled, Sp, SpecialRole,
+    Color, DisplayItem, FontData, FontId, GlyphRun, Layout, Page, Paint, PositionedGlyph, Rotation, RunRole, Scaled,
+    Sp, SpecialRole,
 };
 
 use dvi::Dvi;
+pub use options::{Open, Options, PageDirection, PageLayout, PageMode, Zoom};
 
 /// DVI の原点（紙の左上から右へ 1 in、下へ 1 in。xdvipdfmx の既定）。1 in = 72.27 pt。
 const INCH: i64 = 4_736_287;
@@ -166,9 +171,23 @@ impl From<io::Error> for Error {
     }
 }
 
-/// 組んだ結果を XDV に書く。
+/// 組んだ結果を、既定の指定（[`Options::default`]）で XDV に書く。
 pub fn write(layout: &Layout, resources: &mut dyn Resources) -> Result<Xdv, Error> {
-    let mut w = Writer { layout, resources, dvi: Dvi::new(), fonts: HashMap::new(), warnings: Vec::new(), page: 0 };
+    write_with(layout, resources, &Options::default())
+}
+
+/// 組んだ結果を XDV に書く。
+pub fn write_with(layout: &Layout, resources: &mut dyn Resources, options: &Options) -> Result<Xdv, Error> {
+    let mut w = Writer {
+        layout,
+        resources,
+        options,
+        dvi: Dvi::new(),
+        fonts: HashMap::new(),
+        warnings: Vec::new(),
+        page: 0,
+        marked: false,
+    };
     for (n, page) in layout.pages.iter().enumerate() {
         w.page = n;
         w.page_out(page)?;
@@ -179,11 +198,14 @@ pub fn write(layout: &Layout, resources: &mut dyn Resources) -> Result<Xdv, Erro
 struct Writer<'a> {
     layout: &'a Layout,
     resources: &'a mut dyn Resources,
+    options: &'a Options,
     dvi: Dvi,
-    /// 定義したフォント（フォントと字の大きさ）の番号。
-    fonts: HashMap<(FontId, Sp), i32>,
+    /// 定義したフォント（フォント、字の大きさ、縦書きか）の番号。
+    fonts: HashMap<(FontId, Sp, bool), i32>,
     warnings: Vec<Warning>,
     page: usize,
+    /// このページの文字列を、読む順の行（[`Options::poppler_text`]）に書いたか。
+    marked: bool,
 }
 
 /// DVI の 32 ビットの長さ。
@@ -297,17 +319,26 @@ impl Writer<'_> {
                 Ok(())
             })?;
         }
-        for item in page.primitives() {
-            self.item(item)?;
+        if self.page == 0
+            && let Some(s) = self.options.docview(self.layout.pages.len())
+        {
+            self.dvi.special(&s);
+        }
+        let items: Vec<&DisplayItem> = page.primitives().collect();
+        self.marked = self.options.poppler_text && self.reading_lines(page, &items)?;
+        for (k, item) in items.iter().enumerate() {
+            let next = items[k + 1..].iter().find_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None });
+            self.item(item, next)?;
         }
         self.links()?;
         self.dvi.eop();
         Ok(())
     }
 
-    fn item(&mut self, item: &DisplayItem) -> Result<(), Error> {
+    /// `next` は次の字形の並び。
+    fn item(&mut self, item: &DisplayItem, next: Option<&GlyphRun>) -> Result<(), Error> {
         match item {
-            DisplayItem::Glyphs(run) => self.glyphs(run),
+            DisplayItem::Glyphs(run) => self.glyphs(run, next),
             DisplayItem::Rule(r) => {
                 let rect = r.rect;
                 if rect.width.0 <= 0 || rect.height.0 <= 0 {
@@ -370,29 +401,38 @@ impl Writer<'_> {
     }
 
     /// フォントと字の大きさの番号（はじめて使うときに定義する）。
-    fn font(&mut self, run: &GlyphRun) -> Result<i32, Error> {
-        if let Some(&n) = self.fonts.get(&(run.font, run.size)) {
+    fn font(&mut self, font: FontId, size: Sp, vertical: bool) -> Result<i32, Error> {
+        if let Some(&n) = self.fonts.get(&(font, size, vertical)) {
             return Ok(n);
         }
-        let font = self.layout.fonts.iter().find(|f| f.id() == run.font).ok_or(Error::UnknownFont(run.font))?;
-        let path = self.resources.font_path(font)?;
+        let layout = self.layout;
+        let data = layout.fonts.iter().find(|f| f.id() == font).ok_or(Error::UnknownFont(font))?;
+        let path = self.resources.font_path(data)?;
         let bytes = path.as_os_str().as_encoded_bytes();
         if bytes.len() > 255 {
             return Err(Error::FontPath(path));
         }
         let n = self.fonts.len() as i32;
-        self.dvi.define_font(n, unit(run.size)?, bytes, font.index());
-        self.fonts.insert((run.font, run.size), n);
+        self.dvi.define_font(n, unit(size)?, bytes, data.index(), vertical);
+        self.fonts.insert((font, size, vertical), n);
         Ok(n)
     }
 
-    fn glyphs(&mut self, run: &GlyphRun) -> Result<(), Error> {
+    /// 字形に付ける文字列（文字列を読む順の行に書いたページでは空）。
+    fn text(&self, text: &str) -> Vec<u16> {
+        if self.marked { Vec::new() } else { text.encode_utf16().collect() }
+    }
+
+    fn glyphs(&mut self, run: &GlyphRun, next: Option<&GlyphRun>) -> Result<(), Error> {
         let Some(first) = run.glyphs.first() else { return Ok(()) };
         if run.stroke.is_some() {
             self.warn(Warning::TextStroke { page: self.page });
         }
-        let font = self.font(run)?;
-        let id = |k: usize| u16::try_from(run.glyphs[k].id).map_err(|_| Error::GlyphId(run.glyphs[k].id));
+        if is_vertical(run) {
+            return self.vertical_glyphs(run, next);
+        }
+        let font = self.font(run.font, run.size, false)?;
+        let id = |k: usize| glyph_id(run.glyphs[k].id);
         let plain = run.rotation == Rotation::Upright && run.x_scale == Scaled::ONE && run.y_scale == Scaled::ONE;
         self.colored(run.fill, |w| {
             w.dvi.select_font(font);
@@ -403,9 +443,9 @@ impl Writer<'_> {
                 for (k, g) in run.glyphs.iter().enumerate() {
                     glyphs.push((unit(Sp(g.x.0 - x0.0))?, unit(Sp(g.y.0 - y0.0))?, id(k)?));
                 }
-                let text: Vec<u16> = run.text.encode_utf16().collect();
+                let text = w.text(&run.text);
                 w.at(x0, y0)?;
-                w.dvi.glyphs(&text, &glyphs);
+                w.dvi.glyphs(Some(&text), &glyphs);
                 w.dvi.pop();
                 return Ok(());
             }
@@ -416,15 +456,134 @@ impl Writer<'_> {
                 Rotation::Clockwise90 => format!("0 -{sx} {sy} 0"),
             };
             for (k, g) in run.glyphs.iter().enumerate() {
-                let text: Vec<u16> = run.glyph_text(k).encode_utf16().collect();
+                let text = w.text(run.glyph_text(k));
                 w.at(g.x, g.y)?;
                 w.dvi.special(&format!("pdf:btrans matrix {matrix} 0 0"));
-                w.dvi.glyphs(&text, &[(0, 0, id(k)?)]);
+                w.dvi.glyphs(Some(&text), &[(0, 0, id(k)?)]);
                 w.dvi.special("pdf:etrans");
                 w.dvi.pop();
             }
             Ok(())
         })
+    }
+
+    fn origins(&self, font: FontId) -> Option<vertical::Origins<'_>> {
+        self.layout.fonts.iter().find(|f| f.id() == font).and_then(vertical::Origins::new)
+    }
+
+    /// 並びの最初の字形の、PDF に書く原点。
+    fn start(&self, run: &GlyphRun) -> Option<(Sp, Sp)> {
+        let g = run.glyphs.first()?;
+        Some(if is_vertical(run) { vertical_origin(self.origins(run.font).as_ref(), g, run.size) } else { (g.x, g.y) })
+    }
+
+    /// 縦書きのフォント（Identity-V）で書く。
+    ///
+    /// xdvipdfmx は横の方向の中の縦書きのフォントを反時計回りに 90° 回すので、時計回りに回して打ち消す。回した
+    /// 座標では、ページの下が x、左が y（下向き）。字形の原点も、縦書きの原点（上端の中央）に直す。
+    fn vertical_glyphs(&mut self, run: &GlyphRun, next: Option<&GlyphRun>) -> Result<(), Error> {
+        let font = self.font(run.font, run.size, true)?;
+        let origins = self.origins(run.font);
+        let placed = run
+            .glyphs
+            .iter()
+            .map(|g| {
+                let (x, y) = vertical_origin(origins.as_ref(), g, run.size);
+                Ok((x, y, glyph_id(g.id)?))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let n = placed.len();
+        // 並びの中の行の始まり（割注は、二行が一つの並びに入る）と、並びの終わり。
+        let moved = |k: usize| (placed[k].0.0 - placed[k - 1].0.0).abs() > run.size.0 / 4;
+        let mut cuts: Vec<usize> = (1..n).filter(|&k| moved(k)).chain([n]).collect();
+        // PDFium は、始まりの高さが近い文字列を左から右へ並べ直すので、次の行も同じ高さから始まると行の順が
+        // 逆になる。行の終わりを別の文字列にして、高さを離す。一字だけ分けると、その前に改行を足される。
+        let mut start = 0;
+        for k in 0..cuts.len() {
+            let end = cuts[k];
+            let next = if end < n { Some((placed[end].0, placed[end].1)) } else { next.and_then(|r| self.start(r)) };
+            let (x, y, _) = placed[start];
+            if next.is_some_and(|(nx, ny)| nx < x && (ny.0 - y.0).abs() < run.size.0) {
+                match end - start {
+                    0 | 1 => {}
+                    2 => cuts.push(end - 1),
+                    _ => cuts.push(end - 2),
+                }
+            }
+            start = end;
+        }
+        // 文字列（ActualText）を付けると、PDFium では並びの途中だけを選べないので、フォントから字が分かる字形には
+        // 付けない。縦書きの句読点などは、縦書き用の互換文字（U+FE12 など）とみなされるので、それだけに付ける。
+        let named: Vec<bool> = (0..n)
+            .map(|k| !self.marked && origins.as_ref().is_some_and(|o| o.is_presentation_form(run.glyphs[k].id)))
+            .collect();
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for k in 1..=n {
+            if cuts.contains(&k) || named[k] != named[k - 1] {
+                parts.push(start..k);
+                start = k;
+            }
+        }
+        self.colored(run.fill, |w| {
+            w.dvi.select_font(font);
+            for part in parts {
+                let (x0, y0, _) = placed[part.start];
+                let glyphs = placed[part.clone()]
+                    .iter()
+                    .map(|&(x, y, id)| Ok((unit(Sp(y.0 - y0.0))?, unit(Sp(x0.0 - x.0))?, id)))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                let text = (w.marked || named[part.start])
+                    .then(|| w.text(&part.clone().map(|k| run.glyph_text(k)).collect::<String>()));
+                w.at(x0, y0)?;
+                w.dvi.special("pdf:btrans matrix 0 -1 1 0 0 0");
+                w.dvi.glyphs(text.as_deref(), &glyphs);
+                w.dvi.special("pdf:etrans");
+                w.dvi.pop();
+            }
+            Ok(())
+        })
+    }
+
+    /// 縦組のページの文字列を、読む順の横の行として、見えない字形に付けて書く（[`Options::poppler_text`]）。
+    /// 縦組でないページと、空白の字形のあるフォントがない文書では書かず、`false` を返す。
+    ///
+    /// 上から順に並べるので、横書きとして読むソフトでも順が変わらない。行は縦組の一行ごとに分ける。
+    fn reading_lines(&mut self, page: &Page, items: &[&DisplayItem]) -> Result<bool, Error> {
+        let runs = items.iter().filter_map(|i| if let DisplayItem::Glyphs(r) = i { Some(r) } else { None });
+        if !runs.clone().any(|r| r.vertical) {
+            return Ok(false);
+        }
+        let space = |f: &FontData| Some((f.id(), glyph_id(vertical::space(f)?).ok()?));
+        let Some((font, space)) = self.layout.fonts.iter().find_map(space) else { return Ok(false) };
+        let mut lines: Vec<String> = Vec::new();
+        // 今の行の、始まりの字形の x と、最後の字形の y。
+        let mut at: Option<(Sp, Sp)> = None;
+        for run in runs {
+            let (Some(first), Some(last)) = (run.glyphs.first(), run.glyphs.last()) else { continue };
+            let same = at.is_some_and(|(x, y)| {
+                run.role != RunRole::Text || ((first.x.0 - x.0).abs() < run.size.0 && first.y.0 > y.0 - run.size.0 / 2)
+            });
+            if !same {
+                lines.push(String::new());
+                at = Some((first.x, last.y));
+            } else if run.role == RunRole::Text {
+                at = at.map(|(x, _)| (x, last.y));
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push_str(if line.is_empty() { run.text.trim_start_matches(['\n', ' ']) } else { &run.text });
+            }
+        }
+        let number = self.font(font, Sp(1 << 16), false)?;
+        self.dvi.select_font(number);
+        let step = page.height.0 / (lines.len() as i64 + 1);
+        for (k, line) in lines.iter().enumerate() {
+            let text: Vec<u16> = line.encode_utf16().collect();
+            self.at(Sp(page.width.0 / 10), Sp(step.min(3 << 16) * (k as i64 + 1)))?;
+            self.dvi.glyphs(Some(&text), &[(0, 0, space), (unit(Sp(page.width.0 * 8 / 10))?, 0, space)]);
+            self.dvi.pop();
+        }
+        Ok(true)
     }
 
     /// このページのリンクの注釈。
@@ -458,6 +617,21 @@ impl Writer<'_> {
         }
         Ok(())
     }
+}
+
+/// 縦書きのフォントで書く並びか（伸縮した字形は、横書きのフォントのまま字形ごとに書く）。
+fn is_vertical(run: &GlyphRun) -> bool {
+    run.vertical && run.rotation == Rotation::Upright && run.x_scale == Scaled::ONE && run.y_scale == Scaled::ONE
+}
+
+/// 縦書きの字形の原点（ページの中の位置）。
+fn vertical_origin(origins: Option<&vertical::Origins<'_>>, g: &PositionedGlyph, size: Sp) -> (Sp, Sp) {
+    let (dx, dy) = origins.map_or((Sp(0), Sp(0)), |o| o.of(g.id, size));
+    (Sp(g.x.0 + dx.0), Sp(g.y.0 - dy.0))
+}
+
+fn glyph_id(id: u32) -> Result<u16, Error> {
+    u16::try_from(id).map_err(|_| Error::GlyphId(id))
 }
 
 /// URI の scheme（RFC 3986：英字で始まり、英数字・`+`・`-`・`.`）。

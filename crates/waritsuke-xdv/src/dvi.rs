@@ -124,12 +124,13 @@ impl Dvi {
         self.buf.extend_from_slice(b);
     }
 
-    /// 252：ファイルのフォントの定義（色・伸縮などの付加なし）。`path` は 255 バイトまで。
-    pub(crate) fn define_font(&mut self, number: i32, size: i32, path: &[u8], face: u32) {
+    /// 252：ファイルのフォントの定義（色・伸縮などの付加なし）。`path` は 255 バイトまで。`vertical` なら縦書き
+    /// （xdvipdfmx は Identity-V で埋め込み、字形を反時計回りに 90° 回して描く）。
+    pub(crate) fn define_font(&mut self, number: i32, size: i32, path: &[u8], face: u32, vertical: bool) {
         let mut d = vec![252];
         d.extend_from_slice(&number.to_be_bytes());
         d.extend_from_slice(&size.to_be_bytes());
-        d.extend_from_slice(&0u16.to_be_bytes());
+        d.extend_from_slice(&(if vertical { 0x0100u16 } else { 0 }).to_be_bytes());
         d.push(u8::try_from(path.len()).expect("フォントのパスは 255 バイトまで"));
         d.extend_from_slice(path);
         d.extend_from_slice(&face.to_be_bytes());
@@ -148,13 +149,18 @@ impl Dvi {
         }
     }
 
-    /// 254：字形の並びと、その文字列（UTF-16）。字形 `glyphs` は（今の位置からの dx・dy、字形の番号）。
-    /// 位置は進めない（前進の幅を 0 にする）。
-    pub(crate) fn glyphs(&mut self, text: &[u16], glyphs: &[(i32, i32, u16)]) {
-        self.buf.push(254);
-        self.u16(text.len() as u16);
-        for &u in text {
-            self.u16(u);
+    /// 字形の並び。`text` があれば 254 で文字列（UTF-16。PDF の ActualText になる。空も可）を付け、なければ 253。
+    /// 字形 `glyphs` は（今の位置からの dx・dy、字形の番号）。位置は進めない（前進の幅を 0 にする）。
+    pub(crate) fn glyphs(&mut self, text: Option<&[u16]>, glyphs: &[(i32, i32, u16)]) {
+        match text {
+            Some(text) => {
+                self.buf.push(254);
+                self.u16(text.len() as u16);
+                for &u in text {
+                    self.u16(u);
+                }
+            }
+            None => self.buf.push(253),
         }
         self.i32(0);
         self.u16(glyphs.len() as u16);

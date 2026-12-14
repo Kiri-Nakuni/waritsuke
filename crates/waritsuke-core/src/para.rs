@@ -138,6 +138,8 @@ pub(crate) struct Glyph {
     pub gid: u32,
     /// 90° 回転して置く（縦組の欧文）。
     pub rotated: bool,
+    /// 縦書きとして整形した字形（[`crate::GlyphRun::vertical`]）。
+    pub vertical: bool,
     /// 字形の横・縦（字形自身の x・y 方向）の倍率。縦中横を一字分に縮めるときと、振分けの括弧を伸ばすときだけ
     /// 1 でない。
     pub x_scale: Scaled,
@@ -937,6 +939,7 @@ impl<'b> Builder<'b> {
                 size,
                 gid: g.gid,
                 rotated,
+                vertical: matches!(how, Placement::Upright),
                 x_scale: Scaled::ONE,
                 y_scale: Scaled::ONE,
                 inline,
@@ -1449,6 +1452,7 @@ impl<'b> Builder<'b> {
                             size,
                             gid: g.gid,
                             rotated: false,
+                            vertical: false,
                             x_scale,
                             y_scale: Scaled::ONE,
                             inline: baseline - face.to_sp(g.y_offset, size),
@@ -1818,6 +1822,7 @@ impl<'b> Builder<'b> {
                         size: rs,
                         gid: g.gid,
                         rotated: false,
+                        vertical: false,
                         x_scale: Scaled::ONE,
                         y_scale: Scaled::ONE,
                         inline: ruby_baseline - cx.fonts.to_sp(g, g.y_offset, rs),

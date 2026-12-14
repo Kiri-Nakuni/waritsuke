@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 waritsuke-core.workspace = true
+# 縦書きのフォントの字形の原点（`VORG`・`vmtx`）。
+read-fonts = "0.47"
 
 [dev-dependencies]
 waritsuke-texlike = { path = "../waritsuke-texlike" }

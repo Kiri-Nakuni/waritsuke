@@ -78,8 +78,9 @@ QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtu
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
 ```
 
-縦組の原稿も PDF にできるが、PDF からコピーした文字は行の順が崩れる（見た目は正しい）。PDF を直接書き出す
-v0.14.0 で直す予定。ほかの制限は [LIMITATIONS.md](LIMITATIONS.md) にある。
+PDF を開いたときの見開きの並べ方やページを送る方向は、`--pdf` の後ろの `--layout=spread-cover`・`--direction=rtl`
+などで指定できる。縦組の PDF のコピーと検索には制限がある。ほかの制限と合わせて [LIMITATIONS.md](LIMITATIONS.md) に
+書いた。
 
 機能ごとの見本の原稿は [tests/fixtures](tests/fixtures/README.md) にある。
 

@@ -100,6 +100,7 @@ impl<'a> Emit<'a> {
                             font,
                             size: *size,
                             rotation,
+                            vertical: false,
                             x_scale: Scaled::ONE,
                             y_scale: Scaled::ONE,
                             glyphs: vec![glyph],
@@ -380,6 +381,7 @@ impl<'a> Emit<'a> {
                         font: self.fonts.id(g0.face),
                         size: g0.size,
                         rotation: if g0.rotated { Rotation::Clockwise90 } else { Rotation::Upright },
+                        vertical: g0.vertical,
                         x_scale: g0.x_scale,
                         y_scale: g0.y_scale,
                         glyphs: Vec::new(),
@@ -531,6 +533,7 @@ impl<'a> Emit<'a> {
                     r.font == font
                         && r.size == g.size
                         && r.rotation == rotation
+                        && r.vertical == g.vertical
                         && r.x_scale == g.x_scale
                         && r.y_scale == g.y_scale
                         && r.role == g.role
@@ -549,6 +552,7 @@ impl<'a> Emit<'a> {
                         font,
                         size: g.size,
                         rotation,
+                        vertical: g.vertical,
                         x_scale: g.x_scale,
                         y_scale: g.y_scale,
                         glyphs: Vec::new(),
