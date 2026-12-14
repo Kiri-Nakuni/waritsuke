@@ -25,7 +25,7 @@ Qtからの利用を主目的とした、和文の縦組・横組のインクリ
 | `waritsuke-math` | MathML の行中の式を OpenType の MATH テーブルで組む（`MathMl`、[設計](docs/design-math.md)） |
 | `waritsuke-texlike` | テスト用の記法（フロントマター＋LaTeX 風の命令）の解析器（[docs/texlike.md](docs/texlike.md)） |
 | `waritsuke-qt` | Qtとの接続用レイヤ（cxx-qtを利用）。QML の項目 `TypesetView` と、QPainter の描画関数（[README](crates/waritsuke-qt/README.md)） |
-| `waritsuke-svg` | 表示リストを SVG に描く（確認用の `waritsuke-render` も） |
+| `waritsuke-svg` | 表示リストを SVG に描く。原稿を SVG か PDF に書き出す確認用のコマンド `waritsuke-render` も入っている（PDF は `waritsuke-xdv` を使う） |
 | `waritsuke-xdv` | 表示リストを XeTeX の XDV に書く（xdvipdfmx で PDF にする） |
 | `waritsuke-highlight` | コードブロックの構文の色分け（任意のハイライタとの口と、feature `tree-sitter` の Tree-sitter） |
 
@@ -70,13 +70,16 @@ target_link_libraries(app PRIVATE Waritsuke::Qt)
 ```bash
 # SVG に書き出す（Qt は要らない）
 cargo run -p waritsuke-svg --bin waritsuke-render -- tests/fixtures/sample-tate.tex out
-# PDF に書き出す（XDV を書き、TeX Live の xdvipdfmx で PDF にする。out/doc.pdf）
-cargo run -p waritsuke-svg --bin waritsuke-render -- --pdf tests/fixtures/sample-tate.tex out
+# PDF に書き出す（同じコマンドに --pdf を付ける。TeX Live の xdvipdfmx が要る。できるのは out/doc.pdf）
+cargo run -p waritsuke-svg --bin waritsuke-render -- --pdf tests/fixtures/sample-yoko.tex out
 # Qt のプレビュー（要件は crates/waritsuke-qt/README.md）
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example preview -- tests/fixtures/sample-tate.tex
 # テスト用のエディタ（左に原稿、右にプレビュー。保存もできる）
 QMAKE=/usr/bin/qmake6 cargo run -p waritsuke-qt --example editor -- tests/fixtures/sample-tate.tex
 ```
+
+縦組の原稿も PDF にできるが、PDF からコピーした文字は行の順が崩れる（見た目は正しい）。PDF を直接書き出す
+v0.14.0 で直す予定。ほかの制限は [LIMITATIONS.md](LIMITATIONS.md) にある。
 
 機能ごとの見本の原稿は [tests/fixtures](tests/fixtures/README.md) にある。
 
